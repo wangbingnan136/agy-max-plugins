@@ -99,9 +99,14 @@ test('real database metrics, complete branch boundary, invalid IDs and transcrip
   }finally{if(previous===undefined)delete process.env.ANTIGRAVITY_APP_DATA_DIR;else process.env.ANTIGRAVITY_APP_DATA_DIR=previous;rmSync(root,{recursive:true,force:true});}
 });
 
-test('hooks stay valid and data-only, including inherited sidecar environment',()=>{
-  const result=spawnSync(process.execPath,[join(CORE_DIR,'scripts','telemetry-hook.mjs'),'PreInvocation'],{input:JSON.stringify({invocationNum:0}),encoding:'utf8',env:{...process.env,ANTIGRAVITY_SIDECAR_WEB_PORT:'9999'}});
-  assert.equal(result.status,0);assert.deepEqual(JSON.parse(result.stdout),{});assert.equal(result.stderr,'');
+test('telemetry hooks run through the core hook runner and stay neutral when the plugin is not active, including inherited sidecar environment',()=>{
+  const home=mkdtempSync(join(tmpdir(),'agy-hook-home-'));
+  try{
+    for(const [event,expected] of [['PreToolUse',{decision:'allow'}],['PostToolUse',{}]]){
+      const result=spawnSync(process.execPath,[join(CORE_DIR,'scripts','plugin-hook.mjs'),'telemetry','hooks/image-compact.mjs',event],{input:JSON.stringify({invocationNum:0}),encoding:'utf8',env:{...process.env,HOME:home,USERPROFILE:home,ANTIGRAVITY_SIDECAR_WEB_PORT:'9999'}});
+      assert.equal(result.status,0);assert.deepEqual(JSON.parse(result.stdout),expected);assert.equal(result.stderr,'');
+    }
+  }finally{rmSync(home,{recursive:true,force:true});}
 });
 
 test('a retried request does not fail a running turn, and genuine termination remains visible',()=>{

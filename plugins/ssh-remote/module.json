@@ -1,10 +1,13 @@
 {
   "id": "ssh-remote",
-  "version": "2.0.0",
-  "coreApi": 2,
+  "version": "3.0.0",
+  "coreApi": 4,
+  "order": 80,
   "defaultInstalled": false,
+  "category": "optional-pack",
   "displayName": {
     "zh-CN": "顶栏服务器标签页",
+    "zh-TW": "頂欄伺服器分頁",
     "en": "Top-Bar SSH Server Tabs"
   },
   "description": {
@@ -20,6 +23,9 @@
   "clientScripts": [
     "native-ssh-tabs.js"
   ],
+  "clientGlobals": [
+    "__agyCreateSshProjects"
+  ],
   "clientStage": "late",
   "clientOrder": 50,
   "dataFiles": [
@@ -27,5 +33,9 @@
     "ssh-projects",
     "colab-hosts.json",
     "ssh-servers.json"
+  ],
+  "settingsKeys": [
+    "sshServerTabs",
+    "sshCommandPaste"
   ]
 }

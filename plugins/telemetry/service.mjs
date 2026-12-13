@@ -73,7 +73,7 @@ export async function registerModule(bus, ctx) {
   const [
     { usageDashboard },
     { buildModelCacheTtlMap },
-    { createPricingStore, estimateCost },
+    pricingApi,
     { createQuotaTracker },
     { createSafetyLogScanner },
     { estimateRequestsCost, summarizeSubagentSession },
@@ -81,13 +81,16 @@ export async function registerModule(bus, ctx) {
   ] = await Promise.all([
     importCoreLib('analytics.mjs'),
     import('./lib/cache.mjs'),
-    importCoreLib('pricing.mjs'),
+    import('./lib/pricing.mjs'),
     import('./lib/quota.mjs'),
     import('./lib/safety-log.mjs'),
     import('./lib/subagents.mjs'),
     importCoreLib('session-parser.mjs')
   ]);
 
+  const { createPricingStore, estimateCost } = pricingApi;
+  // The live-burn meter prices the same requests; it gets the same tables through the bus service.
+  ctx.provide?.('pricing', pricingApi);
   const pricing = createPricingStore(ctx.dataDir);
   const quota = createQuotaTracker(ctx.dataDir);
   const safetyLogs = createSafetyLogScanner(ctx.dataDir);

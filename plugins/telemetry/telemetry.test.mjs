@@ -9,6 +9,7 @@ test('telemetry package owns calendar-vendor.js and single-account quota/speed s
   assert.equal(manifest.id, 'telemetry');
   assert.equal(manifest.defaultInstalled, true);
   assert.equal(existsSync(join(import.meta.dirname, 'calendar-vendor.js')), true);
+  assert.equal(existsSync(join(import.meta.dirname, 'native-telemetry-core.js')), true);
   assert.equal(TELEMETRY_DEFAULTS.contextRing, true);
   assert.equal(TELEMETRY_DEFAULTS.speedStats, true);
   assert.ok(TELEMETRY_KEYS.includes('overviewQuota'));

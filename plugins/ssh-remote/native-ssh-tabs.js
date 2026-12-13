@@ -2751,4 +2751,64 @@
 
     return { sync, refresh: refreshData, dispose, get state() { return data; } };
   };
+
+  const bus = globalThis.__agyModuleBus;
+  if (bus) {
+    // Generic window capability: other features ask whether this is an SSH window without naming this plugin.
+    bus.registerService('ssh-remote', 'window-kind', {
+      isSsh: () => globalThis.sshRemote?.kind === 'ssh' || /\(SSH:\s*[^)]+\)/i.test((globalThis.document || {}).title || ''),
+      kind: () => (globalThis.sshRemote?.kind === 'ssh' ? 'ssh' : 'local'),
+      host: () => String(globalThis.sshRemote?.host || '')
+    });
+    let sshProjects = null;
+    let pasteAbort = null;
+    let pasteInstalled = false;
+    bus.registerController('ssh-remote', {
+      id: 'main',
+      create(env) {
+        sshProjects = globalThis.__agyCreateSshProjects?.({
+          request: env.request,
+          options: env.options,
+          notify: env.notify,
+          uiText: env.uiText,
+          isMac: env.isMac
+        }) || null;
+        if (!pasteInstalled && typeof installSshCommandPaste === 'function' && env.document) {
+          pasteAbort = new AbortController();
+          installSshCommandPaste(env.document, {
+            enabled: () => { const o = env.options?.() || {}; return Boolean(o.enabled && o.sshCommandPaste); },
+            text: env.uiText,
+            saveHost: payload => env.request('ssh.saveConfigHost', payload),
+            signal: pasteAbort.signal
+          });
+          pasteInstalled = true;
+        }
+        const sync = () => sshProjects?.sync?.({ enabled: Boolean(env.options?.()?.enabled) });
+        return {
+          syncOptions: sync,
+          syncDom: sync,
+          dispose() {
+            try { pasteAbort?.abort(); } catch {}
+            pasteAbort = null;
+            pasteInstalled = false;
+            try { sshProjects?.dispose?.(); } catch {}
+            sshProjects = null;
+          }
+        };
+      }
+    });
+    bus.registerSettingsGroup('ssh-remote', {
+      id: 'ssh-remote',
+      order: 80,
+      aliases: { accounts: '' },
+      groups: [{
+        id: 'main',
+        label: '',
+        render: (kit, ctx) => ctx.settingsSection('SSH', kit.h(ctx.TP, null,
+          ctx.toggle('sshServerTabs', kit.text('顶栏服务器标签页', 'Top-bar SSH server tabs'), kit.text('窗口顶栏展示本机与多台 SSH 标签，点 × 仅关窗口不中断远端。', 'Show local and SSH tabs in title bar; closing tab keeps remote running.')),
+          ctx.toggle('sshCommandPaste', kit.text('识别粘贴的 SSH 命令', 'Recognize pasted SSH commands'), kit.text('粘贴 ssh -p 端口 用户@主机 时自动解析填入地址。', 'Auto-parse ssh -p PORT user@host when pasted into SSH Host.'))
+        ))
+      }]
+    });
+  }
 })();

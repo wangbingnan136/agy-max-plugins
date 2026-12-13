@@ -30,6 +30,8 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const nativeClientSource = readFileSync(join(CORE_DIR, 'lib', 'native-client.js'), 'utf8');
 const nativeUiSource = readFileSync(join(CORE_DIR, 'lib', 'native-ui.js'), 'utf8');
 const chatTreeSource = readFileSync(join(REPO_ROOT, 'plugins', 'chat-flow', 'native-chat-tree.js'), 'utf8');
+const chatFlowCoreSource = readFileSync(join(REPO_ROOT, 'plugins', 'chat-flow', 'native-chat-flow-core.js'), 'utf8');
+const workspaceCoreSource = readFileSync(join(REPO_ROOT, 'plugins', 'workspace-nav', 'native-sidebar-core.js'), 'utf8');
 
 let DatabaseSync = null;
 try {
@@ -56,7 +58,8 @@ test('chat-flow package owns inline-images, workbench, chat-tree, and paste scri
   const manifest = JSON.parse(readFileSync(join(import.meta.dirname, 'module.json'), 'utf8'));
   assert.equal(manifest.id, 'chat-flow');
   assert.equal(manifest.defaultInstalled, true);
-  assert.deepEqual(manifest.clientScripts, ['native-inline-images.js', 'prism-workbench.js', 'native-chat-tree.js', 'native-long-paste.js', 'native-hd-image-paste.js', 'native-queue-reorder.js', 'native-reply-chips.js']);
+  assert.deepEqual(manifest.clientScripts, ['native-chat-flow-core.js', 'native-inline-images.js', 'prism-workbench.js', 'native-chat-flow-ui.js', 'native-chat-flow-settings.js', 'native-chat-tree.js', 'native-long-paste.js', 'native-hd-image-paste.js', 'native-queue-reorder.js', 'native-reply-chips.js']);
+  assert.equal(existsSync(join(import.meta.dirname, 'native-chat-flow-core.js')), true);
   assert.equal(existsSync(join(import.meta.dirname, 'native-inline-images.js')), true);
   assert.equal(existsSync(join(import.meta.dirname, 'prism-workbench.js')), true);
   assert.equal(existsSync(join(import.meta.dirname, 'native-chat-tree.js')), true);
@@ -501,6 +504,8 @@ test('sidebar /btw child conversation tree nests under parent, preserves active 
   sandbox.globalThis = sandbox;
 
   vm.runInContext(nativeClientSource, sandbox);
+  vm.runInContext(chatFlowCoreSource, sandbox);
+  vm.runInContext(workspaceCoreSource, sandbox);
   vm.runInContext(chatTreeSource, sandbox);
 
   const adapter = sandbox.__agyNativeAdapter;
@@ -856,13 +861,18 @@ test('extendedMenu nests Copy Conversation as Markdown inside the native Copy su
     ],
     __agyNativeBindings: { names: { menu: 'lHc' } },
     __agyNativeAdapter: { wrap() {} },
-    __agyNativeDefaults: DEFAULT_SETTINGS,
+    __agyNativeDefaults: { ...DEFAULT_SETTINGS, copySessionMarkdown: true },
+    __agyInstalledModules: ['chat-flow'],
     MutationObserver: class { observe() {} disconnect() {} },
     setInterval: () => 1,
     clearInterval() {},
     setTimeout: () => 1,
     clearTimeout() {}
   });
+  const busSrc = readFileSync(join(CORE_DIR, 'packages', 'core', 'client-bus.js'), 'utf8');
+  vm.runInContext(busSrc, ctx);
+  vm.runInContext(chatTreeSource, ctx);
+  vm.runInContext(readFileSync(join(REPO_ROOT, 'plugins', 'chat-flow', 'native-chat-flow-ui.js'), 'utf8'), ctx);
   vm.runInContext(nativeUiSource, ctx);
   const menuItems = ctx.lHc('conv-123', {});
   // Top-level menu does NOT have duplicate agy-copy-session-md

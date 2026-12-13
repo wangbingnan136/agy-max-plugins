@@ -5,7 +5,16 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { nativeSource } from '@agy-max/core-src/lib/native-host.mjs';
 import { createPriorityStore } from '../plugins/workspace-nav/lib/priority.mjs';
-import { createSettingsStore, DEFAULT_SETTINGS, importSanitizedSettings } from '@agy-max/core-src/lib/settings.mjs';
+import { createSettingsStore, currentDefaults, exportSanitizedSettings, importSanitizedSettings, registerPluginSettings } from '@agy-max/core-src/lib/settings.mjs';
+
+// The host registers each loaded plugin's settings; these tests run with every plugin of this repository loaded.
+for (const name of readdirSync(new URL('../plugins/', import.meta.url))) {
+  const manifest = JSON.parse(readFileSync(new URL(`../plugins/${name}/module.json`, import.meta.url), 'utf8'));
+  if (!manifest.settingsSchema) continue;
+  const { PLUGIN_SETTINGS } = await import(new URL(`../plugins/${name}/${manifest.settingsSchema}`, import.meta.url).href);
+  registerPluginSettings(PLUGIN_SETTINGS);
+}
+const DEFAULT_SETTINGS = currentDefaults();
 
 test('legacy theme choices survive upgrades, settings imports and module snapshot restores', t => {
   const directory = mkdtempSync(join(tmpdir(), 'agy-settings-theme-'));
@@ -207,4 +216,156 @@ test('the native renderer source receives the canonical DEFAULT_SETTINGS', () =>
   const match = source.match(/^globalThis\.__agyNativeDefaults=(.+);$/m);
   assert.ok(match);
   assert.deepEqual(JSON.parse(match[1]), DEFAULT_SETTINGS);
+});
+
+// Moved from the core: these keys belong to the optics, i18n, chat-flow and proxy plugins.
+test('new settings keys validate enums and booleans and reject invalid inputs', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-prism-settings-'));
+  try {
+    const store = createSettingsStore(dir);
+    assert.deepEqual(store.get(), DEFAULT_SETTINGS);
+
+    // 5 locales
+    for (const lang of ['zh-CN', 'zh-TW', 'yue', 'en', 'ja']) {
+      assert.equal(store.set({ language: lang }).language, lang);
+    }
+
+    // Valid enums and discrete numeric options
+    const validEnumSamples = {
+      themePalette: ['native', 'aurora', 'vesper', 'kanagawa', 'everforest', 'custom'],
+      wallpaperSwatch: [0, 1, 2],
+      wallpaperFit: ['auto', 'contain', 'cover'],
+      lightThemePreset: ['crystal', 'alabaster'],
+      accentTone: ['follow', 'cobalt', 'iris', 'amber', 'mono'],
+      cornerStyle: ['sharp', 'balanced', 'soft'],
+      codeFont: ['default', 'jetbrains', 'sfmono', 'fira'],
+      ambientIntensity: [0, 35, 70, 100],
+      placeholderStyle: ['native', 'studio'],
+      logoInk: ['accent', 'foreground'],
+      motionLevel: ['off', 'subtle', 'standard', 'ultra'],
+      targetFps: [60, 120, 180, 0],
+      contextStyle: ['ring', 'vial'],
+      scrollBottomMotion: ['native', 'smooth'],
+      mascotMode: ['off', 'crab', 'cat', 'pack'],
+      linkTarget: ['builtin', 'external']
+    };
+    for (const [key, values] of Object.entries(validEnumSamples)) {
+      for (const v of values) {
+        assert.equal(store.set({ [key]: v })[key], v);
+      }
+    }
+
+    // Valid booleans
+    const booleanKeys = [
+      'marketplaceTranslate',
+      'codeLigatures', 'sidebarCompact', 'sidebarNavFold', 'composerRestyle',
+      'smoothCaret', 'streamInk', 'convAura', 'prismRim', 'homeRipple',
+      'effortSlider', 'effortMemory', 'codeBlockFold', 'railHoverOutline',
+      'inlineStepDiff', 'omniViewer', 'quickContextMenu',
+      'translateSessionTitles', 'homeStudio', 'chatModeBeta'
+    ];
+    for (const key of booleanKeys) {
+      assert.equal(store.set({ [key]: true })[key], true);
+      assert.equal(store.set({ [key]: false })[key], false);
+    }
+
+    // Invalid types and out-of-range rejections without mutating persisted settings
+    const before = readFileSync(join(dir, 'settings.json'), 'utf8');
+    const badPayloads = [
+      { language: 'fr' },
+      { themePalette: 'neon' },
+      { themePalette: 'dracula' },
+      { wallpaperOpacity: 5 },
+      { wallpaperOpacity: 105 },
+      { wallpaperBlur: -1 },
+      { wallpaperBlur: 50 },
+      { wallpaperSwatch: 5 },
+      { wallpaperFit: 'stretch' },
+      { wallpaperPosY: 120 },
+      { lightThemePreset: 'paper' },
+      { accentTone: 'crimson' },
+      { cornerStyle: 'pill' },
+      { codeFont: 'comic-sans' },
+      { ambientIntensity: 50 },
+      { ambientIntensity: '70' },
+      { placeholderStyle: 'minimal' },
+      { logoInk: 'primary' },
+      { motionLevel: 'extreme' },
+      { targetFps: 30 },
+      { targetFps: '120' },
+      { contextStyle: 'tube' },
+      { scrollBottomMotion: 'elastic' },
+      { mascotMode: 'dog' },
+      { linkTarget: 'new-window' },
+      { smoothCaret: 'true' },
+      { homeStudio: 1 }
+    ];
+    for (const bad of badPayloads) {
+      assert.throws(() => store.set(bad), /设置选项无效/);
+    }
+    assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), before);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('exportSanitizedSettings and importSanitizedSettings strip secrets and preserve proxy auth cleanly', () => {
+  const current = {
+    ...DEFAULT_SETTINGS,
+    themePalette: 'aurora',
+    proxyEnabled: true,
+    proxyUrl: 'http://alice:secret123@127.0.0.1:7897'
+  };
+  const bundle = exportSanitizedSettings(current, {
+    apiKey: 'sk-top-secret',
+    thoughtProfiles: [
+      { id: 'p1', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', apiKey: 'sk-hidden-key', model: 'deepseek-chat' }
+    ],
+    nested: { api_key: 'sk-snake', accessToken: 'tok-abc', proxyUrl: 'socks5://bob:pw@[::1]:1080', note: 'keep-me' }
+  });
+
+  assert.equal(bundle.format, 'agy-powertools-settings-v1');
+  assert.ok(Date.parse(bundle.exportedAt) > 0);
+  assert.equal(bundle.settings.proxyUrl, 'http://127.0.0.1:7897');
+  assert.equal('apiKey' in bundle, false);
+  assert.equal('apiKey' in bundle.thoughtProfiles[0], false);
+  assert.equal('api_key' in bundle.nested, false);
+  assert.equal('accessToken' in bundle.nested, false);
+  assert.equal(bundle.nested.proxyUrl, 'socks5://[::1]:1080');
+  assert.equal(bundle.nested.note, 'keep-me');
+  assert.equal(JSON.stringify(bundle).includes('secret123'), false);
+  assert.equal(JSON.stringify(bundle).includes('sk-hidden-key'), false);
+
+  // Importing back preserves existing proxyUrl auth when host/port match and auth was stripped
+  const patch1 = importSanitizedSettings({
+    format: 'agy-powertools-settings-v1',
+    settings: {
+      ...bundle.settings,
+      motionLevel: 'ultra',
+      unknownField: 'ignore',
+      __proto__: { polluted: true }
+    }
+  }, current);
+  assert.equal(patch1.motionLevel, 'ultra');
+  assert.equal(patch1.proxyUrl, 'http://alice:secret123@127.0.0.1:7897');
+  assert.equal('unknownField' in patch1, false);
+
+  // Importing with masked proxy auth also preserves existing auth
+  const patchMasked = importSanitizedSettings({
+    format: 'agy-powertools-settings-v1',
+    settings: { proxyUrl: 'http://***@127.0.0.1:7897', themePalette: 'vesper' }
+  }, current);
+  assert.equal(patchMasked.proxyUrl, 'http://alice:secret123@127.0.0.1:7897');
+
+  // Importing a different proxy server replaces proxyUrl as requested
+  const patchDiffProxy = importSanitizedSettings({
+    format: 'agy-powertools-settings-v1',
+    settings: { proxyUrl: 'http://127.0.0.1:8888' }
+  }, current);
+  assert.equal(patchDiffProxy.proxyUrl, 'http://127.0.0.1:8888');
+
+  // Invalid bundles throw clear Chinese error
+  for (const invalid of [null, [], '{}', 'not-json', { format: 'wrong', settings: { compact: false } }, { settings: { unknownOnly: 1 } }, { settings: 'bad' }]) {
+    assert.throws(() => importSanitizedSettings(invalid, current), /配置 JSON 格式无效/);
+  }
 });

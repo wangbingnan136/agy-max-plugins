@@ -5,6 +5,14 @@ import vm from 'node:vm';
 import { DEFAULT_SETTINGS } from '@agy-max/core-src/lib/settings.mjs';
 import { evaluateCacheKeepAliveState } from '../plugins/telemetry/lib/cache.mjs';
 import { modelIdentity } from '@agy-max/core-src/lib/dashboard.mjs';
+import { PLUGIN_SETTINGS as TELEMETRY_SETTINGS } from '../plugins/telemetry/settings.mjs';
+import { PLUGIN_SETTINGS as CHAT_FLOW_SETTINGS } from '../plugins/chat-flow/settings.mjs';
+import { PLUGIN_SETTINGS as WORKSPACE_SETTINGS } from '../plugins/workspace-nav/settings.mjs';
+
+// The plugin center and settings are registry-driven now; fixtures provide the installed list and plugin defaults.
+const REGISTRY_MODULES = ['telemetry', 'chat-flow', 'workspace-nav', 'i18n', 'memory-guard', 'optics', 'live-burn', 'proxy', 'ssh-remote', 'agy-fast']
+  .map(id => ({ id, active: true, category: 'core-pack', bytes: 0, displayName: { 'zh-CN': id, en: id }, description: { 'zh-CN': '', en: '' } }));
+const HOST_DEFAULTS = { ...DEFAULT_SETTINGS, ...TELEMETRY_SETTINGS.defaults, ...CHAT_FLOW_SETTINGS.defaults, ...WORKSPACE_SETTINGS.defaults };
 
 import { coreUrl } from '../scripts/core-path.mjs';
 const panelsSource = readFileSync(coreUrl('lib/native-panels.js'), 'utf8');
@@ -13,11 +21,17 @@ const nativeUiSource = readFileSync(coreUrl('lib/native-ui.js'), 'utf8');
 const busSource = readFileSync(coreUrl('packages/core/client-bus.js'), 'utf8');
 const telemetryPanelsSource = readFileSync(new URL('../plugins/telemetry/telemetry-panels.js', import.meta.url), 'utf8');
 const telemetryClientSource = readFileSync(new URL('../plugins/telemetry/telemetry-client.js', import.meta.url), 'utf8');
+const proxyWindowSource = readFileSync(new URL('../plugins/proxy/proxy-window.js', import.meta.url), 'utf8');
+const chatFlowSettingsSource = readFileSync(new URL('../plugins/chat-flow/native-chat-flow-settings.js', import.meta.url), 'utf8');
+const chatFlowTreeSource = readFileSync(new URL('../plugins/chat-flow/native-chat-tree.js', import.meta.url), 'utf8');
+const chatFlowUiSource = readFileSync(new URL('../plugins/chat-flow/native-chat-flow-ui.js', import.meta.url), 'utf8');
 const loadTelemetryClient = ctx => {
   if (!ctx.__agyInstalledModules) ctx.__agyInstalledModules = ['telemetry', 'chat-flow', 'workspace-nav', 'i18n', 'memory-guard'];
   vm.runInContext(busSource, ctx);
   vm.runInContext(telemetryPanelsSource, ctx);
   vm.runInContext(telemetryClientSource, ctx);
+  // The proxy settings group moved into the proxy plugin.
+  vm.runInContext(proxyWindowSource, ctx);
 };
 
 test('Settings & Page persist tab memory in localStorage, drop the retired AI Assist tab, render zero middle dots, and native-ui pins Overview & renders Md3WavyBar', async () => {
@@ -100,6 +114,9 @@ test('Settings & Page persist tab memory in localStorage, drop the retired AI As
     kT: SimpleWrap, lT: SimpleWrap, mT: SimpleWrap, nT: SimpleWrap
   });
   vm.runInContext(busSource, panelCtx);
+  vm.runInContext(proxyWindowSource, panelCtx);
+  vm.runInContext(chatFlowSettingsSource, panelCtx);
+  panelCtx.__agyModuleBus.setActiveIds(REGISTRY_MODULES.map(m => m.id));
   vm.runInContext(prismPanelsSource, panelCtx);
   vm.runInContext(panelsSource, panelCtx);
   vm.runInContext(telemetryPanelsSource, panelCtx);
@@ -123,7 +140,7 @@ test('Settings & Page persist tab memory in localStorage, drop the retired AI As
     hasModuleCenter: true,
     hasModule: () => true,
     activeModuleCount: () => 8,
-    modules: () => [],
+    modules: () => REGISTRY_MODULES,
     options: () => curOpts,
     state: () => ({ contextWindow: { maxTokens: 200000 } }),
     dashboard: () => null,
@@ -257,14 +274,14 @@ test('Settings & Page persist tab memory in localStorage, drop the retired AI As
   const uiDoc = {
     readyState: 'complete',
     title: 'Antigravity',
-    head: { append() {} },
+    head: { append() {}, appendChild() {} },
     body: {},
     documentElement: {
       style: { setProperty() {}, removeProperty() {} },
       toggleAttribute() {},
       removeAttribute() {}
     },
-    createElement: () => ({ dataset: {}, style: {}, remove() {} }),
+    createElement: () => ({ dataset: {}, style: {}, setAttribute() {}, remove() {} }),
     addEventListener(type, fn) {
       if (!callbacks.has(type)) callbacks.set(type, []);
       callbacks.get(type).push(fn);
@@ -344,7 +361,7 @@ test('Settings & Page persist tab memory in localStorage, drop the retired AI As
     Uy: ({ children, ...p }) => h('button', p, ...(Array.isArray(children) ? children : [children])),
     dq: ({ name }) => h('span', null, name),
     k0: SimpleWrap, Sy: SimpleWrap,
-    __agyNativeDefaults: DEFAULT_SETTINGS,
+    __agyNativeDefaults: HOST_DEFAULTS,
     __agyInitialSettings: {
       enabled: true,
       pinOverview: true,
@@ -388,6 +405,8 @@ test('Settings & Page persist tab memory in localStorage, drop the retired AI As
     }
   });
   loadTelemetryClient(uiCtx);
+  vm.runInContext(chatFlowTreeSource, uiCtx);
+  vm.runInContext(chatFlowUiSource, uiCtx);
   vm.runInContext(nativeUiSource, uiCtx);
   await new Promise(r => setTimeout(r, 30));
 
@@ -521,6 +540,9 @@ test('Settings enforces two-step confirmation on reset and supports cross-catego
     kT: SimpleWrap, lT: SimpleWrap, mT: SimpleWrap, nT: SimpleWrap
   });
   vm.runInContext(busSource, panelCtx);
+  vm.runInContext(proxyWindowSource, panelCtx);
+  vm.runInContext(chatFlowSettingsSource, panelCtx);
+  panelCtx.__agyModuleBus.setActiveIds(REGISTRY_MODULES.map(m => m.id));
   vm.runInContext(prismPanelsSource, panelCtx);
   vm.runInContext(panelsSource, panelCtx);
   vm.runInContext(telemetryPanelsSource, panelCtx);
@@ -535,7 +557,7 @@ test('Settings enforces two-step confirmation on reset and supports cross-catego
     hasModuleCenter: true,
     hasModule: () => true,
     activeModuleCount: () => 8,
-    modules: () => [],
+    modules: () => REGISTRY_MODULES,
     options: () => curOpts,
     state: () => ({ contextWindow: { maxTokens: 200000 } }),
     dashboard: () => null,
@@ -716,7 +738,7 @@ test('Inline Codex-style quota ring mounts beside model-selector-trigger with pu
   const uiDoc = {
     readyState: 'complete',
     title: 'Antigravity',
-    head: { append() {} },
+    head: { append() {}, appendChild() {} },
     body: {},
     documentElement: {
       style: { setProperty() {}, removeProperty() {} },
@@ -751,7 +773,7 @@ test('Inline Codex-style quota ring mounts beside model-selector-trigger with pu
     Uy: ({ children, ...p }) => h('button', p, ...(Array.isArray(children) ? children : [children])),
     dq: ({ name }) => h('span', null, name),
     k0: SimpleWrap, Sy: SimpleWrap,
-    __agyNativeDefaults: DEFAULT_SETTINGS,
+    __agyNativeDefaults: HOST_DEFAULTS,
     __agyInitialSettings: {
       enabled: true,
       composerQuota: true,
@@ -949,7 +971,7 @@ test('composer quota popover automatically force-refreshes each time it opens an
   const uiDoc = {
     readyState: 'complete',
     title: 'Antigravity',
-    head: { append() {} },
+    head: { append() {}, appendChild() {} },
     body: {},
     documentElement: {
       style: { setProperty() {}, removeProperty() {} },
@@ -1004,7 +1026,7 @@ test('composer quota popover automatically force-refreshes each time it opens an
     Uy: ({ children, ...p }) => h('button', p, ...(Array.isArray(children) ? children : [children])),
     dq: ({ name, className }) => h('span', { className }, name),
     k0: SimpleWrap, Sy: SimpleWrap,
-    __agyNativeDefaults: DEFAULT_SETTINGS,
+    __agyNativeDefaults: HOST_DEFAULTS,
     __agyInitialSettings: { enabled: true, composerQuota: true, composerQuotaWindow: 'auto', composerIndicatorTone: 'semantic' },
     __agyNativeAdapter: {
       wrap: el => el,

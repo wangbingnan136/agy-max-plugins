@@ -89,13 +89,15 @@ export async function registerModule(bus, ctx = {}) {
   const importCoreLib = name => import(`@agy-max/core/${name}`);
   const [
     { databaseStamp, readDatabase },
-    { requestEvents },
-    { createPricingStore, estimateCost }
+    { requestEvents }
   ] = await Promise.all([
     importCoreLib('database.mjs'),
-    importCoreLib('analytics.mjs'),
-    importCoreLib('pricing.mjs')
+    importCoreLib('analytics.mjs')
   ]);
+  // Model prices belong to the stats plugin; without it the meter still runs but cannot price requests.
+  const pricingApi = ctx.use?.('pricing') || {};
+  const createPricingStore = pricingApi.createPricingStore || (() => ({ get: () => ({ rates: [] }) }));
+  const estimateCost = pricingApi.estimateCost || (() => 0);
 
   const dataDir = typeof ctx.dataDir === 'string' && ctx.dataDir ? ctx.dataDir : '';
   const pricingPath = dataDir ? join(dataDir, 'pricing.json') : '';

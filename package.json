@@ -8,9 +8,10 @@
     "node": ">=22.13"
   },
   "scripts": {
-    "test": "node --import ./scripts/register-core.mjs --test tests/*.test.mjs plugins/*/*.test.mjs",
+    "test": "node --import ./scripts/register-core.mjs --test tests/*.test.mjs plugins/*/*.test.mjs examples/*/*.test.mjs",
     "build": "node scripts/build.mjs",
-    "build:calendar": "node scripts/build-calendar.mjs"
+    "build:calendar": "node scripts/build-calendar.mjs",
+    "dev": "node scripts/dev.mjs"
   },
   "dependencies": {
     "react-day-picker": "10.0.2"

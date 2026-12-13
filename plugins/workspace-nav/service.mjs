@@ -1,5 +1,5 @@
 import { dirname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export async function registerModule(bus, ctx) {
   const importCoreLib = name => import(`@agy-max/core/${name}`);
@@ -10,20 +10,29 @@ export async function registerModule(bus, ctx) {
     { createWorkspaceExplorer },
     { readDatabase },
     { copyLocalFile, openInExternalEditor, openLocalFile, readLocalFileForAttach, resolveVerifiedLocalFilePath },
-    { resolveRemotePosixPath },
-    { checkClientVersion, inspectMcp, listHiddenConversations, setMcpServerEnabled },
-    { listSystemProcesses }
+    { checkClientVersion, inspectMcp, listHiddenConversations, setMcpServerEnabled }
   ] = await Promise.all([
     import('./lib/priority.mjs'),
-    importCoreLib('transcript-search.mjs'),
+    import('./lib/transcript-search.mjs'),
     import('./lib/git-status.mjs'),
-    importCoreLib('workspace-explorer.mjs'),
+    import('./lib/workspace-explorer.mjs'),
     importCoreLib('database.mjs'),
     importCoreLib('launcher.mjs'),
-    importCoreLib('ssh-remote.mjs'),
-    import('./lib/diagnostics.mjs'),
-    importCoreLib('memory-booster.mjs')
+    import('./lib/diagnostics.mjs')
   ]);
+  const pluginFile = name => fileURLToPath(new URL(`./lib/${name}`, import.meta.url));
+  // The SSH feature owns its worker; it packages these two files into the remote worker when installed.
+  ctx.provide?.('remote.workerFiles', {
+    './transcript-search.mjs': pluginFile('transcript-search.mjs'),
+    './workspace-explorer.mjs': pluginFile('workspace-explorer.mjs')
+  });
+  // Remote file paths come from the SSH feature; without it the tree never runs remote branches.
+  const resolveRemotePosixPath = uri => {
+    const remoteHost = ctx.use('remote-host');
+    if (!remoteHost?.resolvePath) throw new Error('SSH 远端工程模块未安装');
+    return remoteHost.resolvePath(uri);
+  };
+  const listSystemProcesses = (...args) => ctx.use('memory-booster')?.listSystemProcesses?.(...args) ?? Promise.resolve([]);
 
   const priorityScopeFor = sshHost => sshHost ? `ssh:${sshHost}` : 'local';
   // An SSH window whose server is not known yet must never fall back to this computer's files.
@@ -38,9 +47,10 @@ export async function registerModule(bus, ctx) {
   const remoteUri = uri => (typeof uri === 'string' && uri.trim() && !/^file:\/\//i.test(uri.trim()) ? resolveRemotePosixPath(uri) : uri);
   const remoteWorkspace = (sshHost, op, args) => ctx.remote.workspace(sshHost, op, args);
 
-  bus.on('priority.initialState', 'workspace-nav', (_cur, { sshHost }) =>
-    priority.get(priorityScopeFor(sshHost))
-  );
+  bus.on('window.initialState', 'workspace-nav', (globals, { window }) => ({
+    ...globals,
+    __agyInitialPriorityState: priority.get(priorityScopeFor(window?.host || ''))
+  }));
 
   bus.registerRpc('workspace-nav', 'priority.get', async (_request, rpcCtx) => {
     const sshHost = await hostOf(rpcCtx);

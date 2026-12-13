@@ -32,7 +32,7 @@ test('workbench-resource patches /main.js menu serializer, Appearance seeds, and
   assert.equal(patched.menuPatched, true);
   assert.equal(patched.darkPresetPatched, true);
   assert.equal(patched.liveSummaryPatched, true);
-  assert.ok(patched.body.includes('globalThis.__agyLocalization?.menuLabel?.(d.id,d.label)??d.label'));
+  assert.ok(patched.body.includes('globalThis.__agyMenuLabel?.(d.id,d.label)??d.label'));
   assert.ok(patched.body.includes('globalThis.__agyOpticsPaletteCanvas?.[0]'));
   assert.ok(patched.body.includes('globalThis.__agyOpticsPaletteCanvas?.[1]'));
   assert.ok(patched.body.includes('"data-agy-live-summary":running?"":void 0'));

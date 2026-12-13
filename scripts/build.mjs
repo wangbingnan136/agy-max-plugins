@@ -10,7 +10,17 @@ const PLUGINS_DIR = join(REPO_ROOT, 'plugins');
 const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const MAX_FILES = 200;
 const MAX_UNPACKED_BYTES = 12 * 1024 * 1024;
-const RECOMMENDED = new Set(['telemetry', 'chat-flow', 'workspace-nav', 'i18n', 'memory-guard']);
+// What the plugin center shows before a plugin is installed comes from its own module.json.
+const catalogFields = manifest => ({
+  displayName: manifest.displayName,
+  description: manifest.description,
+  category: manifest.category,
+  order: manifest.order,
+  defaultInstalled: manifest.defaultInstalled === true,
+  recommended: manifest.defaultInstalled === true,
+  settingsKeys: Array.isArray(manifest.settingsKeys) ? manifest.settingsKeys : [],
+  dataFiles: Array.isArray(manifest.dataFiles) ? manifest.dataFiles : []
+});
 
 function parseArgs(argv) {
   let outDir = 'dist';
@@ -136,9 +146,7 @@ function main() {
       asset,
       sha256: sha256Hex(bundleBytes),
       bytes: bundleBytes.length,
-      displayName: manifest.displayName,
-      description: manifest.description,
-      recommended: RECOMMENDED.has(id)
+      ...catalogFields(manifest)
     });
   }
 
@@ -156,7 +164,7 @@ function main() {
     if (assets.some(a => a.asset === asset)) throw new Error(`--carry ${file}: ${asset} is already built from source`);
     writeFileSync(join(outDir, asset), bytes);
     assets.push({ asset, bytes });
-    catalogPlugins.push({ id: bundle.id, version: bundle.version, coreApi: manifest.coreApi, asset, sha256: sha256Hex(bytes), bytes: bytes.length, displayName: manifest.displayName, description: manifest.description, recommended: RECOMMENDED.has(bundle.id) });
+    catalogPlugins.push({ id: bundle.id, version: bundle.version, coreApi: manifest.coreApi, asset, sha256: sha256Hex(bytes), bytes: bytes.length, ...catalogFields(manifest) });
   }
 
   const catalog = { format: 1, kind: 'agy-max-plugin-catalog', tag, publishedAt: new Date().toISOString(), plugins: catalogPlugins };

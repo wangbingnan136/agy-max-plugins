@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { parseChecklist } from '@agy-max/core-src/lib/progress.mjs';
-import { createPricingStore, estimateCost, parseOfficialPricing, parsePartnerPricing } from '@agy-max/core-src/lib/pricing.mjs';
+import { createPricingStore, estimateCost, parseOfficialPricing, parsePartnerPricing } from '../plugins/telemetry/lib/pricing.mjs';
 import { createQuotaTracker } from '../plugins/telemetry/lib/quota.mjs';
 import { calibrateModelCaps } from '../plugins/telemetry/lib/quota-calibration.mjs';
 import { createSafetyLogScanner } from '../plugins/telemetry/lib/safety-log.mjs';

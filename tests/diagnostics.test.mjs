@@ -189,6 +189,7 @@ test('workspace-nav diagnostics.toggleMcp updates config, triggers live refresh,
     dataDir,appDir,
     settings:{get:()=>({enabled:true,sessionSearch:true})},
     remote:{},
+    use:()=>null,
     hubWindows:{
       list:()=>[{targetId:'win-local',sshHost:'',sshKind:''}],
       evalIn:async(targetId,expression)=>{
@@ -223,23 +224,25 @@ test('workspace-nav diagnostics.toggleMcp updates config, triggers live refresh,
     location:{pathname:'/powertools'},
     document:{createElement:()=>({dataset:{},remove(){}}),head:{append(){}},querySelector:()=>null},
     URL,setInterval:()=>1,clearInterval(){},
-    UP:'row',TP:'card',VP:'section',Uy:'button',XP:'switch',k0:'disclosure',dq:'icon',Sy:'tooltip'
+    UP:'row',TP:'card',VP:'section',Uy:'button',XP:'switch',k0:'disclosure',dq:'icon',Sy:'tooltip',
+    __agyModuleBus:{registerTab(){},registerSettingsGroup(){},getService:()=>null}
   });
-  vm.runInContext(readFileSync(coreUrl('lib/native-panels.js'),'utf8'),context);
+  vm.runInContext(readFileSync(new URL('../plugins/workspace-nav/workspace-nav-panels.js',import.meta.url),'utf8'),context);
   const inflight=[];
-  const panels=context.__agyPanels({
-    version:'1.4.9',
-    t:v=>v,
-    options:()=>({language:'zh-CN',enabled:true}),
-    adapter:{conversationDirectory:()=>({byId:{c1:{}},subagentIds:[]})},
-    request:(method,payload)=>{
-      const p=bus.dispatchRpc(method,{...payload,method},localCtx).then(res=>res.reply);
-      inflight.push(p);
-      return p;
-    }
-  });
+  const requestFn=(method,payload)=>{
+    const p=bus.dispatchRpc(method,{...payload,method},localCtx).then(res=>res.reply);
+    inflight.push(p);
+    return p;
+  };
   const flush=async()=>{while(inflight.length){const batch=inflight.splice(0);await Promise.allSettled(batch);}await new Promise(r=>setImmediate(r));};
-  const render=()=>{effects.length=0;idx=0;return panels.Diagnostics({active:true});};
+  const panelsApi={
+    R:React,h:React.createElement,text:(zh,en)=>zh,t:v=>v,
+    Select:(props)=>React.createElement('select',props),Uy:'button',XP:'switch',Refresh:'refresh',
+    time:v=>String(v),icon:()=>null,
+    card:(title,children)=>React.createElement('section',{className:'pt-card'},title,children),
+    env:{adapter:{conversationDirectory:()=>({byId:{c1:{}},subagentIds:[]})},request:requestFn,writeClipboardText:async()=>{},navigateToConversation(){},copyConversationMarkdown(){}}
+  };
+  const render=()=>{effects.length=0;idx=0;return context.__agyWorkspacePanels.Diagnostics({...panelsApi,active:true});};
   const find=(node,id)=>{
     if(!node||typeof node!=='object')return null;
     if(node.props?.['data-testid']===id)return node;

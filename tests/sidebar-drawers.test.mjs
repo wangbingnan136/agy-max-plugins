@@ -225,6 +225,8 @@ test('native-client setSidebarFoldState collapses and expands all projects inclu
     VWc: nativeSidebarItems
   });
   vm.runInContext(clientSource, context);
+  vm.runInContext(readFileSync(new URL('../plugins/chat-flow/native-chat-flow-core.js', import.meta.url), 'utf8'), context);
+  vm.runInContext(readFileSync(new URL('../plugins/workspace-nav/native-sidebar-core.js', import.meta.url), 'utf8'), context);
   const adapter = context.__agyNativeAdapter;
   adapter.setBtwSubtree(true);
   adapter.setBtwTreeState({ btwMeta: { 'sq-a0': { parentId: 'a0', title: 'Child Chat' } } });

@@ -1,0 +1,23 @@
+{
+  "id": "hello-notes",
+  "version": "1.0.0",
+  "coreApi": 4,
+  "order": 900,
+  "defaultInstalled": false,
+  "category": "optional-pack",
+  "displayName": {
+    "zh-CN": "会话便签（示例插件）",
+    "en": "Chat Notes (example plugin)"
+  },
+  "description": {
+    "zh-CN": "给每个会话记一条便签，并可让 Agent 回答更简短。用来演示插件开发标准的最小完整插件。",
+    "en": "Keeps one note per chat and can ask the agent for shorter answers. The smallest complete plugin, used to show the plugin standard."
+  },
+  "settingsKeys": ["helloNotesTab", "helloNotesShortAnswers"],
+  "settingsSchema": "./settings.mjs",
+  "serverEntry": "./service.mjs",
+  "clientScripts": ["hello-notes.js"],
+  "clientStage": "late",
+  "dataFiles": ["hello-notes.json"],
+  "rules": [{ "file": "rules/short-answers.md", "setting": "helloNotesShortAnswers" }]
+}

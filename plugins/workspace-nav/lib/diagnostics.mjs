@@ -2,7 +2,7 @@ import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readd
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { readDatabase } from '@agy-max/core/database.mjs';
-import { isValidConversationId } from '@agy-max/core/transcript-search.mjs';
+import { isValidConversationId } from './transcript-search.mjs';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SNAPSHOT_KEEP = 3;

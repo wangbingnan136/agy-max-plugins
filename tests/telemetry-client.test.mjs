@@ -119,6 +119,13 @@ function latestStrip(rendered) {
 test('composer strip renders module items and runs refresh hooks only while telemetry is active', async () => {
   const h = harness();
   vm.runInContext(busSource, h.context);
+  // memory-guard keeps the strip mounted through its own composer anchor, independent of telemetry.
+  h.context.__agyModuleBus.registerComposerItem('memory-guard', {
+    id: 'memory-pill',
+    order: 40,
+    render: kit => kit.h('span', { 'data-agy-memory-strip-anchor': '' }),
+    hidden: () => false
+  });
   vm.runInContext(telemetryClientSource, h.context);
   vm.runInContext(nativeUiSource, h.context);
   await new Promise(resolve => setImmediate(resolve));
@@ -137,7 +144,7 @@ test('composer strip renders module items and runs refresh hooks only while tele
 
   // Inactive: no composer item, no hook, but the host strip and memory slot stay.
   h.context.__agyModuleBus.unload('telemetry');
-  assert.equal(h.context.__agyModuleBus.listComposerItems().length, 0);
+  assert.equal(h.context.__agyModuleBus.listComposerItems().some(spec => spec.moduleId === 'telemetry'), false);
   assert.doesNotThrow(() => h.observerCb([{ target: { closest: () => null } }]));
   assert.doesNotThrow(() => h.mountTimer());
   const inactiveStrip = latestStrip(h.rendered);

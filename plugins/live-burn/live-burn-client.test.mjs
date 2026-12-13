@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
-import { pricingKey as serverPricingKey, estimateCost as serverEstimateCost } from '@agy-max/core-src/lib/pricing.mjs';
+import { pricingKey as serverPricingKey, estimateCost as serverEstimateCost } from '../telemetry/lib/pricing.mjs';
 import { requestQuotaPoolKey } from '@agy-max/core-src/lib/dashboard.mjs';
 
 const CLIENT_SRC = readFileSync(new URL('./live-burn.js', import.meta.url), 'utf8');

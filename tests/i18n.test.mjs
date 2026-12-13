@@ -2,7 +2,8 @@ import test from 'node:test';import assert from 'node:assert/strict';import{read
 import{toZhTw}from'@agy-max/core-src/lib/zh-tw.mjs';
 import{renderAuxPaneHtml}from'@agy-max/core-src/lib/sidecar-ui.mjs';
 import{formatRelativeTime,formatResetCountdown}from'@agy-max/core-src/lib/account-helpers.mjs';
-import{createSettingsStore}from'@agy-max/core-src/lib/settings.mjs';
+import{createSettingsStore,registerPluginSettings}from'@agy-max/core-src/lib/settings.mjs';
+import{PLUGIN_SETTINGS as I18N_SETTINGS}from'../plugins/i18n/settings.mjs';
 import{coreUrl}from'../scripts/core-path.mjs';
 test('native settings translations preserve product names and English input terminology',()=>{
  const document={nodeType:9,createTreeWalker:()=>({nextNode:()=>null}),querySelectorAll:()=>[]};
@@ -76,11 +77,12 @@ test('Traditional Chinese (zh-TW) uses Taiwan IT terminology, converts UI string
   assert.ok(html.includes('檢查外掛更新'));
   // Ensure settings store accepts zh-TW
   const dir=mkdtempSync(join(tmpdir(),'agy-lang-tw-'));
+  const unregister=registerPluginSettings(I18N_SETTINGS);
   try{
     const store=createSettingsStore(dir);
     assert.equal(store.set({language:'zh-TW'}).language,'zh-TW');
     assert.equal(store.get().language,'zh-TW');
-  }finally{rmSync(dir,{recursive:true,force:true});}
+  }finally{unregister();rmSync(dir,{recursive:true,force:true});}
   // Ensure no common simplified-only glyphs remain across UI source files after toZhTw
   const simplifiedOnly=/[万与个为义于产仅从仓们价优会传体余侧关内写准减凑凭击划则刚创删务动区协单占却历压参发变号后听启周响唤围图圆场声处备头夹实审对导将尝尽层带帮并广库应开异强归当录径忆态总战执扩扬抢护报担拦择挂换据数断无旧时昵显暂机权条来栏树样档检汇没洁浅测浏滚满点热状独环现电监盘码确碍离积称稳筛签简类紧级线组细织终结给络绝统继续缓编缩网联脑范营补装观规视览触计订认让议记许设访证识诊试话询该详语误说请读调败账费资转轮软载较辅辑输边过运这进远违连迟适选遥邮采钟钥钮链销错键长闭问闲间阅队阶际险随隐静页顶项顺顿预频题额风馈驻验骤麦标彻]/;
   for(const file of ['plugins/i18n/native-i18n.js',coreUrl('lib/native-panels.js'),coreUrl('lib/native-ui.js'),'plugins/workspace-nav/aux-file-tree.js',coreUrl('lib/sidecar-ui.mjs')]){

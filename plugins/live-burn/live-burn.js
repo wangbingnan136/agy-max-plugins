@@ -4349,4 +4349,52 @@
       dispose
     };
   };
+
+  // Window-side host registration: lifecycle controller, Overview metrics service and Settings drawer.
+  const bus = globalThis.__agyModuleBus;
+  if (bus) {
+    let engine = null;
+    bus.registerController('live-burn', {
+      id: 'main',
+      create(env) {
+        engine = globalThis.__agyCreateLiveBurn?.({
+          document: env.document,
+          window: env.window,
+          adapter: env.adapter,
+          request: env.request,
+          options: env.options,
+          change: env.change,
+          hasModule: env.hasModule,
+          currentId: env.currentId,
+          isSsh: env.isSsh,
+          dashboard: () => env.getService?.('dashboard')?.read?.() ?? null,
+          cnyRate: () => env.getService?.('dashboard')?.cnyRate?.() ?? 6.7,
+          uiText: env.uiText
+        }) || null;
+        return {
+          syncOptions() { engine?.syncOptions?.(); },
+          dispose() { try { engine?.dispose?.(); } catch {} engine = null; }
+        };
+      }
+    });
+    // Telemetry's Overview renders these in place of its stock KPI cards while live-burn is active.
+    bus.registerService('live-burn', 'live-overview', {
+      render: api => engine?.renderOverviewMetrics?.(api) || null
+    });
+    bus.onHook('state.ingested', 'live-burn', (_value, ctx) => { if (engine) engine.ingestState?.(ctx?.cid, ctx?.data); });
+    bus.onHook('dashboard.updated', 'live-burn', (_value, ctx) => { if (engine) engine.ingestDashboard?.(ctx?.data); });
+    bus.registerSettingsGroup('live-burn', {
+      id: 'live-burn',
+      order: 55,
+      groups: [{
+        id: 'main',
+        label: '',
+        render: (kit, ctx) => engine?.renderSettingsSection?.({
+          R: kit.R, h: kit.h, t: kit.t, text: kit.text,
+          settingsSection: ctx.settingsSection, Select: ctx.Select, UP: ctx.UP, TP: ctx.TP,
+          toggle: ctx.toggle, moduleActive: kit.hasMod, options: kit.env?.options?.() || {}
+        }) || null
+      }]
+    });
+  }
 })();

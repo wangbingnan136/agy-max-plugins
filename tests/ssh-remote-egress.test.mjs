@@ -10,7 +10,7 @@ import { createEgressTunnels, isPrivateAddress, startEgressProxy } from '../plug
 import { REMOTE_PREP_SCRIPT, unreachableError } from '../plugins/ssh-remote/remote-max.mjs';
 import { installSshKey, probeHostKey } from '../plugins/ssh-remote/ssh-key.mjs';
 import { createSshTabsStore, createWindowRelay } from '../plugins/ssh-remote/window-relay.mjs';
-import { validateSshDestination } from '@agy-max/core-src/lib/ssh-remote.mjs';
+import { validateSshDestination } from '../plugins/ssh-remote/lib/ssh-remote.mjs';
 
 const request = (port, text) => new Promise(resolve => {
   const socket = connect(port, '127.0.0.1', () => socket.write(text));

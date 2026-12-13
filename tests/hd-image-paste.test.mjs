@@ -8,6 +8,8 @@ import { crc32, deflateSync } from 'node:zlib';
 import vm from 'node:vm';
 import { startNativeIntegration } from '@agy-max/core-src/lib/native-host.mjs';
 import { createSettingsStore, DEFAULT_SETTINGS } from '@agy-max/core-src/lib/settings.mjs';
+import { CHAT_FLOW_DEFAULTS } from '../plugins/chat-flow/settings.mjs';
+import { TELEMETRY_DEFAULTS } from '../plugins/telemetry/settings.mjs';
 
 import { CORE_DIR } from '../scripts/core-path.mjs';
 const CID = '9d3bc4a0-6e49-4605-96b6-29aadb8bc7d0';
@@ -49,14 +51,21 @@ async function pasteWindow(t, { title = 'Local - Antigravity', ssh = false, befo
     rmSync(dataDir, { recursive: true, force: true });
   });
   beforeStart?.(dataDir);
-  const activeIds = ['chat-flow', 'telemetry'];
+  const activeIds = ['chat-flow', 'telemetry', ...(ssh ? ['remote-test'] : [])];
+  // A fixture plugin classifies the window as remote, the way the SSH host plugin does in production.
+  const classifierDir = join(dataDir, 'remote-test');
+  if (ssh) {
+    mkdirSync(classifierDir, { recursive: true });
+    writeFileSync(join(classifierDir, 'module.json'), JSON.stringify({ id: 'remote-test', version: '1.0.0', coreApi: 4, serverEntry: './service.mjs' }));
+    writeFileSync(join(classifierDir, 'service.mjs'), `export function registerModule(bus) { bus.on('window.classify', 'remote-test', () => ({ kind: 'ssh', host: 'box', remote: true })); }`);
+  }
   globalThis.fetch = async () => ({ json: async () => [{
     id: 'win-1', type: 'page', title, url: `${ORIGIN}/`, webSocketDebuggerUrl: 'ws://127.0.0.1:12345/devtools/page/1'
   }] });
   stop = startNativeIntegration({
     dataDir, portFile, discover: async () => [], onStatus() {}, parseSessionData: () => ({}), vault: null,
     moduleRegistryOverride: {
-      activeIds: () => activeIds, isActive: id => activeIds.includes(id), listModules: () => [], moduleDir: id => join(ROOT, 'plugins', id)
+      activeIds: () => activeIds, isActive: id => activeIds.includes(id), listModules: () => [], moduleDir: id => id === 'remote-test' ? classifierDir : join(ROOT, 'plugins', id)
     },
     connect: async () => ({
       onEvent(fn) { onEvent = fn; }, socket: { addEventListener() {}, close() {} },
@@ -153,15 +162,16 @@ async function pasteWindow(t, { title = 'Local - Antigravity', ssh = false, befo
       handleMediaFiles: async files => { media.push(...files); }, handleMediaPaste: async item => { media.push(item.getAsFile()); }
     }),
     __agyInlineImages: { compactAttachment: async file => { compacted.push(file.name); return file; } },
-    __agyNativeDefaults: DEFAULT_SETTINGS,
+    __agyNativeDefaults: { ...DEFAULT_SETTINGS, ...CHAT_FLOW_DEFAULTS, ...TELEMETRY_DEFAULTS },
     __agyInstalledModules: activeIds,
     __agyPanels: env => { panel = env; },
     __agyPowertoolsHost: dispatch
   });
-  for (const file of ['lib/native-client.js', 'packages/chat-flow/native-long-paste.js', 'packages/chat-flow/native-hd-image-paste.js']) {
+  for (const file of ['lib/native-client.js', 'packages/chat-flow/native-chat-flow-core.js', 'packages/telemetry/native-telemetry-core.js', 'packages/chat-flow/native-long-paste.js', 'packages/chat-flow/native-hd-image-paste.js']) {
     vm.runInContext(load(file), context, { filename: file });
   }
   vm.runInContext(readFileSync(join(CORE_DIR, 'packages/core/client-bus.js'), 'utf8'), context, { filename: 'client-bus.js' });
+  vm.runInContext(load('packages/chat-flow/native-chat-flow-ui.js'), context, { filename: 'native-chat-flow-ui.js' });
   vm.runInContext(load('packages/telemetry/telemetry-client.js'), context, { filename: 'telemetry-client.js' });
   vm.runInContext(load('lib/native-ui.js'), context, { filename: 'native-ui.js' });
   await Promise.all(pending);

@@ -1,10 +1,13 @@
 {
   "id": "chat-flow",
-  "version": "2.0.0",
-  "coreApi": 2,
+  "version": "3.0.0",
+  "coreApi": 4,
+  "order": 20,
   "defaultInstalled": true,
+  "category": "core-pack",
   "displayName": {
     "zh-CN": "对话交互增强",
+    "zh-TW": "對話互動增強",
     "en": "Chat Flow Enhancements"
   },
   "description": {
@@ -15,8 +18,11 @@
   "serverEntry": "./service.mjs",
   "settingsSchema": "./settings.mjs",
   "clientScripts": [
+    "native-chat-flow-core.js",
     "native-inline-images.js",
     "prism-workbench.js",
+    "native-chat-flow-ui.js",
+    "native-chat-flow-settings.js",
     "native-chat-tree.js",
     "native-long-paste.js",
     "native-hd-image-paste.js",
@@ -25,7 +31,8 @@
   ],
   "clientStage": "panels",
   "clientStages": {
-    "native-inline-images.js": "early"
+    "native-inline-images.js": "early",
+    "native-chat-flow-core.js": "early"
   },
   "clientOrder": 10,
   "dataFiles": [
@@ -35,5 +42,56 @@
     "thinking-translate-cache.json",
     "hd-paste",
     "doc-compact"
+  ],
+  "settingsKeys": [
+    "compact",
+    "keepTurnOutline",
+    "keepOverviewOpen",
+    "pinOverview",
+    "responseBranch",
+    "conversationMove",
+    "btwSubtree",
+    "copySessionMarkdown",
+    "messageEdit",
+    "inlineImages",
+    "goalBar",
+    "prefixLock",
+    "stageUpdates",
+    "efficientIO",
+    "pragmaticCoding",
+    "effortSlider",
+    "effortMemory",
+    "codeBlockFold",
+    "railHoverOutline",
+    "inlineStepDiff",
+    "omniViewer",
+    "linkTarget",
+    "quickContextMenu",
+    "contextLimit",
+    "longPasteMode",
+    "longPasteThreshold",
+    "docCompact",
+    "docCompactInlineChars",
+    "hdImagePaste",
+    "queueReorder",
+    "chatModeBeta",
+    "homeStudio"
+  ],
+  "rules": [
+    {
+      "file": "rules/stage-updates.md",
+      "setting": "stageUpdates"
+    },
+    {
+      "file": "rules/efficient-io.md",
+      "setting": "efficientIO"
+    },
+    {
+      "file": "rules/pragmatic-coding.md",
+      "setting": "pragmaticCoding"
+    },
+    {
+      "file": "rules/reply-suggestions.md"
+    }
   ]
 }

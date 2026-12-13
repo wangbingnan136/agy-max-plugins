@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { PassThrough } from 'node:stream';
 import { gzipSync } from 'node:zlib';
 import {
   validateSshDestination,
@@ -18,7 +19,7 @@ import {
   buildRemoteWorkerCode,
   buildShellBootstrap,
   createRemoteTelemetryBridge
-} from '@agy-max/core-src/lib/ssh-remote.mjs';
+} from '../plugins/ssh-remote/lib/ssh-remote.mjs';
 import { formatConversationMarkdown, parseSessionData } from '@agy-max/core-src/lib/session-parser.mjs';
 import { startNativeIntegration, isHubTarget } from '@agy-max/core-src/lib/native-host.mjs';
 
@@ -35,6 +36,11 @@ const varint = value => {
   return Buffer.from(bytes);
 };
 const integer = (n, value) => Buffer.concat([varint(n * 8), varint(value)]);
+// The workspace tree/search files the remote worker runs; the workspace-nav plugin owns them.
+const WORKSPACE_WORKER_FILES = {
+  './transcript-search.mjs': join(import.meta.dirname, '..', 'plugins', 'workspace-nav', 'lib', 'transcript-search.mjs'),
+  './workspace-explorer.mjs': join(import.meta.dirname, '..', 'plugins', 'workspace-nav', 'lib', 'workspace-explorer.mjs')
+};
 const bytesField = (n, value) => {
   const buf = Buffer.from(value);
   return Buffer.concat([varint(n * 8 + 2), varint(buf.length), buf]);
@@ -189,6 +195,7 @@ test('createRemoteTelemetryBridge runs in-memory worker over child stdio, tolera
     requestTimeoutMs: 5000,
     backoffMs: 60000,
     execFileProcess: (command, args, opts, callback) => callback(null, 'stricthostkeychecking ask\n'),
+    extraWorkerFiles: WORKSPACE_WORKER_FILES,
     spawnProcess: (command, args, opts) => {
       spawnCalls.push({ command, args });
       const child = spawn(process.execPath, ['--no-warnings', '-e', harnessScript], {
@@ -385,15 +392,37 @@ test('startNativeIntegration routes SSH windows to remoteTelemetry, isolates dis
   const discoverCalls = [];
   const clientsByEndpoint = new Map();
 
+  // A fixture plugin classifies a window as a remote host by its title (the core no longer parses SSH titles).
+  const classifierDir = join(dir, 'ssh-classifier');
+  mkdirSync(classifierDir, { recursive: true });
+  writeFileSync(join(classifierDir, 'module.json'), JSON.stringify({ id: 'ssh-test', version: '1.0.0', coreApi: 4, serverEntry: './service.mjs' }));
+  const sshLibUrl = pathToFileURL(join(import.meta.dirname, '..', 'plugins', 'ssh-remote', 'lib', 'ssh-remote.mjs')).href;
+  writeFileSync(join(classifierDir, 'service.mjs'), `
+import { readConversationState } from '@agy-max/core/session-parser.mjs';
+import { resolveRemotePosixPath } from ${JSON.stringify(sshLibUrl)};
+export function registerModule(bus, ctx) {
+  // Workspace-nav resolves remote paths through this service; the SSH plugin provides it in production.
+  ctx.provide('remote-host', { resolvePath: resolveRemotePosixPath });
+  bus.registerRpc('ssh-test', 'state', async (request, rpcCtx) => {
+    const host = await rpcCtx.resolveHost();
+    return { ...await readConversationState(bus, ctx, request, host), costUsd: 0 };
+  });
+  bus.on('window.classify', 'ssh-test', (current, { probe }) => {
+    const match = /\\(SSH:\\s*([^)]+)\\)/.exec(String(probe?.title || ''));
+    return match ? { kind: 'ssh', host: match[1].trim(), remote: true } : current;
+  });
+}
+`);
+
   let stop;
   try {
-    const activeIds = ['telemetry', 'workspace-nav'];
+    const activeIds = ['telemetry', 'workspace-nav', 'ssh-test'];
     stop = startNativeIntegration({
       moduleRegistryOverride: {
         activeIds: () => activeIds,
         isActive: id => activeIds.includes(id),
         listModules: () => [],
-        moduleDir: id => join(import.meta.dirname, '..', 'plugins', id)
+        moduleDir: id => id === 'ssh-test' ? classifierDir : join(import.meta.dirname, '..', 'plugins', id)
       },
       portFile,
       dataDir: join(dir, 'data'),
@@ -1070,6 +1099,73 @@ test('remote worker compresses >64 KB compressible responses with gzip+base64, k
     assert.deepEqual(okRes, { ok: true, recovered: true });
   } finally {
     await invalidGzBridge.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('createRemoteTelemetryBridge grants markdown at least 35s timeout while preserving short requestTimeoutMs for other calls', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ssh-md-timeout-'));
+  try {
+    let activeChild = null;
+    const bridge = createRemoteTelemetryBridge({
+      userDataDir: dir,
+      connectTimeoutMs: 2000,
+      requestTimeoutMs: 120,
+      spawnProcess: () => {
+        const child = new EventEmitter();
+        child.stdin = new PassThrough();
+        child.stdout = new PassThrough();
+        child.stderr = new PassThrough();
+        child.kill = () => { child.emit('close', 0); };
+        activeChild = child;
+
+        let stage = 0;
+        let buf = '';
+        child.stdin.setEncoding('utf8');
+        child.stdin.on('data', chunk => {
+          buf += chunk;
+          while (true) {
+            const idx = buf.indexOf('\n');
+            if (idx < 0) break;
+            const line = buf.slice(0, idx);
+            buf = buf.slice(idx + 1);
+            if (stage === 0) {
+              if (line.includes('exec "$NODE"')) {
+                stage = 1;
+                child.stdout.write('__AGY_PT__:{"type":"boot"}\n');
+              }
+            } else if (stage === 1) {
+              if (line.trim()) {
+                stage = 2;
+                child.stdout.write('__AGY_PT__:{"type":"ready"}\n');
+              }
+            } else if (line.trim().startsWith('{')) {
+              const req = JSON.parse(line);
+              setTimeout(() => {
+                if (req.method === 'markdown') {
+                  child.stdout.write('__AGY_PT__:' + JSON.stringify({
+                    type: 'res',
+                    id: req.id,
+                    result: { ok: true, conversationId: req.params.conversationId, turnCount: 1, markdown: '# Remote MD\n' }
+                  }) + '\n');
+                }
+              }, 220);
+            }
+          }
+        });
+        return child;
+      }
+    });
+
+    try {
+      const md = await bridge.markdown('devbox', { conversationId: 'conv-1' });
+      assert.equal(md.markdown, '# Remote MD\n');
+      await assert.rejects(() => bridge.search('devbox', { query: 'slow' }), /超时/);
+    } finally {
+      await bridge.close();
+      assert.ok(activeChild);
+    }
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -1,8 +1,10 @@
 {
   "id": "memory-guard",
-  "version": "2.0.0",
-  "coreApi": 2,
+  "version": "3.0.0",
+  "coreApi": 4,
+  "order": 45,
   "defaultInstalled": true,
+  "category": "core-pack",
   "displayName": {
     "zh-CN": "内存加速与守护",
     "zh-TW": "記憶體加速與守護",
@@ -18,7 +20,16 @@
   "clientScripts": [
     "memory-orb.js"
   ],
+  "clientGlobals": [
+    "__agyCreateMemoryGuard"
+  ],
   "clientStage": "late",
   "clientOrder": 60,
-  "dataFiles": []
+  "dataFiles": [],
+  "settingsKeys": [
+    "memoryOrb",
+    "memoryOrbUnit",
+    "memoryEcoCss",
+    "memoryAutoCleanConsole"
+  ]
 }

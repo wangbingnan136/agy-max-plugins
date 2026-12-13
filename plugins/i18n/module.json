@@ -1,10 +1,13 @@
 {
   "id": "i18n",
-  "version": "2.0.0",
-  "coreApi": 2,
+  "version": "3.0.0",
+  "coreApi": 4,
+  "order": 40,
   "defaultInstalled": true,
+  "category": "core-pack",
   "displayName": {
     "zh-CN": "多语言与市场汉化",
+    "zh-TW": "多語言與市場漢化",
     "en": "Localization & Marketplace i18n"
   },
   "description": {
@@ -18,14 +21,30 @@
   "clientScripts": [
     "ja-locale.js",
     "ko-locale.js",
-    "native-i18n.js"
+    "native-i18n.js",
+    "i18n-panels.js"
   ],
   "clientStage": "early",
+  "clientStages": {
+    "i18n-panels.js": "late"
+  },
   "clientOrder": 20,
   "coreClientHelpers": [
     "zh-tw.mjs"
   ],
+  "clientGlobals": [
+    "__agyLocalization",
+    "__agyI18n",
+    "__agyJaLocale"
+  ],
+  "clientTeardown": [
+    "globalThis.__agyLocalization?.dispose()"
+  ],
   "dataFiles": [
     "marketplace-i18n-cache.json"
+  ],
+  "settingsKeys": [
+    "language",
+    "marketplaceTranslate"
   ]
 }

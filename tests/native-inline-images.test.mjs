@@ -4,10 +4,11 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { nativeSource } from '@agy-max/core-src/lib/native-host.mjs';
-import { DEFAULT_SETTINGS, normalizeSettings } from '@agy-max/core-src/lib/settings.mjs';
+import { CHAT_FLOW_DEFAULTS, PLUGIN_SETTINGS } from '../plugins/chat-flow/settings.mjs';
 
 import { coreUrl } from '../scripts/core-path.mjs';
 const inlineImagesSrc = readFileSync(new URL('../plugins/chat-flow/native-inline-images.js', import.meta.url), 'utf8');
+const chatFlowCoreSrc = readFileSync(new URL('../plugins/chat-flow/native-chat-flow-core.js', import.meta.url), 'utf8');
 const nativeClientSrc = readFileSync(coreUrl('lib/native-client.js'), 'utf8');
 const nativeBindingsSrc = readFileSync(coreUrl('lib/native-bindings.js'), 'utf8');
 
@@ -33,14 +34,15 @@ function createHarness(overrides = {}) {
     ...overrides
   });
   vm.runInContext(nativeClientSrc, ctx);
+  vm.runInContext(chatFlowCoreSrc, ctx);
   vm.runInContext(inlineImagesSrc, ctx);
   return ctx;
 }
 
-test('settings default and normalize inlineImages boolean', () => {
-  assert.equal(DEFAULT_SETTINGS.inlineImages, true);
-  assert.equal(normalizeSettings({ inlineImages: false }).inlineImages, false);
-  assert.equal(normalizeSettings({ inlineImages: 'bad' }).inlineImages, true);
+test('plugin settings own the inlineImages default and validation', () => {
+  assert.equal(CHAT_FLOW_DEFAULTS.inlineImages, true);
+  assert.equal(PLUGIN_SETTINGS.validate('inlineImages', false), true);
+  assert.equal(PLUGIN_SETTINGS.validate('inlineImages', 'bad'), false);
 });
 
 test('nativeSource bundles native-inline-images.js', () => {

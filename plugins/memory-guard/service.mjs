@@ -11,12 +11,15 @@ const MANUAL_SAMPLE_AGE_MS = 1_000;
 export async function registerModule(bus, ctx) {
   const importCoreLib = name => import(`@agy-max/core/${name}`);
   const [
-    { collectMemoryResources, collectMemorySnapshot, restartLanguageServerSafely, runSafeMemoryBoost, setLsCooldownFile },
+    booster,
     { isRemoteSshEnvironment }
   ] = await Promise.all([
-    importCoreLib('memory-booster.mjs'),
+    import('./lib/memory-booster.mjs'),
     importCoreLib('launcher.mjs')
   ]);
+  const { collectMemoryResources, collectMemorySnapshot, restartLanguageServerSafely, runSafeMemoryBoost, setLsCooldownFile } = booster;
+  // The workspace file tree shows the process list; it uses this same feature through the bus service.
+  ctx.provide?.('memory-booster', booster);
   if (ctx.dataDir) setLsCooldownFile(join(ctx.dataDir, 'memory-guard-ls-restart.txt'));
 
   let resources, sampling, generation = 0, lastBoostAtMs = 0, lastConsoleCleanAtMs = 0;

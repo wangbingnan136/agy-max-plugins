@@ -10,6 +10,7 @@ test('workspace-nav package owns aux-file-tree.js and search/git/priority settin
   assert.equal(manifest.defaultInstalled, true);
   assert.equal(existsSync(join(import.meta.dirname, 'aux-file-tree.js')), true);
   assert.equal(existsSync(join(import.meta.dirname, 'sidebar-drawers.js')), true);
+  assert.equal(existsSync(join(import.meta.dirname, 'native-sidebar-core.js')), true);
   assert.equal(WORKSPACE_NAV_DEFAULTS.gitStatusPill, true);
   assert.equal(WORKSPACE_NAV_DEFAULTS.sidebarDrawerCards, true);
   assert.ok(WORKSPACE_NAV_KEYS.includes('sessionSearch'));

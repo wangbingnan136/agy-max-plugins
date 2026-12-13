@@ -21,8 +21,10 @@
     const {
       R, h, t, uiText, toTw, hasMod, adapter, request, emit, useRevision,
       currentId, stateForConversation, isExecActive, changeSettings, openManagementTab,
-      writeClipboardText, renderRoot, dropRoots, prism, turnFor
+      writeClipboardText, renderRoot, dropRoots, prism, turnFor, getService
     } = kit;
+    // The optics plugin provides the vial widget through the generic "context-vial" service.
+    const vialApi = () => getService?.('context-vial') || (typeof prism?.vialProps === 'function' ? prism : null);
     // Settings are replaced wholesale by the host; read them through a live view.
     const options = new Proxy({}, { get: (_target, key) => (kit.options() || {})[key] });
     const toast = () => kit.notify?.();
@@ -546,9 +548,10 @@
     }
     function ContextVial({ data, source }) {
       const host = R.useRef(null), widget = R.useRef(null);
-      const props = prism.vialProps(data, source);
+      const api = vialApi();
+      const props = api?.props(data, source);
       R.useLayoutEffect(() => {
-        widget.current = prism.mountVial(host.current, props);
+        widget.current = api?.mount(host.current, props);
         return () => { widget.current?.unmount(); widget.current = null; };
       }, []);
       R.useLayoutEffect(() => { widget.current?.update(props); });
@@ -2300,7 +2303,7 @@
             title: payloadMessage || (ringText ? `${t('上下文窗口')} ${ringText}` : t('上下文窗口')),
             className: `agy-under-trigger ${showRingLabel ? 'gap-1.5 ' : ''}text-muted-foreground${mutedIndicators ? ' hover:text-foreground' : ''}`,
             style: { color: ringColor }
-          }, options.contextStyle === 'vial' && hasMod('optics') && prism
+          }, options.contextStyle === 'vial' && vialApi()
             ? h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': true },
               h('rect', { x: 6, y: 13 - Math.min(7, Math.max(0, (cw.usedPercent || 0) * .07)), width: 4, height: Math.min(7, Math.max(0, (cw.usedPercent || 0) * .07)), rx: 1, fill: 'currentColor' }),
               h('path', { d: 'M5.5 2h5M6 2v1.8a2.5 2.5 0 0 0-1 2v5.7a3 3 0 0 0 6 0V5.8a2.5 2.5 0 0 0-1-2V2', fill: 'none', stroke: 'currentColor', strokeWidth: 1.2, strokeLinecap: 'round' }))
@@ -2317,7 +2320,7 @@
                 disabled: cw.compacted || !canCompactIdleConversation(cid, source),
                 onClick: () => { if (!cw.compacted) compactIdleConversation(cid, source, emit); }
               }, uiText('立即压缩', 'Compact now'))),
-            options.contextStyle === 'vial' && hasMod('optics') && prism && h(ContextVial, { data: effectiveData, source }), h(ContextDetails, { data: effectiveData }))),
+            options.contextStyle === 'vial' && vialApi() && h(ContextVial, { data: effectiveData, source }), h(ContextDetails, { data: effectiveData }))),
         showContext && h(AutoCompactPill, {
           data: effectiveData,
           cid,

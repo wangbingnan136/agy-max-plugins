@@ -16,7 +16,7 @@ import {
   restartLanguageServerSafely,
   runSafeMemoryBoost,
   setLsCooldownFile
-} from '@agy-max/core-src/lib/memory-booster.mjs';
+} from '../plugins/memory-guard/lib/memory-booster.mjs';
 import { registerModule as registerMemoryGuard } from '../plugins/memory-guard/service.mjs';
 import { createSettingsStore, DEFAULT_SETTINGS } from '@agy-max/core-src/lib/settings.mjs';
 import { createModuleRegistry } from '@agy-max/core-src/packages/core/module-registry.mjs';
@@ -539,6 +539,30 @@ test('native-panels Page mounts the dedicated 内存优化 tab when memory-guard
   });
   await guard.refreshSnapshot(true);
 
+  // The tab and drawer are bus specs now; bind them to this test guard so the panel internals stay covered.
+  const TestMemoryPanel = ({ api }) => guard.renderPanel(api);
+  ctx.__agyModuleBus.registerTab('memory-guard', {
+    id: 'memory',
+    order: 40,
+    label: () => '内存优化',
+    hidden: kit => !kit.hasMod('memory-guard'),
+    render: (kit, tabCtx) => h(TestMemoryPanel, {
+      api: { ...kit, Uy: ctx.Uy, TP: ctx.TP, UP: ctx.UP, XP: ctx.XP, active: tabCtx?.active !== false }
+    })
+  });
+  ctx.__agyModuleBus.registerSettingsGroup('memory-guard', {
+    id: 'memory-guard',
+    order: 45,
+    groups: [{
+      id: 'main',
+      label: '',
+      render: (kit, settingsCtx) => guard.renderSettingsSection({
+        h: kit.h, t: kit.t, text: kit.text, settingsSection: settingsCtx.settingsSection,
+        toggle: settingsCtx.toggle, Select: settingsCtx.Select, UP: settingsCtx.UP, TP: settingsCtx.TP, XP: ctx.XP
+      })
+    }]
+  });
+
   const panels = ctx.__agyPanels({
     t: s => s,
     version: PKG_VERSION,
@@ -546,8 +570,6 @@ test('native-panels Page mounts the dedicated 内存优化 tab when memory-guard
     options: () => ({ ...DEFAULT_SETTINGS, enabled: true }),
     hasModuleCenter: true,
     hasModule: id => activeSet.has(id),
-    renderMemoryPanel: api => guard.renderPanel(api),
-    renderMemorySettings: api => guard.renderSettingsSection(api),
     consumeRequestedTab: () => { const next = requestedTab; requestedTab = ''; return next; },
     modules: () => [],
     loadModules: async () => [],
@@ -587,6 +609,7 @@ test('native-panels Page mounts the dedicated 内存优化 tab when memory-guard
 
   // 3. Uninstalling memory-guard hides both the 内存优化 tab and its module drawer
   activeSet.delete('memory-guard');
+  ctx.__agyModuleBus.setActiveIds([...activeSet]);
   hookIdx = 0; stateSlots = [];
   const pageWithoutMemory = renderTree(h(panels.Page));
   assert.equal(pageWithoutMemory.includes('内存优化'), false);
@@ -699,15 +722,14 @@ test('native-panels Page switches to and from 内存优化 without changing Page
   vm.runInContext(telemetryPanelsSrc, ctx);
 
   const activeSet = new Set(['telemetry', 'chat-flow', 'workspace-nav', 'i18n', 'memory-guard']);
-  const guard = ctx.__agyCreateMemoryGuard({
-    document: null,
-    window: {},
-    options: () => ({ ...DEFAULT_SETTINGS, enabled: true }),
-    hasModule: id => activeSet.has(id),
-    currentId: () => '',
-    isLanguageServerBusy: () => false,
-    uiText: zh => zh,
-    request: async () => ({ ok: true, totalMb: 2100, rawRssMb: 2400, tone: 'healthy', processCount: 16, buckets: {}, orphans: [], topProcesses: [], walSummary: {} })
+  // The memory tab is a bus spec; a component element keeps its hooks out of PageContent's fiber.
+  const MockMemoryPanel = () => h('div', { 'data-testid': 'agy-memory-panel' }, '内存优化');
+  ctx.__agyModuleBus.registerTab('memory-guard', {
+    id: 'memory',
+    order: 40,
+    label: () => '内存优化',
+    hidden: kit => !kit.hasMod('memory-guard'),
+    render: kit => h(MockMemoryPanel)
   });
 
   let requestedTab = 'overview';
@@ -718,8 +740,6 @@ test('native-panels Page switches to and from 内存优化 without changing Page
     options: () => ({ ...DEFAULT_SETTINGS, enabled: true }),
     hasModuleCenter: true,
     hasModule: id => activeSet.has(id),
-    renderMemoryPanel: api => guard.renderPanel(api),
-    renderMemorySettings: api => guard.renderSettingsSection(api),
     consumeRequestedTab: () => { const next = requestedTab; requestedTab = ''; return next; },
     modules: () => [],
     loadModules: async () => [],
@@ -765,8 +785,6 @@ test('native-panels Page switches to and from 内存优化 without changing Page
   const setTabFromMem = findTabSetter(memFirst);
   setTabFromMem('overview');
   renderComp('PageContent', PageContent, { active: true });
-
-  guard.dispose();
 });
 
 test('memory pill marks its injected DOM root and avoids redundant DOM mutations on no-op sync', async () => {
