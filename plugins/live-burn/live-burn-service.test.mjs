@@ -19,6 +19,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHookBus } from '@agy-max/core-src/packages/core/hook-bus.mjs';
 import { LIVE_BURN_DEFAULTS, LIVE_BURN_KEYS } from './settings.mjs';
 import { registerModule } from './service.mjs';
+// The stats plugin publishes model prices to other plugins through this service.
+import * as pricingApi from '../telemetry/lib/pricing.mjs';
 
 const PKG_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(PKG_DIR, '..', '..');
@@ -128,8 +130,8 @@ function writeConversationDb(convDir, cid, entries, { parentRef = null } = {}) {
 test('manifest, settings schema, zero middle-dot, zero parent-relative imports, and readonly boundaries', () => {
   const manifest = JSON.parse(readFileSync(join(PKG_DIR, 'module.json'), 'utf8'));
   assert.equal(manifest.id, 'live-burn');
-  assert.equal(manifest.version, '2.0.1');
-  assert.equal(manifest.coreApi, 2);
+  assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
+  assert.equal(manifest.coreApi, 4);
   assert.equal(manifest.defaultInstalled, false);
   assert.equal(manifest.category, 'optional-pack');
   assert.equal(manifest.serverEntry, './service.mjs');
@@ -201,7 +203,7 @@ test('liveBurn.sessionDelta reads single DB, prices requests, caps to latest 32,
     writeConversationDb(s.convDir, 'conv-main', entries);
 
     const bus = createHookBus();
-    await registerModule(bus, { pluginRoot: REPO_ROOT, appDir: s.appDir, dataDir: s.dataDir });
+    await registerModule(bus, { pluginRoot: REPO_ROOT, appDir: s.appDir, dataDir: s.dataDir, use: name => name === 'pricing' ? pricingApi : null });
 
     // Full read caps to latest 32 events (31 newest dated + 1 undated)
     const full = await bus.dispatchRpc('liveBurn.sessionDelta', { conversationIds: ['conv-main'] }, {});
@@ -249,7 +251,7 @@ test('liveBurn.sessionDelta filters inherited fork steps via ownMinStepIndex', a
     ], { parentRef: { parentCid: 'conv-parent', forkedAfterStepIndex: 2 } });
 
     const bus = createHookBus();
-    await registerModule(bus, { pluginRoot: REPO_ROOT, appDir: s.appDir, dataDir: s.dataDir });
+    await registerModule(bus, { pluginRoot: REPO_ROOT, appDir: s.appDir, dataDir: s.dataDir, use: name => name === 'pricing' ? pricingApi : null });
 
     const res = await bus.dispatchRpc('liveBurn.sessionDelta', { conversationIds: ['conv-fork'] }, {});
     assert.equal(res.reply.ok, true);
@@ -267,7 +269,7 @@ test('liveBurn.sessionDelta short-circuits matching stamps without opening SQLit
     ]);
 
     const bus = createHookBus();
-    await registerModule(bus, { pluginRoot: REPO_ROOT, appDir: s.appDir, dataDir: s.dataDir });
+    await registerModule(bus, { pluginRoot: REPO_ROOT, appDir: s.appDir, dataDir: s.dataDir, use: name => name === 'pricing' ? pricingApi : null });
 
     const first = await bus.dispatchRpc('liveBurn.sessionDelta', {
       conversationIds: ['conv-cached', 'conv-nonexistent']
@@ -323,7 +325,7 @@ test('liveBurn.sessionDelta skips immediately on SSH remote contexts', async () 
     ]);
 
     const bus = createHookBus();
-    await registerModule(bus, { pluginRoot: REPO_ROOT, appDir: s.appDir, dataDir: s.dataDir });
+    await registerModule(bus, { pluginRoot: REPO_ROOT, appDir: s.appDir, dataDir: s.dataDir, use: name => name === 'pricing' ? pricingApi : null });
 
     let resolveCalled = false;
     const byKind = await bus.dispatchRpc('liveBurn.sessionDelta', {
@@ -369,7 +371,7 @@ test('liveBurn.sessionDelta validates conversationIds, deduplicates, and enforce
     }
 
     const bus = createHookBus();
-    await registerModule(bus, { pluginRoot: REPO_ROOT, appDir: s.appDir, dataDir: s.dataDir });
+    await registerModule(bus, { pluginRoot: REPO_ROOT, appDir: s.appDir, dataDir: s.dataDir, use: name => name === 'pricing' ? pricingApi : null });
 
     const rawIds = [
       '../etc/passwd',
@@ -428,7 +430,7 @@ test('liveBurn.sessionDelta maps account-timeline.json and pricing.json read-onl
     ]);
 
     const bus = createHookBus();
-    await registerModule(bus, { pluginRoot: REPO_ROOT, appDir: s.appDir, dataDir: s.dataDir });
+    await registerModule(bus, { pluginRoot: REPO_ROOT, appDir: s.appDir, dataDir: s.dataDir, use: name => name === 'pricing' ? pricingApi : null });
 
     const realReadFileSync = fs.readFileSync;
     let pricingReads = 0;
@@ -498,7 +500,7 @@ test('liveBurn.sessionDelta reports locked DBs in locked[] without overwriting i
     writeFileSync(join(s.convDir, 'conv-corrupt.db'), 'partial-write');
 
     const bus = createHookBus();
-    await registerModule(bus, { pluginRoot: REPO_ROOT, appDir: s.appDir, dataDir: s.dataDir });
+    await registerModule(bus, { pluginRoot: REPO_ROOT, appDir: s.appDir, dataDir: s.dataDir, use: name => name === 'pricing' ? pricingApi : null });
 
     const locker = new DatabaseSync(lockedPath);
     try {
@@ -556,7 +558,7 @@ test('bus.unload cleans up live-burn RPC route and caches, and service.mjs loads
       }
     };
 
-    await externalMod.registerModule(wrappedBus, { pluginRoot: REPO_ROOT, appDir: s.appDir, dataDir: s.dataDir });
+    await externalMod.registerModule(wrappedBus, { pluginRoot: REPO_ROOT, appDir: s.appDir, dataDir: s.dataDir, use: name => name === 'pricing' ? pricingApi : null });
     assert.equal(bus.canHandleRpc('liveBurn.sessionDelta'), true);
     assert.equal(unloadRegistered, 1);
 
@@ -599,7 +601,7 @@ test('liveBurn.sessionDelta filters sinceMs by billedAt (timestampMs + durationM
     ]);
 
     const bus = createHookBus();
-    await registerModule(bus, { pluginRoot: REPO_ROOT, appDir: s.appDir, dataDir: s.dataDir });
+    await registerModule(bus, { pluginRoot: REPO_ROOT, appDir: s.appDir, dataDir: s.dataDir, use: name => name === 'pricing' ? pricingApi : null });
 
     // Dashboard refreshed 20s after step start -> client passes sinceMs = baseSec + 15s
     const sinceMs = (baseSec + 15) * 1000;

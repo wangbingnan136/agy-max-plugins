@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { coreUrl } from '../scripts/core-path.mjs';
 import { randomUUID } from 'node:crypto';
 import vm from 'node:vm';
-import { importSanitizedSettings, normalizeSettings } from '@agy-max/core-src/lib/settings.mjs';
+import { PLUGIN_SETTINGS } from '../plugins/chat-flow/settings.mjs';
 
 const load = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 const client = readFileSync(coreUrl('lib/native-client.js'), 'utf8');
@@ -71,6 +71,7 @@ function harness({ mode = 'chip', threshold, language = 'en', attach, send, reve
     }
   });
   vm.runInContext(client, ctx);
+  vm.runInContext(readFileSync(new URL('../plugins/chat-flow/native-chat-flow-core.js', import.meta.url), 'utf8'), ctx);
   vm.runInContext(module, ctx);
   ctx.__agyLongPaste.setOptions({ mode, threshold, language });
   const paste = (text, { extra, ...mods } = {}) => {
@@ -88,14 +89,14 @@ function harness({ mode = 'chip', threshold, language = 'en', attach, send, reve
 const multi = n => Array(n).fill('x').join('\n');
 const appendix = (ref, text) => `\n\n---\n${ref}\n${text}`;
 
- test('legacy settings migrate explicitly without overriding a valid new mode', () => {
-  assert.equal(normalizeSettings().longPasteMode, 'chip');
-  assert.equal(normalizeSettings().longPasteThreshold, 1000);
-  assert.equal(normalizeSettings({ longPasteAttach: false }).longPasteMode, 'off');
-  assert.equal(normalizeSettings({ longPasteMode: 'invalid', longPasteAttach: true }).longPasteMode, 'attachment');
-  assert.equal(normalizeSettings({ longPasteAttach: true, longPasteMode: 'chip' }).longPasteMode, 'chip');
-  assert.deepEqual(importSanitizedSettings({ settings: { longPasteAttach: true, longPasteThreshold: 8000 } }), { longPasteMode: 'attachment', longPasteThreshold: 4000 });
-  assert.throws(() => importSanitizedSettings({ settings: { longPasteMode: 'broken' } }));
+ test('plugin settings migrate legacy long-paste values without overriding a valid new mode', () => {
+  assert.equal(PLUGIN_SETTINGS.defaults.longPasteMode, 'chip');
+  assert.equal(PLUGIN_SETTINGS.defaults.longPasteThreshold, 1000);
+  assert.equal(PLUGIN_SETTINGS.migrate({ longPasteAttach: false }).longPasteMode, 'off');
+  assert.equal(PLUGIN_SETTINGS.migrate({ longPasteMode: 'invalid', longPasteAttach: true }).longPasteMode, 'attachment');
+  assert.equal(PLUGIN_SETTINGS.migrate({ longPasteAttach: true, longPasteMode: 'chip' }).longPasteMode, 'chip');
+  assert.deepEqual(PLUGIN_SETTINGS.migrate({ longPasteAttach: true, longPasteThreshold: 8000 }), { longPasteMode: 'attachment', longPasteThreshold: 4000 });
+  assert.equal(PLUGIN_SETTINGS.validate('longPasteMode', 'broken'), false);
 });
 
 test('thresholds, plain-paste shortcut, off and file clipboard keep native behavior', () => {

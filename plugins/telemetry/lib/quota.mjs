@@ -1,7 +1,7 @@
 import { readJsonFile, writeAtomicFile } from '@agy-max/core/settings.mjs';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { estimateCost } from '@agy-max/core/pricing.mjs';
+import { estimateCost } from './pricing.mjs';
 import { quotaPoolIdentity, requestQuotaPoolKey } from '@agy-max/core/dashboard.mjs';
 import { calibrateModelCaps, clampSafetyCost, healRefundedCheckpoints, sumSafetyEvents, trimActiveLeaseSpikes } from './quota-calibration.mjs';
 

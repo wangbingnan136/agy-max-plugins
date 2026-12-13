@@ -12,7 +12,7 @@ import {
   readValidatedLocalDocFile
 } from '../plugins/chat-flow/doc-compactor.mjs';
 import { registerModule } from '../plugins/chat-flow/service.mjs';
-import { CHAT_FLOW_DEFAULTS } from '../plugins/chat-flow/settings.mjs';
+import { CHAT_FLOW_DEFAULTS, PLUGIN_SETTINGS } from '../plugins/chat-flow/settings.mjs';
 import { createHookBus } from '@agy-max/core-src/packages/core/hook-bus.mjs';
 import { createSettingsStore, DEFAULT_SETTINGS, normalizeSettings } from '@agy-max/core-src/lib/settings.mjs';
 import { uninstallPlugin } from '@agy-max/core-src/lib/lifecycle.mjs';
@@ -355,12 +355,11 @@ test('trust boundaries block non-document reads, symlinks, out-of-order upload c
     assert.throws(() => uploads.consume(uploadId), /不存在/);
     uploads.dispose();
 
-    // Settings validation
-    assert.equal(normalizeSettings().docCompact, true);
-    assert.equal(normalizeSettings().docCompactInlineChars, 16000);
-    const store = createSettingsStore(join(root, 'settings'));
-    assert.equal(store.set({ docCompact: false, docCompactInlineChars: 32000 }).docCompactInlineChars, 32000);
-    assert.throws(() => store.set({ docCompactInlineChars: 9999 }), /无效/);
+    // Plugin settings own docCompact defaults and validation.
+    assert.equal(CHAT_FLOW_DEFAULTS.docCompact, true);
+    assert.equal(CHAT_FLOW_DEFAULTS.docCompactInlineChars, 16000);
+    assert.equal(PLUGIN_SETTINGS.validate('docCompact', false), true);
+    assert.equal(PLUGIN_SETTINGS.validate('docCompactInlineChars', 9999), false);
 
     // Uninstall cleans .agy-doc-compact while preserving sibling scratch files
     const home = join(root, 'home');
@@ -479,6 +478,7 @@ test('composer end-to-end: chunked XLSX drop becomes index chip even at 0 slots,
       }
     });
     vm.runInContext(readFileSync(join(CORE_DIR, 'lib', 'native-client.js'), 'utf8'), ctx);
+    vm.runInContext(readFileSync(join(REPO_ROOT, 'plugins', 'chat-flow', 'native-chat-flow-core.js'), 'utf8'), ctx);
     vm.runInContext(readFileSync(join(REPO_ROOT, 'plugins', 'chat-flow', 'native-long-paste.js'), 'utf8'), ctx);
 
     const adapter = ctx.__agyNativeAdapter;

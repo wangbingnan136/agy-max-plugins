@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { validateSshDestination } from '@agy-max/core-src/lib/ssh-remote.mjs';
+import { validateSshDestination } from '../plugins/ssh-remote/lib/ssh-remote.mjs';
 import {
   WSL_INSPECT_SCRIPT,
   WSL_INSTALL_SSHD_SCRIPT,

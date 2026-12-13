@@ -653,8 +653,10 @@ function Overview({dashboard,active=true,loading=false,loadError='',jumpTarget=n
       totalEventErrBadge>0&&h('span',{className:'pt-err-inline-pill'},`${totalEventErrBadge} ${text('错','err')}`))],
     ['models',text('模型统计与单价','Models & pricing')]
   ];
-  const liveMetricsNode = hasMod('live-burn') && opts.liveBurnEnabled !== false && typeof env.renderLiveOverviewMetrics === 'function'
-    ? env.renderLiveOverviewMetrics({
+  // live-burn publishes its Overview metric renderer on the window bus; the core no longer knows it.
+  const liveOverview = globalThis.__agyModuleBus?.getService?.('live-overview');
+  const liveMetricsNode = hasMod('live-burn') && opts.liveBurnEnabled !== false && typeof liveOverview?.render === 'function'
+    ? liveOverview.render({
         R, h, t, text, icon, n, money, Tip, Spark, Metric, cacheTone,
         baseSummary: summary, range, preset, activeEmail, accountEmails,
         hasAnyAttr: reqIndex.hasAnyAttr, accountFetchedAt: accountFetchedAtVal, accounts: accountsVal,

@@ -275,6 +275,9 @@ test('native-ui __agyPowertoolsReceive enforces instanceId isolation while stayi
     queueMicrotask(() => context.__agyPowertoolsReceive(req.id, {}));
   };
 
+  // A plugin that wants conversation state registers a panel; the core fetches it for that plugin.
+  vm.runInContext(clientBusSource, context);
+  context.__agyModuleBus.registerConversationPanel('workspace-nav', { id: 'fixture', sync() {} });
   vm.runInContext(nativeUiSource, context);
   await new Promise(r => setTimeout(r, 25));
 

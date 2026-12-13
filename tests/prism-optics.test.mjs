@@ -701,10 +701,11 @@ test('curated dual-mode themes, custom HD wallpaper engine, accentTone, userBubb
   optics.sync({ enabled: true, themePalette: 'aurora', accentTone: 'amber' });
   assert.equal(optics.getThemeVars()['--primary'], '#F2B84B');
 
-  // userBubbleTint conflict deference: never override user bubble when userBubbleTint === true
+  // userBubbleTint: the plugin owns the tinted-bubble CSS, so it ships even while the theme's glass rule stands down.
   optics.sync({ enabled: true, themePalette: 'aurora', userBubbleTint: true });
   styleTag = m.document.head.querySelector('style[data-agy-optics-style="1"]');
-  assert.equal(styleTag.textContent.includes('user-message-bubble'), false);
+  assert.ok(styleTag.textContent.includes('data-agy-user-bubble'));
+  assert.equal(styleTag.textContent.includes(':not([data-agy-user-bubble])'), false);
 
   optics.sync({ enabled: true, themePalette: 'aurora', userBubbleTint: false });
   styleTag = m.document.head.querySelector('style[data-agy-optics-style="1"]');

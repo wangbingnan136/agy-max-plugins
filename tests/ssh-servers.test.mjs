@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { SERVER_PROBE_SCRIPT, conversationState, createServerStore, parseServerProbe, probeFailure } from '../plugins/ssh-remote/servers.mjs';
 import { unreachableError } from '../plugins/ssh-remote/remote-max.mjs';
 import { createSshTabsStore, createWindowRelay } from '../plugins/ssh-remote/window-relay.mjs';
-import { validateSshDestination } from '@agy-max/core-src/lib/ssh-remote.mjs';
+import { validateSshDestination } from '../plugins/ssh-remote/lib/ssh-remote.mjs';
 
 const b64 = text => Buffer.from(text).toString('base64');
 

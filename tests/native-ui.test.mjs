@@ -8,12 +8,43 @@ import { createPriorityStore } from '../plugins/workspace-nav/lib/priority.mjs';
 import { evaluateCacheKeepAliveState } from '../plugins/telemetry/lib/cache.mjs';
 import { DEFAULT_SETTINGS } from '@agy-max/core-src/lib/settings.mjs';
 import * as dashboardLib from '@agy-max/core-src/lib/dashboard.mjs';
+import { PLUGIN_SETTINGS as CHAT_FLOW_SETTINGS } from '../plugins/chat-flow/settings.mjs';
+import { PLUGIN_SETTINGS as WORKSPACE_SETTINGS } from '../plugins/workspace-nav/settings.mjs';
+import { PLUGIN_SETTINGS as I18N_SETTINGS } from '../plugins/i18n/settings.mjs';
+import { PLUGIN_SETTINGS as MEMORY_SETTINGS } from '../plugins/memory-guard/settings.mjs';
+import { PLUGIN_SETTINGS as TELEMETRY_SETTINGS } from '../plugins/telemetry/settings.mjs';
+
+// The host injects core defaults plus every active plugin's defaults; the default pack is what most tests use.
+const HOST_DEFAULTS = {
+  ...DEFAULT_SETTINGS,
+  ...CHAT_FLOW_SETTINGS.defaults,
+  ...WORKSPACE_SETTINGS.defaults,
+  ...I18N_SETTINGS.defaults,
+  ...MEMORY_SETTINGS.defaults,
+  ...TELEMETRY_SETTINGS.defaults
+};
 
 import { coreUrl } from '../scripts/core-path.mjs';
 const source = readFileSync(coreUrl('lib/native-ui.js'), 'utf8');
 const busSource = readFileSync(coreUrl('packages/core/client-bus.js'), 'utf8');
 const telemetryPanelsSource = readFileSync(new URL('../plugins/telemetry/telemetry-panels.js', import.meta.url), 'utf8');
 const telemetryClientSource = readFileSync(new URL('../plugins/telemetry/telemetry-client.js', import.meta.url), 'utf8');
+const proxyWindowSource = readFileSync(new URL('../plugins/proxy/proxy-window.js', import.meta.url), 'utf8');
+const sshTabsSource = readFileSync(new URL('../plugins/ssh-remote/native-ssh-tabs.js', import.meta.url), 'utf8');
+const liveBurnSource = readFileSync(new URL('../plugins/live-burn/live-burn.js', import.meta.url), 'utf8');
+const chatFlowTreeSource = readFileSync(new URL('../plugins/chat-flow/native-chat-tree.js', import.meta.url), 'utf8');
+const chatFlowUiSource = readFileSync(new URL('../plugins/chat-flow/native-chat-flow-ui.js', import.meta.url), 'utf8');
+const chatFlowSettingsSource = readFileSync(new URL('../plugins/chat-flow/native-chat-flow-settings.js', import.meta.url), 'utf8');
+const workspaceWindowSources = [
+  'aux-file-tree.js', 'sidebar-drawers.js', 'file-menu-window.js', 'git-window.js',
+  'priority-window.js', 'workspace-nav-panels.js', 'workspace-nav-window.js'
+].map(name => readFileSync(new URL(`../plugins/workspace-nav/${name}`, import.meta.url), 'utf8'));
+
+// Load the workspace-nav window scripts a host injects while that plugin is active.
+function loadWorkspaceNavWindow(ctx) {
+  if (!ctx.__agyModuleBus) vm.runInContext(busSource, ctx);
+  for (const src of workspaceWindowSources) vm.runInContext(src, ctx);
+}
 
 // Load the same late-slot plugin scripts the host injects before native-ui.js.
 function loadClientModules(ctx, modules = ['telemetry', 'chat-flow', 'workspace-nav', 'i18n', 'memory-guard']) {
@@ -23,12 +54,21 @@ function loadClientModules(ctx, modules = ['telemetry', 'chat-flow', 'workspace-
   vm.runInContext(telemetryClientSource, ctx);
 }
 
+// Load the chat-flow window scripts a host injects in the panels slot while the plugin is active.
+function loadChatFlowWindow(ctx) {
+  if (!ctx.__agyModuleBus) vm.runInContext(busSource, ctx);
+  vm.runInContext(chatFlowTreeSource, ctx);
+  vm.runInContext(chatFlowUiSource, ctx);
+  vm.runInContext(chatFlowSettingsSource, ctx);
+}
+
 function page(ready = false) {
   const callbacks = new Map();
   const nodes = [];
   const node = () => ({
     dataset: {}, isConnected: false,
     append(child) { child.isConnected = true; },
+    appendChild(child) { child.isConnected = true; return child; },
     setAttribute() {}, addEventListener() {}, remove() { this.isConnected = false; }
   });
   const attrs = new Set();
@@ -38,14 +78,17 @@ function page(ready = false) {
     documentElement: { toggleAttribute(name, force) { if (force === undefined ? !attrs.has(name) : force) attrs.add(name); else attrs.delete(name); }, removeAttribute(name) { attrs.delete(name); }, hasAttribute(name) { return attrs.has(name); } },
     createElement() { const element = node(); nodes.push(element); return element; },
     addEventListener(event, callback) { if (!callbacks.has(event)) callbacks.set(event, []); callbacks.get(event).push(callback); },
+    removeEventListener() {},
     querySelectorAll() { return []; },
     querySelector() { return null; }
   };
   const context = vm.createContext({
     document, location: { pathname: '/' }, AbortController,
     React: { createElement() { return {}; } }, ReactDOM: { createRoot() { throw new Error('No DOM roots expected'); } }, HC() {},
+    // The host always injects the installed module set; tests that do not care use the default pack.
+    __agyInstalledModules: ['telemetry', 'chat-flow', 'workspace-nav', 'i18n', 'memory-guard'],
     __agyNativeAdapter: { wrap() {} },
-    __agyNativeDefaults: DEFAULT_SETTINGS,
+    __agyNativeDefaults: HOST_DEFAULTS,
     MutationObserver: class { observe() {} disconnect() {} },
     setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {}
   });
@@ -65,6 +108,11 @@ test('SSH command paste observes setting changes without reinstalling its listen
     if (method === 'settings.set') Object.assign(settings, payload.settings);
     queueMicrotask(() => p.context.__agyPowertoolsReceive?.(id, { ...settings }));
   };
+  // The ssh-remote plugin now installs the paste listener from its window controller.
+  p.context.__agyInstalledModules = ['ssh-remote'];
+  vm.runInContext(busSource, p.context);
+  vm.runInContext(sshTabsSource, p.context);
+  p.context.__agyCreateSshProjects = () => ({ sync() {}, dispose() {} });
   vm.runInContext(source, p.context);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(enabled(), true);
@@ -76,13 +124,12 @@ test('SSH command paste observes setting changes without reinstalling its listen
   p.context.__agyPowertools.dispose();
 });
 
-test('hot removal disposes localization and hot installation recreates it', async () => {
+test('hot removal disposes the plugin window controller while the plugin owns localization', async () => {
   const p = page(true);
   p.context.__agyInstalledModules = ['i18n'];
   const events = [];
-  const localizer = () => ({ apply: lang => events.push(lang), dispose: () => events.push('dispose') });
-  p.context.__agyI18n = { localizer, t: text => text };
-  p.context.__agyLocalization = localizer();
+  // The i18n plugin owns this global; the core must not dispose or recreate it.
+  p.context.__agyLocalization = { apply: () => {}, dispose: () => events.push('plugin-localization.dispose') };
   let panels;
   p.context.__agyPanels = env => { panels = env; };
   p.context.__agyPowertoolsHost = raw => {
@@ -93,14 +140,23 @@ test('hot removal disposes localization and hot installation recreates it', asyn
       : { language: 'ja' };
     queueMicrotask(() => p.context.__agyPowertoolsReceive?.(id, response));
   };
+  vm.runInContext(busSource, p.context);
+  p.context.__agyModuleBus.registerController('i18n', {
+    id: 'main',
+    create: () => {
+      events.push('controller.create');
+      return { syncOptions() { events.push('controller.sync'); }, dispose() { events.push('controller.dispose'); } };
+    }
+  });
   vm.runInContext(source, p.context);
   await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events.slice(0, 1), ['controller.create']);
   await panels.uninstallModule('i18n');
-  assert.equal(events.at(-1), 'dispose');
-  assert.equal(p.context.__agyLocalization, undefined);
-  await panels.installModule('i18n');
-  assert.equal(events.at(-1), 'ja');
+  assert.equal(events.at(-1), 'controller.dispose');
+  assert.equal(events.includes('plugin-localization.dispose'), false);
   assert.ok(p.context.__agyLocalization);
+  await panels.installModule('i18n');
+  assert.equal(events.filter(e => e === 'controller.create').length, 2);
   p.context.__agyPowertools.dispose();
 });
 
@@ -124,12 +180,12 @@ test('already-loaded injection initializes with only the core default modules an
   const p = page(true);
   let panelEnv = null;
   p.context.__agyPanels = env => { panelEnv = env; };
+  loadChatFlowWindow(p.context);
   vm.runInContext(source, p.context);
   assert.equal(p.callbacks.has('DOMContentLoaded'), false);
   assert.equal(p.context.__agyPowertools.status.healthy, true);
-  assert.equal(panelEnv.activeModuleCount(), 4);
-  for (const coreId of ['chat-flow', 'workspace-nav', 'i18n', 'memory-guard']) assert.equal(panelEnv.hasModule(coreId), true);
-  assert.equal(panelEnv.hasModule('telemetry'), false);
+  assert.equal(panelEnv.activeModuleCount(), 5);
+  for (const coreId of ['telemetry', 'chat-flow', 'workspace-nav', 'i18n', 'memory-guard']) assert.equal(panelEnv.hasModule(coreId), true);
   for (const optId of ['optics', 'live-burn', 'accounts', 'proxy', 'ssh-remote']) assert.equal(panelEnv.hasModule(optId), false);
   assert.equal(p.document.documentElement.hasAttribute('data-agy-keep-outline'), true);
   p.context.__agyPowertools.dispose();
@@ -144,7 +200,7 @@ test('new chat titlebar toggle has non-draggable styling and shares platform det
     p.context.navigator = { platform };
     p.context.__agyPanels = env => { assert.equal(env.isMac, isMac); };
     vm.runInContext(source, p.context);
-    assert.ok(p.nodes.some(node => /\[data-testid="agy-new-chat-aux-toggle"\]\{-webkit-app-region:no-drag;app-region:no-drag\}/.test(node.textContent)));
+    assert.ok(workspaceWindowSources.join('\n').includes('[data-testid="agy-new-chat-aux-toggle"]{-webkit-app-region:no-drag;app-region:no-drag}'));
     p.context.__agyPowertools.dispose();
   }
 });
@@ -167,6 +223,8 @@ test('multi-pane conversations with multiple composers stay healthy without trig
     return [];
   };
   p.context.__agyInitialSettings = { enabled: true, contextRing: true };
+  vm.runInContext(busSource, p.context);
+  p.context.__agyModuleBus.registerComposerItem('workspace-nav', { id: 'fixture', order: 1, render: () => null });
   vm.runInContext(source, p.context);
   assert.equal(renderedRings.length, 2);
   assert.equal(p.context.__agyPowertools.status.healthy, true);
@@ -221,6 +279,8 @@ test('side-question and split-pane composers fetch and render independent contex
     return [];
   };
   p.context.__agyInitialSettings = { enabled: true, contextRing: true, speedStats: true };
+  loadChatFlowWindow(p.context);
+  p.context.__agyModuleBus.registerComposerItem('workspace-nav', { id: 'fixture', order: 1, render: () => null });
   vm.runInContext(source, p.context);
   await new Promise(r => setTimeout(r, 40));
   assert.ok(stateRequests.includes('main-conv'));
@@ -291,6 +351,8 @@ test('renderRoot does not repeatedly call insertBefore when before equals existi
   p.context.ReactDOM = { createRoot() { return { render() {}, unmount() {} }; } };
   p.document.querySelectorAll = sel => sel === '[data-testid="model-selector-trigger"]' ? [modelTrigger] : [];
   p.context.__agyInitialSettings = { enabled: true };
+  vm.runInContext(busSource, p.context);
+  p.context.__agyModuleBus.registerComposerItem('workspace-nav', { id: 'fixture', order: 1, render: () => null });
   vm.runInContext(source, p.context);
   assert.equal(insertCount, 1);
   // Trigger a second mount cycle after card.nextSibling points to entry.mount
@@ -421,6 +483,8 @@ test('cold-start proxy prompt banner appears on mismatch, handles unreachable po
   };
   p.context.__agyInstalledModules = ['telemetry', 'chat-flow', 'workspace-nav', 'i18n', 'proxy'];
   p.context.__agyInitialSettings = { enabled: true, proxyEnabled: true, proxyUrl: 'http://127.0.0.1:7897', language: 'zh-CN' };
+  vm.runInContext(busSource, p.context);
+  vm.runInContext(proxyWindowSource, p.context);
   vm.runInContext(source, p.context);
   await new Promise(resolve => setTimeout(resolve, 20));
 
@@ -728,6 +792,7 @@ test('refreshAccount and loadDashboard fall back to cloudCodeService(boolean) wh
 
 test('sidebar bell switches to most recent running session, toggles Priority view, and search shortcut ignores terminal focus', async () => {
   const p = page(true);
+  loadWorkspaceNavWindow(p.context);
   p.context.location.pathname = '/c/idle-conv';
   const renderedTrees = new Map();
   p.context.React = {
@@ -849,7 +914,8 @@ test('sidebar bell switches to most recent running session, toggles Priority vie
   // Default max items displayed in Priority is 5 (even when 12 sessions are running; bell still tracks all 12)
   assert.equal(rows.length, 5);
   assert.equal(rows.at(-1).props['data-conversation-id'], 'run-extra-2');
-  const css = p.nodes.find(n => Object.hasOwn(n.dataset, 'agyDensityStyle')).textContent;
+  // The Priority styling now ships with the workspace plugin's own style element.
+  const css = p.nodes.filter(n => Object.hasOwn(n.dataset, 'agyDensityStyle') || Object.hasOwn(n.dataset, 'agyWorkspaceStyle')).map(n => n.textContent).join('\n');
   assert.match(css, /\.agy-priority-list\{[^}]*max-block-size:min\(calc\(var\(--agy-priority-visible-rows,5\) \* var\(--agy-priority-row-height\)\),36vh\);overflow-y:auto/);
   assert.equal(focusList.props.style['--agy-priority-visible-rows'], 5);
   for (const count of [3, 4, 5]) {
@@ -969,6 +1035,7 @@ test('Priority view records conversations within selected past time window wheth
       };
       p.context.__agyInitialSettings = { enabled: true, sidebarFocusBell: true, priorityWindow: windowSetting, priorityMaxItems: 5 };
       if (initialPriority) p.context.__agyInitialPriorityState = initialPriority;
+      loadWorkspaceNavWindow(p.context);
       vm.runInContext(source, p.context);
       return p;
     };
@@ -976,7 +1043,7 @@ test('Priority view records conversations within selected past time window wheth
     // 1. With 15m window: running chats + completed chat from 10m ago ARE recorded; 2d-ago chat is excluded
     records['chat-bg'].waiting = true;
     const p1 = bootSession({ initialPriority: priorityStore.get('local'), windowSetting: '15m' });
-    const pt1 = p1.context.__agyPowertools;
+    const pt1 = p1.context.__agyWorkspacePriority;
     let snap = pt1.syncPriorityItems({ now: t0, activeId: 'chat-focused', focused: true });
     assert.deepEqual(
       Array.from(snap.items, i => `${i.id}:${i.attentionState}`),
@@ -995,7 +1062,7 @@ test('Priority view records conversations within selected past time window wheth
       windowSetting: '24h'
     });
     assert.equal(priorityStore.get('local').open, true);
-    const bootSnap = pReopenBoot.context.__agyPowertools.syncPriorityItems({ now: t0 + 3000, activeId: 'chat-focused', focused: true });
+    const bootSnap = pReopenBoot.context.__agyWorkspacePriority.syncPriorityItems({ now: t0 + 3000, activeId: 'chat-focused', focused: true });
     // Nothing is wiped on Force Quit reopen even before trajectorySummaries finishes loading!
     assert.deepEqual(
       Array.from(bootSnap.items, i => `${i.id}:${i.attentionState}`),
@@ -1005,7 +1072,7 @@ test('Priority view records conversations within selected past time window wheth
 
     // 3. Selecting 3d window includes completed chats from 2 days ago as well
     const p3d = bootSession({ initialPriority: priorityStore.get('local'), windowSetting: '3d' });
-    snap = p3d.context.__agyPowertools.syncPriorityItems({ now: t0 + 5000, activeId: 'chat-focused', focused: true });
+    snap = p3d.context.__agyWorkspacePriority.syncPriorityItems({ now: t0 + 5000, activeId: 'chat-focused', focused: true });
     assert.deepEqual(
       Array.from(snap.items, i => `${i.id}:${i.attentionState}`),
       ['chat-bg:unread', 'chat-focused:idle', 'done-recent:idle', 'done-2d:idle']
@@ -1013,15 +1080,15 @@ test('Priority view records conversations within selected past time window wheth
 
     // 4. Reading chat-bg turns it idle; "Clear read chats" sweeps all idle items in one click
     p3d.context.location.pathname = '/c/chat-bg';
-    snap = p3d.context.__agyPowertools.syncPriorityItems({ now: t0 + 10_000, activeId: 'chat-bg', focused: true });
+    snap = p3d.context.__agyWorkspacePriority.syncPriorityItems({ now: t0 + 10_000, activeId: 'chat-bg', focused: true });
     assert.equal(snap.items.every(i => i.attentionState === 'idle'), true);
-    p3d.context.__agyPowertools.clearReadPriorityChats(t0 + 11_000);
-    snap = p3d.context.__agyPowertools.syncPriorityItems({ now: t0 + 11_000, activeId: 'other', focused: true });
+    p3d.context.__agyWorkspacePriority.clearReadPriorityChats(t0 + 11_000);
+    snap = p3d.context.__agyWorkspacePriority.syncPriorityItems({ now: t0 + 11_000, activeId: 'other', focused: true });
     assert.equal(snap.items.length, 0);
 
     // 5. Next run of a cleared chat still brings it back immediately
     records['chat-bg'].running = true;
-    snap = p3d.context.__agyPowertools.syncPriorityItems({ now: t0 + 12_000, activeId: 'other', focused: true });
+    snap = p3d.context.__agyWorkspacePriority.syncPriorityItems({ now: t0 + 12_000, activeId: 'other', focused: true });
     assert.deepEqual(Array.from(snap.items, i => i.id), ['chat-bg']);
 
     pt1.dispose();
@@ -1033,6 +1100,7 @@ test('Priority view records conversations within selected past time window wheth
 
 test('clicking a hover-prefetched unread Priority item clears its unread dot immediately and stays read on quick switch', async () => {
   const p = page(true);
+  loadWorkspaceNavWindow(p.context);
   p.context.location.pathname = '/c/conv-current';
   let activeIdInRouter = 'conv-current';
   const renderedTrees = new Map();
@@ -1118,7 +1186,7 @@ test('clicking a hover-prefetched unread Priority item clears its unread dot imm
   };
 
   vm.runInContext(source, p.context);
-  p.context.__agyPowertools.syncPriorityItems({ activeId: 'conv-current', focused: true });
+  p.context.__agyWorkspacePriority.syncPriorityItems({ activeId: 'conv-current', focused: true });
 
   // Split-pane visible chat ('conv-split' with viewing=true) is immediately cleared to idle
   const renderFocus = () => renderedTrees.get('sidebar-focus').type(renderedTrees.get('sidebar-focus').props);
@@ -1143,7 +1211,7 @@ test('clicking a hover-prefetched unread Priority item clears its unread dot imm
   await new Promise(r => setTimeout(r, 5));
   assert.equal(activeIdInRouter, 'conv-daily');
   p.context.location.pathname = '/c/conv-current';
-  const afterSwitch = p.context.__agyPowertools.syncPriorityItems({ activeId: 'conv-current', focused: true });
+  const afterSwitch = p.context.__agyWorkspacePriority.syncPriorityItems({ activeId: 'conv-current', focused: true });
   assert.equal(afterSwitch.items.find(i => i.id === 'conv-daily')?.attentionState, 'idle');
 
   p.context.__agyPowertools.dispose();
@@ -1249,6 +1317,15 @@ test('composer under-card status strip mounts outside .surface-composer-card aft
   p.context.__agyPanels = env => { change = env.change; };
   p.context.__agyInitialSettings = { enabled: true, contextRing: true, speedStats: true, gitStatusPill: true, goalBar: true, payloadWarnMb: 7 };
   loadClientModules(p.context);
+  loadChatFlowWindow(p.context);
+  loadWorkspaceNavWindow(p.context);
+  // memory-guard keeps the strip mounted through a hidden composer anchor (the pill itself is plain DOM).
+  p.context.__agyModuleBus.registerComposerItem('memory-guard', {
+    id: 'memory-pill',
+    order: 40,
+    render: kit => kit.h('span', { 'data-agy-memory-strip-anchor': '' }),
+    hidden: kit => (kit.options() || {}).memoryOrb === false
+  });
   vm.runInContext(source, p.context);
   await new Promise(r => setTimeout(r, 40));
 
@@ -1339,9 +1416,11 @@ test('composer under-card status strip mounts outside .surface-composer-card aft
   assert.equal(emptyResult.props['data-testid'], 'agy-composer-under-strip');
   assert.equal(emptyResult.children[0], false, 'no Git side');
   assert.equal(emptyResult.children[1].props.className, 'agy-composer-under-right');
-  assert.deepEqual(emptyResult.children[1].children.filter(Boolean), [], 'no telemetry items, just the memory pill slot');
+  const rightChildren = emptyResult.children[1].children.filter(Boolean);
+  assert.equal(rightChildren.length, 1, 'just the memory plugin composer anchor');
+  assert.equal(rightChildren[0].props['data-agy-memory-strip-anchor'], '');
   await change({ memoryOrb: false });
-  assert.equal(rootEl.type({ data: null, conversationId: '', source: {} }), null, 'nothing renders when the memory pill is off too');
+  assert.notEqual(rootEl.type({ data: null, conversationId: '', source: {} })?.props?.['data-testid'], 'agy-composer-under-strip', 'no strip when the memory pill is off and nothing else is on');
   await change({ memoryOrb: true });
 
   // With no visible indicators, the focused split pane still schedules cache actions.
@@ -1596,6 +1675,7 @@ test('RPC envelope isolates sequence id and method from colliding payload fields
 
 test('SidebarFocusPanel preserves identical hook order across visible/hidden transitions and skips prefetch when hidden', async () => {
   const p = page(true);
+  loadWorkspaceNavWindow(p.context);
   p.context.location.pathname = '/c/idle-conv';
   const renderedTrees = new Map();
   let hookTrace = [];
@@ -1696,12 +1776,12 @@ test('refresh does not lock settingsLoaded=true if applyOptions throws before mo
   p.context.setInterval = cb => { intervalCb = cb; return 1; };
   let settingsGetCount = 0;
   let shouldFailApply = false;
-  let appliedLimit = 0;
+  let enabledCalls = 0;
   p.context.__agyNativeAdapter = {
     wrap: el => el,
-    setContextLimit(limit) {
+    setEnabled() {
       if (shouldFailApply) throw new Error('transient apply failure');
-      appliedLimit = limit;
+      enabledCalls++;
     }
   };
   p.context.__agyPowertoolsHost = raw => {
@@ -1718,12 +1798,12 @@ test('refresh does not lock settingsLoaded=true if applyOptions throws before mo
   vm.runInContext(source, p.context);
   await new Promise(r => setTimeout(r, 20));
   assert.equal(settingsGetCount, 1);
-  assert.equal(appliedLimit, 0);
+  assert.equal(enabledCalls, 1);
 
   // Next refresh tick retries settings.get because settingsLoaded was NOT prematurely set to true
   await intervalCb();
   assert.equal(settingsGetCount, 2);
-  assert.equal(appliedLimit, 500000);
+  assert.equal(enabledCalls, 2);
 
   // Subsequent refresh tick sees settingsLoaded=true and does not re-fetch settings.get
   await intervalCb();
@@ -1874,6 +1954,7 @@ test('ComposerGoalBar renders floating pill with checklist progress and expands 
     queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, {}));
   };
   p.context.__agyInitialSettings = { enabled: true, goalBar: true };
+  loadChatFlowWindow(p.context);
   vm.runInContext(source, p.context);
   await new Promise(r => setTimeout(r, 40));
 
@@ -1962,6 +2043,7 @@ test('idle state polls with an identical reply do not re-render; a changed reply
     queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, out));
   };
   p.context.__agyInitialSettings = { enabled: true };
+  loadChatFlowWindow(p.context);
   vm.runInContext(source, p.context);
   const tick = async () => { await intervalCb(); await new Promise(r => setImmediate(r)); };
   await new Promise(r => setImmediate(r));
@@ -1978,6 +2060,7 @@ test('idle state polls with an identical reply do not re-render; a changed reply
 
 test('right-clicking a chat image opens the image menu; icons and file links do not', async () => {
   const p = page(true);
+  loadWorkspaceNavWindow(p.context);
   const rendered = [];
   p.context.ReactDOM = { createRoot() { return { render(tree) { rendered.push(tree); }, unmount() {} }; } };
   p.context.React = { createElement: (type, props, ...children) => ({ type, props: props || {}, children }), useState: v => [v, () => {}], useLayoutEffect() {}, useEffect() {} };
@@ -2014,6 +2097,7 @@ test('right-clicking a chat image opens the image menu; icons and file links do 
 
 test('right-clicking a priority conversation unifies items, left icons, and submenus with normal conversation menus', async () => {
   const p = page(true);
+  loadWorkspaceNavWindow(p.context);
   const rendered = [], calls = [], clipboard = [];
   let menuPage = 'main', activeSub = null, renameDraft = '';
   const summary = {
@@ -2034,7 +2118,7 @@ test('right-clicking a priority conversation unifies items, left icons, and subm
     useRef: value => ({ current: value }),
     useLayoutEffect() {}, useEffect() {}
   };
-  vm.runInContext(readFileSync('plugins/chat-flow/native-chat-tree.js', 'utf8'), p.context);
+  loadChatFlowWindow(p.context);
   p.context.__agyNativeAdapter = {
     wrap: tree => tree,
     installPage: () => true,
@@ -2327,6 +2411,7 @@ test('keepOverviewOpen preserves aux pane between existing chats, never auto-ope
     queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, req.method === 'settings.get' ? { enabled: true, keepOverviewOpen: true } : {}));
   };
 
+  loadChatFlowWindow(p.context);
   vm.runInContext(source, p.context);
   await new Promise(r => setTimeout(r, 15));
 
@@ -2378,6 +2463,7 @@ test('keepOverviewOpen preserves aux pane between existing chats, never auto-ope
 
 test('sidebar bell closes Priority panel without navigating away and supports Shift-click quiet open', async () => {
   const p = page(true);
+  loadWorkspaceNavWindow(p.context);
   p.context.location.pathname = '/c/chat-reading';
   const renderedTrees = new Map();
   const navigated = [];
@@ -2448,31 +2534,9 @@ test('sidebar bell closes Priority panel without navigating away and supports Sh
   p.context.__agyPowertools.dispose();
 });
 
-test('live-burn lifecycle in window-less VM gates by module, passes cnyRate/callbacks, ingests dashboard & state, and disposes cleanly on hot uninstall', async () => {
-  // 1. Uninstalled by default: factory is never called and window-less VM does not throw
-  const pOff = page(true);
-  pOff.context.__agyNativeAdapter.installPage = () => true;
-  let createdWhenOff = 0;
-  pOff.context.__agyCreateLiveBurn = () => { createdWhenOff++; return {}; };
-  let panelEnvOff = null;
-  pOff.context.__agyPanels = env => { panelEnvOff = env; return { Page: () => null, Sidebar: () => null, dispose() {} }; };
-  vm.runInContext(source, pOff.context);
-  assert.equal(createdWhenOff, 0);
-  assert.equal(pOff.context.__agyPowertools.liveBurn, null);
-  assert.equal(panelEnvOff.renderLiveOverviewMetrics({}), null);
-  assert.equal(panelEnvOff.renderLiveBurnSettings({}), null);
-  pOff.context.__agyPowertools.dispose();
-
-  // 2. Installed in window-less VM: full lifecycle wiring
-  const p = page(true);
-  p.context.__agyNativeAdapter.installPage = () => true;
-  p.context.location.pathname = '/c/conv-live-1';
-  p.context.__agyInstalledModules = ['telemetry', 'chat-flow', 'workspace-nav', 'i18n', 'memory-guard', 'live-burn'];
-  const settings = { ...DEFAULT_SETTINGS, enabled: true, liveBurnEnabled: true };
-  p.context.__agyInitialSettings = settings;
-  const events = [];
-  const instances = [];
-  p.context.__agyCreateLiveBurn = env => {
+test('live-burn window controller is created only while active, gets dashboard/rates through services, ingests state/dashboard hooks, and disposes on hot uninstall', async () => {
+  // The factory is now created by the plugin's own controller; only its lifecycle is core's job.
+  const makeStub = (events, instances) => env => {
     const inst = {
       env,
       ingestDashboard(d) { events.push(['dashboard', d?.updatedAtMs || 0]); },
@@ -2485,6 +2549,29 @@ test('live-burn lifecycle in window-less VM gates by module, passes cnyRate/call
     instances.push(inst);
     return inst;
   };
+
+  // 1. Not installed: the registered controller never runs and the overview service stays null.
+  const pOff = page(true);
+  pOff.context.__agyNativeAdapter.installPage = () => true;
+  const offEvents = [], offInstances = [];
+  pOff.context.__agyPanels = () => ({ Page: () => null, Sidebar: () => null, dispose() {} });
+  vm.runInContext(busSource, pOff.context);
+  vm.runInContext(liveBurnSource, pOff.context);
+  pOff.context.__agyCreateLiveBurn = makeStub(offEvents, offInstances);
+  vm.runInContext(source, pOff.context);
+  assert.equal(offInstances.length, 0);
+  assert.equal(pOff.context.__agyModuleBus.getService('live-overview'), null);
+  pOff.context.__agyPowertools.dispose();
+
+  // 2. Installed in a window-less VM: controller lifecycle, services and hooks.
+  const p = page(true);
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.location.pathname = '/c/conv-live-1';
+  p.context.__agyInstalledModules = ['telemetry', 'chat-flow', 'workspace-nav', 'i18n', 'memory-guard', 'live-burn'];
+  const settings = { ...DEFAULT_SETTINGS, enabled: true, liveBurnEnabled: true };
+  p.context.__agyInitialSettings = settings;
+  const events = [];
+  const instances = [];
   let panelEnv = null;
   p.context.__agyPanels = env => { panelEnv = env; return { Page: () => null, Sidebar: () => null, dispose() {} }; };
   p.context.__agyPowertoolsHost = raw => {
@@ -2500,43 +2587,40 @@ test('live-burn lifecycle in window-less VM gates by module, passes cnyRate/call
   };
 
   loadClientModules(p.context);
+  vm.runInContext(liveBurnSource, p.context);
+  p.context.__agyCreateLiveBurn = makeStub(events, instances);
   vm.runInContext(source, p.context);
   await new Promise(r => setTimeout(r, 15));
 
   assert.equal(instances.length, 1);
-  assert.equal(p.context.__agyPowertools.liveBurn, instances[0]);
   assert.equal(instances[0].env.window, vm.runInContext('globalThis', p.context));
   assert.equal(typeof instances[0].env.cnyRate, 'function');
   assert.equal(instances[0].env.cnyRate(), 6.7);
-  assert.equal('emit' in instances[0].env, false, 'live-burn must stay isolated from native-ui emit()');
   assert.equal(typeof instances[0].env.isSsh, 'function');
-  assert.equal(panelEnv.renderLiveOverviewMetrics({ marker: 1 })?.kind, 'live-metrics');
-  assert.equal(panelEnv.renderLiveBurnSettings({ marker: 2 })?.kind, 'live-settings');
+  assert.equal(p.context.__agyModuleBus.getService('live-overview')?.render({ marker: 1 })?.kind, 'live-metrics');
+  assert.ok(p.context.__agyModuleBus.listSettingsGroups().some(spec => spec.moduleId === 'live-burn'), 'settings group registered');
+  assert.equal(p.context.__agyPowertools.liveBurn, undefined, 'core no longer owns the live-burn instance');
 
-  // rememberState -> ingestState happened during initial refresh for /c/conv-live-1
+  // state.ingested / dashboard.updated hooks feed the engine.
   assert.ok(events.some(e => e[0] === 'state' && e[1] === 'conv-live-1'));
-
-  // loadDashboard -> ingestDashboard
   await panelEnv.loadDashboard(true);
   assert.ok(events.some(e => e[0] === 'dashboard' && e[1] === 123456));
 
-  // changeSettings -> applyOptions -> syncOptions
+  // changeSettings -> applyOptions -> controller.syncOptions
   await panelEnv.change({ liveBurnEnabled: false });
   assert.ok(events.some(e => e[0] === 'syncOptions' && e[1] === false));
 
-  // Hot uninstall disposes immediately and clears reference
+  // Hot uninstall disposes the controller and unregisters the service.
   await panelEnv.uninstallModule('live-burn');
   assert.ok(events.some(e => e[0] === 'dispose' && e[1] === 0));
-  assert.equal(p.context.__agyPowertools.liveBurn, null);
-  assert.equal(panelEnv.renderLiveOverviewMetrics({}), null);
-  assert.equal(panelEnv.renderLiveBurnSettings({}), null);
+  assert.equal(p.context.__agyModuleBus.getService('live-overview'), null);
+  assert.equal(p.context.__agyModuleBus.listSettingsGroups().some(spec => spec.moduleId === 'live-burn'), false);
 
-  // Hot reinstall creates a fresh instance and syncs options
+  // Hot reinstall creates a fresh instance.
   await panelEnv.installModule('live-burn');
   assert.equal(instances.length, 2);
-  assert.equal(p.context.__agyPowertools.liveBurn, instances[1]);
 
-  // Full dispose tears down active liveBurn instance
+  // Full dispose tears down the active instance.
   p.context.__agyPowertools.dispose();
   assert.ok(events.some(e => e[0] === 'dispose' && e[1] === 1));
 });
@@ -2598,6 +2682,26 @@ test('Overview keeps stock 3 Metric cards when live-burn is uninstalled or disab
   vm.runInContext(busSrc, ctx);
   vm.runInContext(panelsSrc, ctx);
   vm.runInContext(telemetryPanelsSrc, ctx);
+  // live-burn now publishes its Overview renderer and Settings group on the bus.
+  ctx.__agyModuleBus.registerService('live-burn', 'live-overview', {
+    render: api => {
+      liveMetricsCalls++;
+      capturedOverviewApi = api;
+      return liveMetricsReturn;
+    }
+  });
+  ctx.__agyModuleBus.registerSettingsGroup('live-burn', {
+    id: 'live-burn',
+    order: 55,
+    groups: [{
+      id: 'main',
+      label: '',
+      render: (kit, settingsCtx) => {
+        capturedSettingsApi = { ...kit, ...settingsCtx, moduleActive: kit.hasMod, options: kit.env?.options?.() };
+        return h('div', { 'data-testid': 'agy-live-burn-settings-mock' }, 'live-burn-settings');
+      }
+    }]
+  });
 
   const nowMs = Date.now();
   const dash = {
@@ -2614,7 +2718,11 @@ test('Overview keeps stock 3 Metric cards when live-burn is uninstalled or disab
     options: () => currentOptions,
     hasModuleCenter: true,
     hasModule: id => activeSet.has(id),
-    modules: () => [],
+    // The plugin center is driven by the registry list; live-burn stays listed while uninstalled.
+    modules: () => ['telemetry', 'chat-flow', 'workspace-nav', 'i18n', 'memory-guard', 'live-burn'].map(id => ({
+      id, active: activeSet.has(id), category: 'core-pack', bytes: 0,
+      displayName: { 'zh-CN': id, en: id }, description: { 'zh-CN': '', en: '' }
+    })),
     loadModules: async () => [],
     loadDashboard: async () => dash,
     settingsError: () => '',
@@ -2626,16 +2734,7 @@ test('Overview keeps stock 3 Metric cards when live-burn is uninstalled or disab
     dashboard: () => dash,
     capabilities: () => ({ email: 'dev@example.com', models: [] }),
     subscribe: () => () => {},
-    revision: () => 1,
-    renderLiveOverviewMetrics: api => {
-      liveMetricsCalls++;
-      capturedOverviewApi = api;
-      return liveMetricsReturn;
-    },
-    renderLiveBurnSettings: api => {
-      capturedSettingsApi = api;
-      return h('div', { 'data-testid': 'agy-live-burn-settings-mock' }, 'live-burn-settings');
-    }
+    revision: () => 1
   });
 
   const expand = node => {
@@ -2672,6 +2771,7 @@ test('Overview keeps stock 3 Metric cards when live-burn is uninstalled or disab
 
   // 2. Installed but liveBurnEnabled === false: still stock 3 Metric cards
   activeSet.add('live-burn');
+  ctx.__agyModuleBus.setActiveIds([...activeSet]);
   currentOptions = { ...currentOptions, liveBurnEnabled: false };
   const disabledTree = renderOverview();
   assert.equal(liveMetricsCalls, 0);

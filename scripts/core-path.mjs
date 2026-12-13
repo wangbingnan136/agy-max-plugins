@@ -1,10 +1,14 @@
+import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-// The core checkout is a sibling by default; AGY_MAX_CORE_DIR points tests at any other checkout.
+// Where tests find the core: AGY_MAX_CORE_DIR, else a sibling agy-max checkout, else the core installed as a dev
+// dependency (`npm i -D github:wangbingnan136/agy-max#v<version>`), so this repository can be tested on its own.
+const sibling = fileURLToPath(new URL('../../agy-max/', import.meta.url));
+const installed = fileURLToPath(new URL('../node_modules/agy-max/', import.meta.url));
 export const CORE_DIR = process.env.AGY_MAX_CORE_DIR
   ? resolve(process.env.AGY_MAX_CORE_DIR)
-  : fileURLToPath(new URL('../../agy-max/', import.meta.url));
+  : existsSync(resolve(sibling, 'packages/core/catalog.mjs')) || !existsSync(resolve(installed, 'packages/core/catalog.mjs')) ? sibling : installed;
 
 export const corePath = (...parts) => resolve(CORE_DIR, ...parts);
 export const coreUrl = rel => pathToFileURL(corePath(rel));

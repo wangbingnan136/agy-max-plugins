@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { validateSshDestination } from '@agy-max/core-src/lib/ssh-remote.mjs';
+import { validateSshDestination } from '../plugins/ssh-remote/lib/ssh-remote.mjs';
 import { createRemoteMaxInstaller } from '../plugins/ssh-remote/remote-max.mjs';
 import { compareVersions } from '@agy-max/core-src/lib/updates.mjs';
 import {

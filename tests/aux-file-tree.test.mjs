@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
-import { createWorkspaceExplorer } from '@agy-max/core-src/lib/workspace-explorer.mjs';
+import { createWorkspaceExplorer } from '../plugins/workspace-nav/lib/workspace-explorer.mjs';
 import { nativeSource } from '@agy-max/core-src/lib/native-host.mjs';
 import { DEFAULT_SETTINGS } from '@agy-max/core-src/lib/settings.mjs';
 import { toZhTw } from '@agy-max/core-src/lib/zh-tw.mjs';

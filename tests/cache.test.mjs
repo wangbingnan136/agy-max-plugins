@@ -20,10 +20,14 @@ import {
   HOT_COMPACT_TOTAL_MS,
   LARGE_INLINE_LOG_TOKENS
 } from '../plugins/telemetry/lib/cache.mjs';
-import { evaluateCacheKeepAliveHook, inspectTranscriptTurnBoundary, readTranscriptLatestTokens } from '@agy-max/core-src/lib/cache-keepalive-hook.mjs';
+import { evaluateCacheKeepAliveHook, inspectTranscriptTurnBoundary, readTranscriptLatestTokens } from '../plugins/telemetry/lib/cache-keepalive-hook.mjs';
 import { buildLargeLogReferenceHint } from '../plugins/chat-flow/doc-compactor.mjs';
-import { runKeepAliveHook } from '@agy-max/core-src/scripts/cache-keepalive-hook.mjs';
-import { normalizeSettings } from '@agy-max/core-src/lib/settings.mjs';
+import { runKeepAliveHook } from '../plugins/telemetry/hooks/cache-keepalive.mjs';
+import { normalizeSettings, registerPluginSettings } from '@agy-max/core-src/lib/settings.mjs';
+import { PLUGIN_SETTINGS as TELEMETRY_SETTINGS } from '../plugins/telemetry/settings.mjs';
+
+// The telemetry plugin defines these settings; the host registers them while it is loaded.
+registerPluginSettings(TELEMETRY_SETTINGS);
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -319,6 +323,10 @@ test('prefixLock freezes Turn-1 plannerConfig and moves dynamic /goal + mid-sess
     Wb: (_, v) => v
   });
   vm.runInContext(readFileSync(coreUrl('lib/native-client.js'), 'utf8'), context);
+  // Injection order: the core adapter, then the plugins' early scripts that add their adapter methods.
+  for (const script of ['../plugins/chat-flow/native-chat-flow-core.js', '../plugins/telemetry/native-telemetry-core.js']) {
+    vm.runInContext(readFileSync(new URL(script, import.meta.url), 'utf8'), context);
+  }
   const adapter = context.__agyNativeAdapter;
   adapter.setStageUpdates(true);
   adapter.setGoalBar(true);

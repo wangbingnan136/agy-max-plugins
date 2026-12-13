@@ -18,8 +18,8 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { readDatabase } from '@agy-max/core-src/lib/database.mjs';
-import { createWorkspaceExplorer } from '@agy-max/core-src/lib/workspace-explorer.mjs';
-import { createOmniGateway, resolveSafeDiffPath, resolveSafePreviewPath } from '@agy-max/core-src/lib/omni-gateway.mjs';
+import { createWorkspaceExplorer } from '../plugins/workspace-nav/lib/workspace-explorer.mjs';
+import { createOmniGateway, resolveSafeDiffPath, resolveSafePreviewPath } from '../plugins/chat-flow/lib/omni-gateway.mjs';
 
 import { coreUrl } from '../scripts/core-path.mjs';
 function makeTempDir(prefix = 'agy-omni-test-') {
@@ -608,7 +608,7 @@ test('chatFoldersGet and chatFoldersSave persist folders and prune dangling assi
 });
 
 test('omni-gateway source and test contain no middle-dot character (U+00B7)', () => {
-  const src = readFileSync(coreUrl('lib/omni-gateway.mjs'), 'utf8');
+  const src = readFileSync(new URL('../plugins/chat-flow/lib/omni-gateway.mjs', import.meta.url), 'utf8');
   const tst = readFileSync(new URL('./omni-gateway.test.mjs', import.meta.url), 'utf8');
   assert.equal(src.includes('\u00b7'), false);
   assert.equal(tst.includes('\u00b7'), false);

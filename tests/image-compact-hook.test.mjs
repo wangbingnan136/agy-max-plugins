@@ -5,17 +5,21 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { evaluateImageCompactHook } from '@agy-max/core-src/lib/image-compact-hook.mjs';
+import { evaluateImageCompactHook } from '../plugins/telemetry/lib/image-compact-hook.mjs';
 import { collectPackage } from '@agy-max/core-src/lib/package.mjs';
-import { createSettingsStore, DEFAULT_SETTINGS, normalizeSettings } from '@agy-max/core-src/lib/settings.mjs';
-import { MODULE_CATALOG } from '@agy-max/core-src/packages/core/catalog.mjs';
-import { syncRuntimeModuleIntegrations } from '@agy-max/core-src/packages/core/module-registry.mjs';
-import { TELEMETRY_DEFAULTS } from '../plugins/telemetry/settings.mjs';
+import { createSettingsStore, currentDefaults, normalizeSettings, registerPluginSettings } from '@agy-max/core-src/lib/settings.mjs';
+import { pluginHookEntries, syncRuntimeModuleIntegrations } from '@agy-max/core-src/packages/core/module-registry.mjs';
+import { PLUGIN_SETTINGS, TELEMETRY_DEFAULTS } from '../plugins/telemetry/settings.mjs';
 
 import { CORE_DIR } from '../scripts/core-path.mjs';
+// The telemetry plugin defines these settings; the host registers them while it is loaded.
+registerPluginSettings(PLUGIN_SETTINGS);
+const DEFAULT_SETTINGS = currentDefaults();
 const pluginRoot = CORE_DIR;
-const key = 'agy-max/image-compact';
-const hooks = JSON.parse(readFileSync(join(pluginRoot, 'hooks.json')));
+const telemetryDir = fileURLToPath(new URL('../plugins/telemetry/', import.meta.url));
+const telemetryManifest = JSON.parse(readFileSync(join(telemetryDir, 'module.json'), 'utf8'));
+const key = 'agy-max-plugin/telemetry/image-compact';
+const hooks = Object.fromEntries(Object.entries(pluginHookEntries('telemetry', telemetryManifest)).map(([name, { entry }]) => [name, entry]));
 const allow = { decision: 'allow' };
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lUYAAAAASUVORK5CYII=', 'base64');
 
@@ -134,12 +138,11 @@ test('text, partial, remote, unsupported and unsafe paths retain native behavior
 test('Context settings defaults, validation and telemetry ownership', t => {
   const { home } = fixture(t);
   const defaults = { imageCompact: true, imageCompactMaxEdge: 1568, imageCompactDedupRead: true, payloadWarnMb: 6 };
-  const telemetry = MODULE_CATALOG.find(module => module.id === 'telemetry');
   const store = createSettingsStore(home);
   for (const [key, value] of Object.entries(defaults)) {
     assert.equal(store.get()[key], value);
     assert.equal(TELEMETRY_DEFAULTS[key], value);
-    assert.ok(telemetry.settingsKeys.includes(key));
+    assert.ok(telemetryManifest.settingsKeys.includes(key));
   }
   for (const patch of [{ imageCompact: 1 }, { imageCompactDedupRead: 'false' }, { imageCompactMaxEdge: 1569 }, { payloadWarnMb: 2 }, { payloadWarnMb: 20.1 }]) {
     assert.throws(() => store.set(patch));
@@ -152,8 +155,9 @@ test('Context settings defaults, validation and telemetry ownership', t => {
 test('pre/post commands and core packaging include the hook and support enable/disable', t => {
   const { home } = fixture(t);
   const packageFiles = collectPackage(pluginRoot).files.map(({ path }) => path);
-  assert.ok(packageFiles.includes('scripts/image-compact-hook.mjs'));
-  assert.ok(packageFiles.includes('lib/image-compact-hook.mjs'));
+  // The core ships the generic hook runner; the hook itself is the telemetry plugin's.
+  assert.ok(packageFiles.includes('scripts/plugin-hook.mjs'));
+  assert.deepEqual(telemetryManifest.agentHooks['image-compact'].setting, 'imageCompactDedupRead');
   for (const event of ['PreToolUse', 'PostToolUse']) {
     const [{ matcher, hooks: [command] }] = hooks[key][event];
     assert.equal(matcher, 'read_file');
@@ -164,8 +168,8 @@ test('pre/post commands and core packaging include the hook and support enable/d
   }
   writeFileSync(join(home, 'plugin.json'), '{}');
   writeFileSync(join(home, 'hooks.json'), JSON.stringify(hooks));
-  for (const imageCompactHookActive of [true, false]) {
-    syncRuntimeModuleIntegrations({ installedPluginDir: home, imageCompactHookActive });
-    assert.equal(JSON.parse(readFileSync(join(home, 'hooks.json')))[key].enabled, imageCompactHookActive);
+  for (const on of [true, false]) {
+    syncRuntimeModuleIntegrations({ installedPluginDir: home, plugins: [{ id: 'telemetry', manifest: telemetryManifest, dir: telemetryDir }], settings: { enabled: true, imageCompactDedupRead: on } });
+    assert.equal(JSON.parse(readFileSync(join(home, 'hooks.json')))[key].enabled, on);
   }
 });

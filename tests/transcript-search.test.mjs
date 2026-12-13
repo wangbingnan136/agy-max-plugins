@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { searchTranscripts } from '@agy-max/core-src/lib/transcript-search.mjs';
+import { searchTranscripts } from '../plugins/workspace-nav/lib/transcript-search.mjs';
 
 function writeTranscript(appDataDir, id, steps, mtimeSecOffset = 0) {
   const dir = join(appDataDir, 'brain', id, '.system_generated', 'logs');

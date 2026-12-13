@@ -36,6 +36,86 @@
     language: 'zh-CN'
   };
 
+  const SCENE_PRESETS = Object.freeze({
+    native: Object.freeze({
+      themePalette: 'native',
+      lightThemePreset: 'crystal',
+      accentTone: 'follow',
+      cornerStyle: 'balanced',
+      codeFont: 'default',
+      codeLigatures: false,
+      fontSmoothing: true,
+      ambientIntensity: 70,
+      sidebarCompact: false,
+      sidebarNavFold: false,
+      sidebarTitleMarquee: false,
+      composerRestyle: false,
+      placeholderStyle: 'native',
+      logoInk: 'accent',
+      motionLevel: 'off',
+      targetFps: 120,
+      contextStyle: 'ring',
+      smoothCaret: false,
+      scrollBottomMotion: 'native',
+      streamInk: false,
+      convAura: false,
+      prismRim: false,
+      composerBeamGlow: false,
+      homeRipple: false,
+      mascotMode: 'off'
+    }),
+    ultra: Object.freeze({
+      themePalette: 'aurora',
+      ambientIntensity: 100,
+      sidebarCompact: true,
+      sidebarTitleMarquee: true,
+      composerRestyle: true,
+      placeholderStyle: 'studio',
+      motionLevel: 'ultra',
+      targetFps: 120,
+      contextStyle: 'vial',
+      smoothCaret: true,
+      scrollBottomMotion: 'smooth',
+      streamInk: true,
+      convAura: true,
+      prismRim: true,
+      composerBeamGlow: true,
+      homeRipple: true,
+      mascotMode: 'pack'
+    }),
+    focus: Object.freeze({
+      themePalette: 'everforest',
+      ambientIntensity: 35,
+      sidebarCompact: true,
+      motionLevel: 'subtle',
+      targetFps: 120,
+      contextStyle: 'ring',
+      smoothCaret: true,
+      scrollBottomMotion: 'smooth',
+      convAura: true,
+      streamInk: false,
+      prismRim: false,
+      homeRipple: false,
+      mascotMode: 'off',
+      codeBlockFold: true,
+      inlineStepDiff: true
+    }),
+    eco: Object.freeze({
+      motionLevel: 'off',
+      ambientIntensity: 0,
+      contextStyle: 'ring',
+      scrollBottomMotion: 'native',
+      streamInk: false,
+      convAura: false,
+      prismRim: false,
+      composerBeamGlow: false,
+      sidebarTitleMarquee: false,
+      homeRipple: false,
+      mascotMode: 'off',
+      smoothCaret: false
+    })
+  });
+
   const DUAL_PALETTES = {
     aurora: {
       '--background': ['#F2FAF8', '#080D14'],
@@ -1127,6 +1207,12 @@
     const buildCss = (opts, isDark, paletteKey, themeVars) => {
       if (opts.enabled === false) return '';
       const chunks = [];
+      chunks.push(
+        `html[data-agy-user-bubble] [data-testid="user-input-step"] .agy-user-bubble-frame{background:color-mix(in srgb,var(--agy-bubble-tint,var(--primary)) 26%,var(--border))!important}`
+        + `html[data-agy-user-bubble] [data-testid="user-input-step"] [data-testid="user-message-bubble"]{background:color-mix(in srgb,var(--agy-bubble-tint,var(--primary)) 11%,var(--card))!important}`
+        + `html.dark[data-agy-user-bubble] [data-testid="user-input-step"] .agy-user-bubble-frame{background:color-mix(in srgb,var(--agy-bubble-tint,var(--primary)) 38%,var(--border))!important}`
+        + `html.dark[data-agy-user-bubble] [data-testid="user-input-step"] [data-testid="user-message-bubble"]{background:color-mix(in srgb,var(--agy-bubble-tint,var(--primary)) 22%,var(--card))!important}`
+      );
       const ambient = clamp(Number(opts.ambientIntensity ?? 70), 0, 100) / 100;
       const radiusMap = { sharp: '4px', soft: '16px' };
       const radius = radiusMap[opts.cornerStyle] || '';
@@ -2950,6 +3036,8 @@
   createOptics.createVialPhysics = createVialPhysics;
   createOptics.renderTriggerVialSvg = renderTriggerVialSvg;
   createOptics.mountPopoverVial = createStandalonePopoverVial;
+  createOptics.SCENE_PRESETS = SCENE_PRESETS;
+  globalThis.__agyOpticsScenePresets = SCENE_PRESETS;
   globalThis.__agyCreateVialPhysics = createVialPhysics;
   globalThis.__agyOpticsHelpers = {
     createVialPhysics,

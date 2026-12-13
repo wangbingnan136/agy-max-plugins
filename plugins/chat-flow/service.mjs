@@ -6,22 +6,47 @@ import { compactDocumentBytes, createDocUploadStore, readValidatedLocalDocFile }
 import { createHdImagePasteStore } from './hd-image-paste-store.mjs';
 import { createOversizedPasteStore } from './oversized-paste-store.mjs';
 
+function readProviderIds(file) {
+  try {
+    const raw = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    const list = Array.isArray(raw) ? raw : raw?.providers;
+    return (Array.isArray(list) ? list : []).filter(p => p?.keyInVault && typeof p.id === 'string' && p.id).map(p => p.id);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+// Best effort: every id is tried; failures are returned so the index can be kept and retried.
+async function deleteProviderSecrets(ids, vault) {
+  const failures = [];
+  let removed = 0;
+  for (const id of ids) {
+    try {
+      const res = await vault.deleteSecret(`ai-provider:${id}`);
+      if (res?.ok || res?.status === 'missing' || (res?.reason === 'missing' && res.available !== false)) removed++;
+      else failures.push({ kind: 'ai-provider', id, error: res?.error || '凭据删除失败' });
+    } catch (error) {
+      failures.push({ kind: 'ai-provider', id, error: String(error?.message || error) });
+    }
+  }
+  return { removed, failures };
+}
+
 export async function registerModule(bus, ctx) {
   const importCoreLib = name => import(`@agy-max/core/${name}`);
   const [
     { createGoalsStore, resolveConversationGoal, syncConversationGoal },
-    { formatConversationMarkdown },
+    { formatConversationMarkdown, readConversationState },
     { createPrismService },
     { readDatabase },
-    proto,
-    { purgeSavedCredentials }
+    proto
   ] = await Promise.all([
     importCoreLib('goals.mjs'),
     importCoreLib('session-parser.mjs'),
-    importCoreLib('prism-service.mjs'),
+    import('./lib/prism-service.mjs'),
     importCoreLib('database.mjs'),
-    importCoreLib('protobuf.mjs'),
-    importCoreLib('ssh-uninstall-credentials.mjs')
+    importCoreLib('protobuf.mjs')
   ]);
 
   const goals = createGoalsStore(ctx.dataDir);
@@ -43,10 +68,9 @@ export async function registerModule(bus, ctx) {
   const legacyProvidersFile = join(ctx.dataDir, 'ai-providers.json');
   if (existsSync(legacyProvidersFile)) {
     try {
-      const raw = JSON.parse(readFileSync(legacyProvidersFile, 'utf8').replace(/^\uFEFF/, ''));
-      const list = Array.isArray(raw) ? raw : raw?.providers;
-      const ids = (Array.isArray(list) ? list : []).filter(p => p?.keyInVault && typeof p.id === 'string' && p.id).map(p => p.id);
-      const { failures } = await purgeSavedCredentials({ aiProviders: ids }, { secretsVault: ctx.vault || undefined, home: ctx.home });
+      const ids = readProviderIds(legacyProvidersFile);
+      const vault = ctx.vault || (await import('@agy-max/core/credential-vault.mjs')).createCredentialVault({ home: ctx.home });
+      const { failures } = await deleteProviderSecrets(ids, vault);
       if (!failures.length) rmSync(legacyProvidersFile, { force: true });
     } catch { /* Retried on the next start; uninstall also cleans it. */ }
   }
@@ -93,6 +117,13 @@ export async function registerModule(bus, ctx) {
       ok: true,
       goal: resolveConversationGoal(request.hadNativeGoal ? { status: 'active', stepIndex: -1 } : null, saved)
     };
+  });
+
+  // The conversation state the window polls belongs to this plugin: goals and enrichment live here.
+  bus.registerRpc('chat-flow', 'state', async (request, rpcCtx) => {
+    const sshHost = await rpcCtx.resolveHost();
+    if (rpcCtx.sshKind === 'ssh' && !sshHost) throw new Error('SSH 远端主机解析中，请稍候重试');
+    return { ...await readConversationState(bus, ctx, request, sshHost), costUsd: 0 };
   });
 
   bus.registerRpc('chat-flow', 'sessions.markdown', async (request, rpcCtx) => {
@@ -239,4 +270,25 @@ export async function registerModule(bus, ctx) {
     }
     throw new Error('不支持的操作');
   });
+}
+
+// On purge, delete the AI provider keys indexed by this plugin and keep the index if one cannot be deleted.
+export async function uninstallModule(ctx, { purgeData } = {}) {
+  if (!purgeData) return {};
+  const file = join(ctx.dataDir, 'ai-providers.json');
+  if (!existsSync(file)) return { credentialRemoved: 0, keepDataFiles: [] };
+  let ids = [];
+  try { ids = readProviderIds(file); } catch { return { credentialFailures: [], keepDataFiles: ['ai-providers.json'] }; }
+  let removed = 0, failures = [];
+  try {
+    const vault = ctx.vault || (await import('@agy-max/core/credential-vault.mjs')).createCredentialVault({ home: ctx.home });
+    ({ removed, failures } = await deleteProviderSecrets(ids, vault));
+  } catch (error) {
+    failures = ids.map(id => ({ kind: 'ai-provider', id, error: String(error?.message || error) }));
+  }
+  return {
+    credentialFailures: failures,
+    keepDataFiles: failures.length ? ['ai-providers.json'] : [],
+    credentialRemoved: removed
+  };
 }

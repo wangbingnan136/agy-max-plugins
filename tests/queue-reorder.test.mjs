@@ -235,6 +235,7 @@ function adapterHarness({ ids = ['m0', 'm1', 'm2', 'm3'], failDelete = new Set()
   };
   const context = vm.createContext({ document: { querySelector: () => null, querySelectorAll: () => [] }, setTimeout, clearTimeout });
   vm.runInContext(CLIENT, context);
+  vm.runInContext(readFileSync(new URL('../plugins/chat-flow/native-chat-flow-core.js', import.meta.url), 'utf8'), context);
   return { adapter: context.__agyNativeAdapter, card, log, entries, hides, chat, context };
 }
 

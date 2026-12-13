@@ -1,4 +1,4 @@
-import { estimateCost } from '@agy-max/core/pricing.mjs';
+import { estimateCost } from './pricing.mjs';
 
 const GENERIC_GEMINI_TIERS = new Set(['flash', 'pro', 'ultra', 'nano', 'lite', 'mini', 'exp', 'thinking']);
 

@@ -1,8 +1,10 @@
 {
   "id": "optics",
-  "version": "2.0.0",
-  "coreApi": 2,
+  "version": "3.0.0",
+  "coreApi": 4,
+  "order": 50,
   "defaultInstalled": false,
+  "category": "optional-pack",
   "displayName": {
     "zh-CN": "主题",
     "zh-TW": "主題",
@@ -16,11 +18,47 @@
   "serverEntry": "./service.mjs",
   "settingsSchema": "./settings.mjs",
   "clientScripts": [
-    "prism-optics.js"
+    "prism-optics.js",
+    "optics-panels.js"
   ],
   "dataFiles": [
     "optics-wallpaper.json"
   ],
   "clientStage": "panels",
-  "clientOrder": 5
+  "clientOrder": 5,
+  "settingsKeys": [
+    "userBubbleTint",
+    "userBubblePreset",
+    "userBubbleColor",
+    "themePalette",
+    "wallpaperOpacity",
+    "wallpaperBlur",
+    "wallpaperSwatch",
+    "wallpaperFit",
+    "wallpaperPosY",
+    "lightThemePreset",
+    "accentTone",
+    "cornerStyle",
+    "codeFont",
+    "codeLigatures",
+    "fontSmoothing",
+    "ambientIntensity",
+    "sidebarCompact",
+    "sidebarNavFold",
+    "sidebarTitleMarquee",
+    "composerRestyle",
+    "placeholderStyle",
+    "logoInk",
+    "motionLevel",
+    "targetFps",
+    "contextStyle",
+    "smoothCaret",
+    "scrollBottomMotion",
+    "streamInk",
+    "convAura",
+    "prismRim",
+    "composerBeamGlow",
+    "homeRipple",
+    "mascotMode"
+  ]
 }

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createSshTabsStore, createWindowRelay, listLocalSshConfigHosts, readRecentAppSshHosts } from './window-relay.mjs';
@@ -12,28 +13,58 @@ export async function registerModule(bus, ctx) {
   const importCoreLib = name => import(`@agy-max/core/${name}`);
   const [
     { saveHostToSshConfig, isValidProxyJump },
-    { parseSshTarget, resolveSshWindowConfig, validateSshDestination },
+    sshLib,
     { antigravityUserDataDir },
     { collectPackage, encodePackage },
     { checkForUpdates, compareVersions },
     { fetchVerifiedUpdatePackage },
     { createRemoteMaxInstaller },
-    { PORTABLE_SETTINGS_KEYS },
+    { portableSettingKeys },
     { createCredentialVault }
   ] = await Promise.all([
     import('./lib/ssh-config.mjs'),
-    importCoreLib('ssh-remote.mjs'),
+    import('./lib/ssh-remote.mjs'),
     importCoreLib('paths.mjs'),
     importCoreLib('package.mjs'),
     importCoreLib('updates.mjs'),
     importCoreLib('update-manager.mjs'),
     import('./remote-max.mjs'),
-    importCoreLib('prism-service.mjs'),
+    importCoreLib('settings.mjs'),
     importCoreLib('credential-vault.mjs')
   ]);
+  const {
+    parseSshTarget,
+    parseSshWindowTitle,
+    resolveSshWindowConfig,
+    resolveRemotePosixPath,
+    validateSshDestination,
+    createRemoteTelemetryBridge
+  } = sshLib;
+
+  // The remote bridge (remote stats/files over ssh) and the window classifier are this plugin's contribution.
+  const remoteBridge = createRemoteTelemetryBridge({
+    coreLibDir: ctx.coreLibDir,
+    extraWorkerFiles: () => ctx.use?.('remote.workerFiles') || {},
+    onStatus: message => ctx.log?.(message)
+  });
+  ctx.provide?.('remote', remoteBridge);
+  ctx.provide?.('remote-host', {
+    resolvePath: resolveRemotePosixPath,
+    parseTarget: parseSshTarget,
+    validateDestination: validateSshDestination,
+    resolveWindowConfig: resolveSshWindowConfig
+  });
+  bus.onUnload('ssh-remote', () => { void remoteBridge.close(); });
+  // A window is remote when its own SSH bootstrap says so; the core never parses SSH titles itself.
+  bus.on('window.classify', 'ssh-remote', async (current, { probe, evaluate }) => {
+    const value = await evaluate(`(async()=>{let host='';const ssh=globalThis.sshRemote;if(ssh?.kind==='ssh'&&typeof ssh.getState==='function'){try{const st=await ssh.getState();if(typeof st?.currentHost==='string')host=st.currentHost.trim();}catch{}}return{kind:ssh?.kind||'',host};})()`).catch(() => null);
+    const host = String(value?.host || '').trim() || parseSshWindowTitle(probe?.title || '');
+    const kind = value?.kind === 'ssh' || host ? 'ssh' : '';
+    return kind ? { kind, host, remote: true } : current;
+  });
 
   // Settings that change what Max does on the server (prompt rules, hooks) on top of the exportable UI ones.
-  const remoteSettingKeys = [...PORTABLE_SETTINGS_KEYS, 'enabled', 'stageUpdates', 'efficientIO', 'pragmaticCoding'];
+  const remoteSettingKeys = [...portableSettingKeys(), 'enabled', 'stageUpdates', 'efficientIO', 'pragmaticCoding'];
   const localRemoteSettings = () => {
     const current = ctx.settings?.get?.() || {};
     return Object.fromEntries(remoteSettingKeys.filter(key => Object.hasOwn(current, key)).map(key => [key, current[key]]));
@@ -501,4 +532,65 @@ export async function registerModule(bus, ctx) {
     relay.broadcastRefresh();
     return saved;
   });
+}
+
+function readCredentialIndex(path) {
+  try { return JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')); }
+  catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    throw new Error(`无法读取凭据索引 ${path}，请检查文件后重试`, { cause: error });
+  }
+}
+
+const removeSucceeded = (res, kind) => res?.ok === true || res?.status === 'missing'
+  || (kind === 'secret' && res?.reason === 'missing' && res.available !== false);
+
+// On purge, delete exactly the secrets whose ids live in the SSH indexes this plugin owns.
+export async function uninstallModule(ctx, { purgeData } = {}) {
+  if (!purgeData) return {};
+  const failures = [];
+  let removed = 0;
+  const hosts = readCredentialIndex(join(ctx.dataDir, 'ssh-projects', 'hosts.json'))?.hosts;
+  const hostIds = hosts && typeof hosts === 'object' && !Array.isArray(hosts) ? Object.keys(hosts) : [];
+  if (hostIds.length) {
+    try {
+      const { createSshCredentialVault } = await import('./lib/ssh-vault.mjs');
+      const vault = ctx.sshVault || createSshCredentialVault({ home: ctx.home });
+      for (const id of hostIds) {
+        try {
+          const res = await vault.removePassword(id);
+          if (removeSucceeded(res, 'ssh')) removed++;
+          else failures.push({ kind: 'ssh-host', id, error: res?.error || '凭据删除失败' });
+        } catch (error) {
+          failures.push({ kind: 'ssh-host', id, error: String(error?.message || error) });
+        }
+      }
+    } catch (error) {
+      failures.push(...hostIds.map(id => ({ kind: 'ssh-host', id, error: String(error?.message || error) })));
+    }
+  }
+  const aliases = (readCredentialIndex(join(ctx.dataDir, 'colab-hosts.json'))?.hosts || [])
+    .map(host => host?.alias).filter(alias => typeof alias === 'string' && alias);
+  if (aliases.length) {
+    try {
+      const vault = ctx.vault || (await import('@agy-max/core/credential-vault.mjs')).createCredentialVault({ home: ctx.home });
+      for (const alias of aliases) {
+        try {
+          const res = await vault.deleteSecret(`colab-signin:${alias}`);
+          if (removeSucceeded(res, 'secret')) removed++;
+          else failures.push({ kind: 'colab-signin', id: alias, error: res?.error || '凭据删除失败' });
+        } catch (error) {
+          failures.push({ kind: 'colab-signin', id: alias, error: String(error?.message || error) });
+        }
+      }
+    } catch (error) {
+      failures.push(...aliases.map(alias => ({ kind: 'colab-signin', id: alias, error: String(error?.message || error) })));
+    }
+  }
+  return {
+    credentialFailures: failures,
+    // Index files are kept when a secret could not be deleted, so it is not orphaned.
+    keepDataFiles: failures.length ? ['ssh-projects', 'colab-hosts.json'] : [],
+    credentialRemoved: removed
+  };
 }

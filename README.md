@@ -1,83 +1,271 @@
 # agy-max-plugins
 
-Antigravity Max 的插件仓库。这里放 11 个内置/可选插件，核心仓库另行负责宿主、安装器与插件市场。
-
-## 目录
+Antigravity Max 的功能插件仓库。核心仓库 [agy-max](https://github.com/wangbingnan136/agy-max) 只负责宿主：接入 Antigravity、通用界面框架、设置存储、插件装卸与更新。核心里**没有任何插件的名单、设置或功能代码**，所以新增或修改插件只改这个仓库，不用动核心。
 
 ```
-plugins/<id>/          插件源码（module.json + service.mjs + 客户端脚本 + lib/）
-tests/                 跨插件的集成测试
-scripts/register-core.mjs  测试时注册核心解析钩子
-scripts/build.mjs      打包、签名、生成 catalog 与离线集合
+plugins/<id>/        正式发布的插件，每个目录一个插件
+examples/hello-notes 最小完整示例插件（不发布），照着它起步
+tests/               跨插件测试
+scripts/build.mjs    打包、签名、生成 catalog.json 与离线合集
+scripts/dev.mjs      把插件目录挂到本机 Max 上调试
 ```
 
-插件启动时由核心加载 `serverEntry`；客户端脚本由核心按 `clientStage` 顺序插入页面。
+## 插件开发标准
 
-## 插件只能通过 `@agy-max/core/<file>` 访问核心
+下面每一条都有测试把关（`tests/plugin-contract.test.mjs`、`examples/hello-notes/hello-notes.test.mjs`，核心里的 `tests/plugin-agnostic-core.test.mjs`、`tests/new-plugin.test.mjs`）。
 
-运行时插件代码只允许两种导入：
+### 1. 归属原则
 
-1. 自己目录内的相对路径；
-2. `@agy-max/core/<file>`，且 `<file>` 必须在核心的公开列表内。
+- **插件自己描述自己。** 名字、说明、分类、是否推荐、设置项、数据文件全写在 `module.json`，核心照单读取。
+- **插件拥有自己的一切。** 设置的默认值和校验、界面、后台服务、给 Agent 的规则和钩子、卸载清理都在插件目录里。
+- **核心只给通用能力。** 插件通过公开扩展点（窗口总线、服务端作用域、`@agy-max/core/<文件>`）使用核心，不读核心私有文件、不改核心全局状态。
+- **两个插件之间不互相导入。** 一个插件要用另一个插件的能力时，由提供方在总线上 `registerService(名字, 接口)`，使用方 `getService(名字)` 并处理拿不到的情况。
+- **只有核心缺少通用能力时才改核心**，见第 10 节。
 
-公开文件：`agy-fast-bundle.mjs`、`analytics.mjs`、`credential-vault.mjs`、`dashboard.mjs`、`database.mjs`、`goals.mjs`、`launcher.mjs`、`memory-booster.mjs`、`package.mjs`、`paths.mjs`、`pricing.mjs`、`prism-service.mjs`、`protobuf.mjs`、`proxy.mjs`、`session-parser.mjs`、`settings.mjs`、`ssh-remote.mjs`、`ssh-uninstall-credentials.mjs`、`transcript-search.mjs`、`update-manager.mjs`、`updates.mjs`、`workspace-explorer.mjs`。
-
-`@agy-max/core-src/<path>` 只给测试读取核心内部文件，运行时禁止使用；`tests/plugin-contract.test.mjs` 会检查这条规则。
-
-## module.json
-
-- `id`、`version`、`coreApi`（当前为 2）
-- `defaultInstalled`、`category`、`displayName`、`description`（多语言对象）
-- `serverEntry`、`settingsSchema`
-- `clientScripts`、`clientStage`、`clientStages`、`clientOrder`
-- `clientHelpers`（插件自己的辅助脚本）、`coreClientHelpers`（核心内联的 `dashboard.mjs`、`account-helpers.mjs`、`zh-tw.mjs`）
-- `inlineModuleScripts`、`dataFiles`、`sharedDataFiles`
-
-`settingsSchema` 导出的 `*_KEYS` 必须与核心 `MODULE_CATALOG` 的 `settingsKeys` 一致（有测试校验）。
-
-新插件的设置项放在插件自己这里，不进核心：`settings.mjs` 导出 `PLUGIN_SETTINGS = { defaults, validate(key, value), coerce(key, value) }`，`module.json` 写同样的 `settingsKeys`（彻底清除时删除），核心目录里该插件的 `settingsKeys` 留空。插件加载时核心登记这些设置项，卸载时注销，已保存的值留在设置文件里供重装使用。`pet-bot` 是第一个这样做的插件。
-
-窗口端插件可在 `__agyModuleBus.registerController(id, { id: 'main', create(env) })` 登记控制器，返回 `{ syncOptions?, renderSettingsSection?, dispose? }`；核心在插件启用时创建，停用或卸载时销毁。需要操作其他会话的插件用 `__agyNativeAdapter.conversations`（`list`、`createProject`、`create`、`send`、`cancel`、`readTrajectory`）。
-
-## 测试
-
-测试需要同级的核心仓库，或通过环境变量指定：
+### 2. 起步
 
 ```sh
-npm test
+cp -R examples/hello-notes plugins/my-plugin
+# 改 plugins/my-plugin/module.json 里的 id（与目录同名）、名字、说明、设置项
+npm run dev -- mount plugins/my-plugin   # 挂到本机 Max；改窗口脚本后重新加载窗口
 AGY_MAX_CORE_DIR=/path/to/agy-max npm test
 ```
 
-`scripts/register-core.mjs` 会调用核心的 `registerPluginResolver()`，并用 `@agy-max/core-src/<path>` 映射到核心检出目录，供集成测试读取 `native-host`、客户端源码和 `sidecars/`。
+插件 id：小写字母、数字和连字符，2～64 个字符，开头结尾不能是连字符，例如 `my-plugin`。id 一经发布不再改，因为它决定数据目录、设置快照和 RPC 归属。
 
-本机若设置了 `http://127.0.0.1:1082` 之类的代理环境变量，`ssh-remote-egress` 里“普通登录保留自己的网络”一条会失败，这是环境导致的既有基线问题。
+### 3. module.json
 
-## 构建与签名
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `id` | 是 | 与目录同名 |
+| `version` | 是 | `X.Y.Z`；每次发布都要递增 |
+| `coreApi` | 是 | 插件接口代号，当前为 `4`；核心只加载自己支持的代号 |
+| `coreRange` | 否 | 需要某个核心版本以上时写 `>=1.6.0` |
+| `displayName` / `description` | 是 | 多语言对象，至少有 `zh-CN` 和 `en` |
+| `category` | 是 | `core-pack`（基础功能）或 `optional-pack`（可选扩展） |
+| `defaultInstalled` | 是 | 是否进入“一键安装推荐组合” |
+| `order` | 是 | 插件中心与窗口脚本的排序，越小越靠前 |
+| `settingsKeys` | 有设置时 | 与 `PLUGIN_SETTINGS.defaults` 的键完全一致 |
+| `settingsSchema` | 有设置时 | 一般是 `./settings.mjs` |
+| `serverEntry` | 否 | 后台服务入口，一般是 `./service.mjs` |
+| `clientScripts` | 否 | 窗口脚本，按 `clientStage`（`early` / `panels` / `late`）和 `clientOrder` 插入 |
+| `clientStages` | 否 | 单个脚本覆盖阶段，如 `{ "a.js": "early" }` |
+| `clientHelpers` / `inlineModuleScripts` | 否 | 先于所有窗口脚本内联的辅助代码（`export` 会被去掉） |
+| `coreClientHelpers` | 否 | 核心公开的窗口辅助文件 |
+| `dataFiles` | 否 | 插件在 Max 数据目录里写的文件或目录；“彻底清除”时删除 |
+| `sharedDataFiles` | 否 | 与其他插件共用的文件；只要还有别的插件声明它，就不会被删除 |
+| `rules` | 否 | 给 Agent 的规则文件，见第 7 节 |
+| `agentHooks` | 否 | Agent 工具调用钩子，见第 7 节 |
+
+### 4. 设置
+
+所有设置在 `settings.mjs` 里定义，核心在插件加载时登记、卸载时注销。卸载时值仍保存在设置文件里，重装时恢复；“彻底清除”时删除。
+
+```js
+export const PLUGIN_SETTINGS = Object.freeze({
+  defaults: { myFeature: true, myLimit: 20 },                  // 必填，键不能和核心或其他插件重复
+  validate: (key, value) => key === 'myLimit' ? Number.isInteger(value) && value >= 1 && value <= 99 : typeof value === 'boolean',
+  coerce: (key, value) => value,                               // 可选，保存前规范化
+  migrate: raw => raw,                                         // 可选，把旧版本的写法改成新写法
+  exportValue: (key, value) => value,                          // 可选，导出设置时脱敏，返回 undefined 表示不导出
+  importValue: (key, incoming, current) => incoming,           // 可选，导入设置时合并（例如保留本机密码）
+  portable: ['myFeature']                                      // 可选，随设置导出、同步到 SSH 窗口的键；默认全部
+});
+```
+
+- 每个默认值都必须通过自己的 `validate`。
+- 窗口里用 `kit.options().myFeature` 读，用 `kit.changeSettings({ myFeature: false })` 写。
+- 设置界面用总线的 `registerSettingsGroup`，见第 5 节。
+- 不要把密码、令牌存进设置。凭据放系统钥匙串（`@agy-max/core/credential-vault.mjs`），并在 `exportValue` 里脱敏。
+
+### 5. 窗口端
+
+窗口脚本只在插件启用时注入，和核心脚本在同一个作用域里运行，可以直接用 Antigravity 原生组件的别名（`Uy` 按钮、`UP` 设置行、`TP` 设置组、`XP` 开关、`HC/IC/JC` 浮层、`KC/GC` 菜单、`dq` 图标等）。每个脚本单独包在 `try` 里，一个插件出错不会拖垮别的插件。
+
+所有接入都走 `globalThis.__agyModuleBus`，每次注册都要用 `bus.track(id, 撤销函数)` 登记，插件停用时核心会统一撤掉：
+
+| 接口 | 用途 |
+| --- | --- |
+| `registerTab(id, { id, label, order, render(kit, ctx), toolbar?, hidden?(kit), default?, aliases?, wide?, needsDashboard? })` | Max 页面里的页签 |
+| `registerSettingsGroup(id, { id, order, groups: [{ id, label, render(kit, ctx) }], aliases? })` | 设置抽屉里的分组；`ctx` 提供 `toggle`、`settingsSection`、`Select`、`UP`、`TP`、`renderNumBox`、`labelWithTip`、`options`、`text` |
+| `registerComposerItem(id, { id, order, render(kit, ctx), hidden?(kit, ctx) })` | 输入框底栏上的小部件 |
+| `registerConversationPanel(id, { id, order, sync(kit, ctx), health?(kit) })` | 跟随当前会话刷新的面板 |
+| `registerController(id, { id, create(env) })` | 插件的窗口对象，返回 `{ syncOptions?, renderSettingsSection?, dispose? }`，插件启用时创建、停用时销毁 |
+| `registerService(id, 名字, 接口)` / `getService(名字)` | 给其他插件或核心提供能力 |
+| `onHook(钩子, id, handler, priority?)` | 在核心的生命周期点执行，见第 11 节 |
+| `track(id, fn)` | 登记清理函数 |
+
+`kit`（`host.ready` 等钩子的 `ctx.kit`，以及页签、设置组的第一个参数）提供 `R`、`h`、`t`、`text`/`uiText`、`adapter`、`request`、`options()`、`changeSettings`、`currentId()`、`renderRoot`/`dropRoot`、`notify()`、`writeClipboardText`、`openManagementTab`、`env`（页面层的数据与操作）等，完整清单见第 11 节。
+
+**React Hooks 规则：** `render` 回调是被核心当普通函数调用的，里面不能直接用 `R.useState` 等 Hooks。需要状态时返回自己的组件，例如 `render: kit => kit.h(MyPanel, { kit })`，在 `MyPanel` 里用 Hooks。示例插件就是这样写的。
+
+### 6. 后台服务
+
+```js
+export function registerModule(scope, ctx) {
+  scope.registerRpc(ctx.moduleId, 'my-plugin.', async request => { /* request.method、request 里的参数 */ });
+  scope.on('settings.changed', ctx.moduleId, (value, { prev, patch }) => value);
+  scope.setInterval(() => {}, 60000);          // 用 scope 的计时器，卸载时自动清掉
+}
+
+// 可选：撤掉插件在 Max 之外做的改动；purgeData 时删除自己的凭据
+export async function uninstallModule(ctx, { purgeData }) {
+  return { credentialFailures: [], keepDataFiles: [] };   // 删不掉的凭据，以及为它们保留的索引文件
+}
+```
+
+- RPC 名字用自己的 id 作前缀，窗口里用 `kit.request('my-plugin.xxx', 参数)` 调用。
+- 来自窗口的参数一律当不可信输入，先校验再读写磁盘。
+- 文件只写在 `ctx.dataDir` 里，并在 `dataFiles` 里声明。
+- `ctx` 的完整字段见第 11 节。
+
+### 7. 给 Agent 的规则和钩子
+
+```json
+"rules": [{ "file": "rules/short-answers.md", "setting": "myRuleOn" }],
+"agentHooks": {
+  "guard": { "setting": "myGuardOn", "events": { "PreToolUse": [{ "matcher": "run_command", "script": "hooks/guard.mjs", "timeout": 5 }] } }
+}
+```
+
+- **规则文件**：插件启用且对应设置为 `true` 时（不写 `setting` 就是一直开），核心把它复制成 Antigravity 规则 `agy-max-plugin-<id>-<文件名>.md`；关闭、停用或卸载时删除。
+- **钩子**：核心把它写进 Antigravity 的 `hooks.json`，开关同样跟随设置。钩子脚本从标准输入读事件，`process.argv[2]` 是事件名，往标准输出写 JSON 结果。插件的设置在钩子进程里可以直接读到（`createSettingsStore().get()`）。插件不在或出错时，核心一律回“放行”，钩子不会卡住对话。
+
+### 8. 访问核心
+
+运行时只能导入两类模块：
+
+1. 插件自己目录里的相对路径；
+2. `@agy-max/core/<文件>`，而且文件必须在核心的公开清单里：
+
+<!-- public-core-modules:start -->
+| 文件 | 用途 |
+| --- | --- |
+| `settings.mjs` | 设置存储、`registerPluginSettings`、原子写文件 |
+| `paths.mjs` | Antigravity / Max 数据目录 |
+| `database.mjs`、`protobuf.mjs`、`session-parser.mjs`、`analytics.mjs`、`dashboard.mjs`、`goals.mjs` | 读取 Antigravity 本地会话、请求与用量数据 |
+| `credential-vault.mjs`、`mac-keychain.mjs` | 把凭据存进系统钥匙串 |
+| `launcher.mjs`、`launch-env.mjs` | 启动器与“下次启动带上的环境变量和参数” |
+| `proxy.mjs` | 代理地址校验、走代理的 `fetch` |
+| `package.mjs`、`updates.mjs`、`update-manager.mjs` | 安装包与核心更新 |
+
+窗口辅助文件（`coreClientHelpers`）：`dashboard.mjs`、`account-helpers.mjs`、`zh-tw.mjs`。
+<!-- public-core-modules:end -->
+
+`@agy-max/core-src/<路径>` 只给测试用，运行时禁止使用。
+
+### 9. 数据、卸载与安全
+
+- **卸载**：撤掉界面和服务，删除程序文件，保留设置和数据。
+- **彻底清除**：在卸载的基础上，再删除 `settingsKeys`、`dataFiles` 和插件自己的凭据。别的插件也声明了的 `sharedDataFiles` 不删。
+- **能撤销**：插件对 Max 以外做的改动（写别的程序的配置、装附属程序）必须在 `uninstallModule` 里撤回，只撤自己做过的，不动用户的东西。
+- **安全**：
+  - 不执行来自窗口的任意命令；
+  - 不把凭据写进设置或日志；
+  - 网络请求只连声明过用途的地址；
+  - 发布包里不能有符号链接，路径不能跳出插件目录（打包时会检查）。
+
+### 10. 什么时候需要改核心
+
+只有现有扩展点做不到、而且这种需求以后别的插件也会用到时，才在核心里加一个**通用**扩展点：
+
+- 按位置或时机命名（如 `menu.conversation`），不用插件名；
+- 没有插件响应时保持原来的行为；
+- 在核心的 `tests/plugin-agnostic-core.test.mjs` 保持通过的前提下合并；
+- 改动了插件可见的接口时，升级核心的 `CORE_API_VERSION`，并在本仓库同步更新示例和本文。
+
+业务规则仍然写在插件里。
+
+### 11. 扩展点一览
+
+<!-- extension-points:start -->
+**服务端（`registerModule(scope, ctx)`）**
+
+| 扩展点 | 插件得到 / 返回 |
+| --- | --- |
+| `scope.registerRpc(id, '前缀.', handler)` | 处理窗口发来的 `kit.request('前缀.xxx', 参数)` |
+| `scope.on('settings.changed', id, fn)` | 设置变化后执行 |
+| `scope.setTimeout / setInterval / onUnload` | 随插件卸载自动清理 |
+| `ctx.dataDir`、`ctx.home`、`ctx.settings`、`ctx.vault`、`ctx.parseSessionData`、`ctx.hubWindows`、`ctx.triggerRelaunch` | 数据目录、设置、钥匙串、会话解析、已连接窗口、重启客户端 |
+| `ctx.provide(名字, 接口)` / `ctx.use(名字)` | 后台插件之间共享能力（例如 `pricing`、`remote`） |
+| `ctx.coreClientHelper(名字)`、`ctx.log(文字)` | 读核心公开的窗口辅助源码；写宿主日志 |
+| 钩子 `window.initialState` | 返回 `{全局变量名: 值}`，在窗口脚本之前注入 |
+| 钩子 `window.classify` | 识别特殊窗口（如 SSH 窗口），返回 `{ kind, host, remote }` |
+| 钩子 `window.extraTargets` | 匹配并接管额外页面（如 iframe），返回 `[{ match, attach }]` |
+| 钩子 `window.purge` | 返回插件拥有的 localStorage 键，彻底清除 Max 时删除 |
+| `module.json` `clientGlobals` / `clientTeardown` | 插件拥有的窗口全局变量，卸载后重新注入时会被清理 |
+| `launch-env.mjs` 的 `writeLaunchContribution` | 下次启动 Antigravity 时加的环境变量和参数；插件卸载即撤销 |
+| `uninstallModule(ctx, { purgeData, skipExternal })` | 撤回 Max 之外的改动、删除凭据，返回 `{ credentialFailures, keepDataFiles }` |
+
+**窗口端（`__agyModuleBus`）**
+
+| 扩展点 | 插件得到 / 返回 |
+| --- | --- |
+| `registerTab` / `registerSettingsGroup` / `registerComposerItem` / `registerConversationPanel` | 见第 5 节；底栏小部件可设 `placement: 'left'`；设置组的 `label` 可以是函数 |
+| `registerController(id, { id, create(env) })` | `env` 含 `R`、`h`、`adapter`、`request`、`options()`、`change`、`state()`、`currentId`、`getService`、`renderRoot`/`dropRoot`、`subscribe`、`navigateToConversation`、`openManagementTab` 等；返回 `{ syncOptions?, syncExecution?, syncDom?, renderSettingsSection?, dispose? }` |
+| 钩子 `host.ready` / `host.dispose` | 拿到或释放 `kit` |
+| 钩子 `options.applied` / `settings.changed` | 设置生效后同步自己的界面 |
+| 钩子 `state.ingested` / `conversation.refreshed` / `conversation.afterRefresh` / `conversation.backgroundIds` | 跟随当前会话的数据刷新 |
+| 钩子 `dashboard.updated` / `conversation.moved` | 用量快照更新、会话被移动后 |
+| 钩子 `menu.conversation` | `(items, { kit, id }) => items`，往会话右键菜单加项 |
+| 钩子 `settings.systemSections` | 往“系统”设置页加区块 |
+| 服务 `ui-text` | 界面翻译，提供 `{ t, uiText, tr5 }`；没有提供者时核心用内置中英文 |
+| 服务 `window-kind` | 窗口类型 `{ isSsh(), kind, host }`；默认本机窗口 |
+| 其他服务名 | 插件之间自由约定，例如 `dashboard`、`context-vial`、`chat-tree`、`live-overview` |
+
+**Antigravity 适配层（`globalThis.__agyNativeAdapter`）**
+
+核心封装了 Antigravity 的原生对象，插件通过它操作客户端，而不是自己去找 React 内部结构：
+
+- **原语**：`store`、`router`、`service()`、`providers`、会话目录与 `conversations`、输入框读写与附件、执行状态、子 Agent、导航、侧面板等。
+- **`adapter.extend(id, 方法, dispose?)`**：把插件自己的方法装到适配器上，插件停用时自动移除。
+- **`adapter.kit`**：
+  - `onRequest`：有序的发送 / 解析请求管道，可以改写或接管请求；
+  - `onSidebarItems` / `onSidebarData` / `onProjectHeader`：侧栏列表变换；
+  - `addMediaCompactor`：粘贴、附件文件的处理；
+  - `addTailNoteProvider`：给隐藏尾注追加内容；
+  - `beginInternalRequest`：内部请求不触发其他插件的处理；
+  - `onEnabledChange`：Max 总开关变化。
+
+每个扩展点的完整字段和实现位置见 [docs/extension-points.md](docs/extension-points.md)；这些接口随 `coreApi` 一起演进。
+<!-- extension-points:end -->
+
+### 12. 测试
 
 ```sh
-npm run build                     # 输出到 dist/
+npm test                                     # 用同级的 agy-max 检出
+AGY_MAX_CORE_DIR=/path/to/agy-max npm test   # 指定核心检出
+npm i -D github:wangbingnan136/agy-max#v<版本> && npm test   # 只检出本仓库时，把核心装成开发依赖
+```
+
+测试按这个顺序找核心：`AGY_MAX_CORE_DIR`、同级目录、`node_modules/agy-max`。
+
+- 每个插件在自己目录里放 `*.test.mjs`。
+- 测试用 `@agy-max/core-src/...` 读核心的测试辅助，例如 `tests/helpers/plugin-fixtures.mjs` 里有签名、离线包、假 GitHub 等工具，示例插件的测试演示了完整用法。
+- 本机若设置了 `http://127.0.0.1:1082` 之类的代理环境变量，`ssh-remote-egress` 里“普通登录保留自己的网络”一条会失败。这是环境导致的已知问题，跑测试前先去掉代理变量。
+
+### 13. 打包、签名与发布
+
+```sh
+npm run build                                     # 输出到 dist/
 node scripts/build.mjs /tmp/out --tag plugins-2026.12.13
+node scripts/build.mjs /tmp/out --tag plugins-2026.12.20 --carry /path/agy-plugin-x-v2.0.0.bundle.gz
 ```
 
-私钥从 `AGY_PLUGINS_SIGNING_KEY` 读取，默认 `~/.config/agy-max-plugins/signing-key.pem`；缺失时会自动生成，绝不会写进仓库或打印内容。
+- **私钥**：从 `AGY_PLUGINS_SIGNING_KEY` 读取，默认 `~/.config/agy-max-plugins/signing-key.pem`；缺失时自动生成，绝不会写进仓库或打印出来。核心只接受用它信任的公钥签过的包和目录。
+- **产物**：
+  - `agy-plugin-<id>-v<version>.bundle.gz`：签名覆盖 id、版本和每个文件的 sha256；
+  - `catalog.json` / `catalog.json.sig`：插件中心显示的名字、说明、分类、是否推荐都来自这里，由各插件的 `module.json` 生成；
+  - `agy-max-plugins-offline-<tag>.collection.gz`：离线合集。
+- **兼容旧核心**：插件需要更高的 `coreApi` 时，用 `--carry` 把旧核心还在用的已发布版本原样带进新目录（要求同一把密钥签名），旧核心会挑自己支持的最新一版。
+- **发布**：把产物上传到 `wangbingnan136/agy-max-plugins` 的 GitHub Release，并标为 latest。核心从 `releases/latest/download/catalog.json` 读取目录，新插件发布后用户就能在插件中心看到并安装，不需要更新核心。
 
-产物：
+### 14. 提交前检查
 
-- `agy-plugin-<id>-v<version>.bundle.gz`：核心可直接安装的模块包，ed25519 签名覆盖 id、version 和每个文件的 sha256。
-- `catalog.json` / `catalog.json.sig`：插件目录及其签名。
-- `agy-max-plugins-offline-<tag>.collection.gz`：离线导入集合。
-
-插件需要更高的核心接口时，旧核心仍要能装到旧版：用 `--carry <已发布的 .bundle.gz>` 把旧版原样带进新目录（要求同一把密钥签名）。核心会按自己支持的接口挑最新的一版。
-
-发布时把上述文件上传到 `wangbingnan136/agy-max-plugins` 的 GitHub Release；核心从 `https://github.com/wangbingnan136/agy-max-plugins/releases/latest/download/catalog.json` 读取目录。
-
-## 开发调试
-
-在核心的 RPC 里挂载本地插件目录，改完重启宿主即可：
-
-```
-modules.mountDev { id, path }
-modules.unmountDev { id }
-```
-
-核心只认 `module.json` 里的 `id`，不会复制或删除开发者目录。
+- [ ] `module.json` 字段齐全，`version` 已递增，`coreApi` 为当前代号
+- [ ] 设置全在 `PLUGIN_SETTINGS`，默认值能通过校验，`settingsKeys` 一致
+- [ ] 每个总线注册都 `track` 了；`render` 回调里没有直接调用 Hooks
+- [ ] 窗口参数在服务端校验；文件只写 `ctx.dataDir` 并已列进 `dataFiles`
+- [ ] Max 以外的改动在 `uninstallModule` 里能撤回
+- [ ] 只导入了公开的 `@agy-max/core/<文件>` 和自己的文件
+- [ ] `npm test` 全部通过

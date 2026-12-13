@@ -6,7 +6,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { validateSshDestination } from '@agy-max/core-src/lib/ssh-remote.mjs';
+import { validateSshDestination } from '../plugins/ssh-remote/lib/ssh-remote.mjs';
 import {
   COLAB_LINK_PREFIX,
   colabErrorMessage,

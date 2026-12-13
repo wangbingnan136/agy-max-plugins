@@ -442,6 +442,15 @@
     if(isTraditional(language))return tw(zhText);
     return zhText;
   };
+  // Five-language helper for core UI copy; exposed through the generic "ui-text" service.
+  const tr5=(zhCN,enText,ja,yue,language)=>{
+    if(language==='en')return enText??zhCN;
+    if(language==='ja')return ja??enText??zhCN;
+    if(language==='ko')return (hasKoPack()?koTranslation(enText,true):null)??enText??zhCN;
+    if(language==='yue')return yue??tw(zhCN);
+    if(isTraditional(language))return tw(zhCN);
+    return zhCN;
+  };
   const controlOnlyLabels=new Set(['Narrow','Wide','Fill','Find','Skip','Create','Ready','Unknown','Preview','Send','Fork','Folders','Download','Dismiss','Decline']);
   const controlContext='button,[role="button"],[role="dialog"],[role="menu"],[role="menuitem"],[role="menuitemradio"],[role="listbox"],[role="tab"],[role="radio"],label,[data-testid="project-folder-selection-step"],.fixed';
   const LOCALIZED_ATTRS=['placeholder','title','aria-label'];
@@ -862,4 +871,6 @@
   globalThis.__agyLocalization?.dispose();
   globalThis.__agyI18n={t,uiText,localizer};
   globalThis.__agyLocalization=localizer();
+  globalThis.__agyMenuLabel=(id,label)=>globalThis.__agyLocalization?.menuLabel?.(id,label)??label;
+  globalThis.__agyModuleBus?.registerService?.('i18n','ui-text',{t,uiText,tr5});
 })();

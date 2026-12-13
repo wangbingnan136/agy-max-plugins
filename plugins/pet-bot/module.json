@@ -1,7 +1,8 @@
 {
   "id": "pet-bot",
-  "version": "2.0.0",
-  "coreApi": 2,
+  "version": "3.0.0",
+  "coreApi": 4,
+  "order": 58,
   "defaultInstalled": false,
   "category": "optional-pack",
   "displayName": {

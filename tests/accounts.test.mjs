@@ -293,7 +293,7 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
   const busCode = readFileSync(coreUrl('packages/core/client-bus.js'), 'utf8');
   const telemetryPanelsCode = readFileSync(new URL('../plugins/telemetry/telemetry-panels.js', import.meta.url), 'utf8');
   const context = vm.createContext({
-    __agyInstalledModules: ['telemetry'],
+    __agyInstalledModules: ['telemetry', 'optics'],
     React,
     Intl,
     URL,
@@ -322,6 +322,8 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
   vm.runInContext(readFileSync(coreUrl('lib/prism-panels.js'), 'utf8'), context);
   vm.runInContext(panelsCode, context);
   vm.runInContext(telemetryPanelsCode, context);
+  // The optics drawer is registered by the optics plugin itself.
+  vm.runInContext(readFileSync(new URL('../plugins/optics/optics-panels.js', import.meta.url), 'utf8'), context);
   const currentOpts = { enabled: true, language: 'zh-CN', overviewRange: 'weeklyQuota', multiAccount: true, accountSwitcher: true, accountViewMode: 'list', accountQuotaWindow: '5h', ...opts };
   const panels = context.__agyPanels({
     version: '2.13.2',

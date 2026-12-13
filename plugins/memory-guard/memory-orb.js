@@ -655,4 +655,78 @@
       }
     };
   };
+
+  // Window-side host registration: the memory pill, the Memory tab and its settings group.
+  const bus = globalThis.__agyModuleBus;
+  if (bus) {
+    let guard = null;
+    const labelText = (zh, en) => {
+      const lang = globalThis.__agyPowertools?.settings?.language || 'zh-CN';
+      const svc = globalThis.__agyModuleBus?.getService?.('ui-text');
+      if (svc?.uiText) return svc.uiText(zh, en, lang);
+      return lang === 'en' || lang === 'ja' ? en : zh;
+    };
+    const btn = kit => typeof Uy !== 'undefined' ? Uy : props => kit.h('button', { type: 'button', ...props }, props.children);
+    const group = kit => typeof TP !== 'undefined' ? TP : props => kit.h('div', props, props.children);
+    const row = kit => typeof UP !== 'undefined' ? UP : props => kit.h('div', { 'data-testid': props['data-testid'] }, props.label, props.rightElement, props.extraContent);
+    const toggle = kit => typeof XP !== 'undefined' ? XP : props => kit.h('input', { ...props, type: 'checkbox', checked: Boolean(props.checked), onChange: event => props.onCheckedChange?.(Boolean(event?.target?.checked)) });
+    bus.registerController('memory-guard', {
+      id: 'main',
+      create(env) {
+        guard = globalThis.__agyCreateMemoryGuard?.({
+          document: env.document,
+          window: env.window,
+          request: env.request,
+          options: env.options,
+          change: env.change,
+          hasModule: env.hasModule,
+          currentId: env.currentId,
+          isTurnBusy: () => env.isTurnRunning?.() || env.adapter?.languageServerBusy?.() === true,
+          isLanguageServerBusy: () => env.isTurnRunning?.() || env.adapter?.languageServerBusy?.() !== false,
+          openManagementTab: env.openManagementTab,
+          emit: env.emit,
+          uiText: env.uiText
+        }) || null;
+        return {
+          syncOptions() { guard?.sync?.(); },
+          syncDom() { guard?.sync?.(); },
+          dispose() { try { guard?.dispose?.(); } catch {} guard = null; }
+        };
+      }
+    });
+    // The pill itself is vanilla DOM appended into the strip; this hidden anchor keeps the strip mounted.
+    bus.registerComposerItem('memory-guard', {
+      id: 'memory-pill',
+      order: 40,
+      render: kit => kit.h('span', { 'data-agy-memory-strip-anchor': '', style: { display: 'none' } }),
+      hidden: kit => (kit.options?.() || {}).memoryOrb === false
+    });
+    // Its own component, so the panel's hooks stay in this fiber instead of the host Page fiber.
+    const MemoryPanel = ({ api }) => guard?.renderPanel?.(api) || null;
+    bus.registerTab('memory-guard', {
+      id: 'memory',
+      order: 40,
+      label: () => labelText('内存优化', 'Memory'),
+      hidden: kit => !kit.hasMod?.('memory-guard'),
+      render: (kit, ctx) => kit.h(MemoryPanel, {
+        api: {
+          R: kit.R, h: kit.h, t: kit.t, text: kit.text, card: kit.card, Select: kit.Select, icon: kit.icon,
+          Uy: btn(kit), TP: group(kit), UP: row(kit), XP: toggle(kit),
+          active: ctx?.active !== false
+        }
+      })
+    });
+    bus.registerSettingsGroup('memory-guard', {
+      id: 'memory-guard',
+      order: 45,
+      groups: [{
+        id: 'main',
+        label: '',
+        render: (kit, ctx) => guard?.renderSettingsSection?.({
+          h: kit.h, t: kit.t, text: kit.text, settingsSection: ctx.settingsSection,
+          toggle: ctx.toggle, Select: ctx.Select, UP: ctx.UP, TP: ctx.TP, XP: toggle(kit)
+        }) || null
+      }]
+    });
+  }
 })();

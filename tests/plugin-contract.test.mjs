@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { ALL_MODULE_IDS, MODULE_BY_ID } from '@agy-max/core-src/packages/core/catalog.mjs';
+import { CORE_API_VERSION } from '@agy-max/core-src/packages/core/catalog.mjs';
 import { PUBLIC_CORE_MODULES } from '@agy-max/core-src/packages/core/plugin-resolver.mjs';
 import { DEFAULT_SETTINGS } from '@agy-max/core-src/lib/settings.mjs';
 
@@ -45,44 +45,59 @@ function importSpecifiers(source) {
   return specs;
 }
 
-test('each plugin module.json matches the core catalog and its settings keys', async () => {
-  assert.deepEqual([...readdirSync(PLUGINS_DIR)].sort(), [...ALL_MODULE_IDS].sort());
-  for (const id of ALL_MODULE_IDS) {
-    const dir = join(PLUGINS_DIR, id);
+// Every plugin describes itself; the core keeps no list of plugins. These are the rules of the README "Plugin standard".
+const PLUGIN_ROOTS = [PLUGINS_DIR, fileURLToPath(new URL('../examples/', import.meta.url))];
+const pluginDirs = () => PLUGIN_ROOTS.flatMap(base => (existsSync(base) ? readdirSync(base) : [])
+  .map(name => join(base, name))
+  .filter(dir => existsSync(join(dir, 'module.json'))));
+const ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+
+test('each plugin module.json describes the plugin completely and owns its settings', async () => {
+  const seenKeys = new Map();
+  const dirs = pluginDirs();
+  assert.ok(dirs.length >= 12, 'all plugins and the example are checked');
+  for (const dir of dirs) {
     const manifest = JSON.parse(readFileSync(join(dir, 'module.json'), 'utf8'));
-    const meta = MODULE_BY_ID.get(id);
-    assert.equal(manifest.id, id);
+    const id = manifest.id;
+    assert.match(id, ID_RE, `${dir}: id`);
+    assert.equal(dir.split(/[\\/]/).pop(), id, `${id}: folder name equals id`);
     assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
-    // telemetry uses the module-bus slots, services and host hooks added in core API 3.
-    assert.equal(manifest.coreApi, id === 'telemetry' ? 3 : 2);
-    assert.equal(typeof manifest.displayName?.['zh-CN'], 'string');
-    assert.equal(typeof manifest.description?.['en'], 'string');
-    const settings = await import(pathToFileURL(join(dir, manifest.settingsSchema || './settings.mjs')).href);
-    const keys = Object.entries(settings).find(([name, value]) => name.endsWith('_KEYS') && Array.isArray(value))?.[1];
-    assert.ok(keys, `${id} settings.mjs must export a *_KEYS array`);
-    if (settings.PLUGIN_SETTINGS) {
-      // A plugin that defines its own settings keeps them out of the core and lists them in module.json for purge.
-      const own = Object.keys(settings.PLUGIN_SETTINGS.defaults);
-      assert.deepEqual(meta.settingsKeys, [], `${id} settings belong to the plugin, not the core catalog`);
-      assert.deepEqual([...own].sort(), [...keys].sort());
-      assert.deepEqual([...manifest.settingsKeys].sort(), [...keys].sort(), `${id} module.json settingsKeys`);
-      for (const key of own) assert.equal(Object.hasOwn(DEFAULT_SETTINGS, key), false, `${id}.${key} collides with a core setting`);
-      for (const [key, value] of Object.entries(settings.PLUGIN_SETTINGS.defaults)) {
-        assert.equal(settings.PLUGIN_SETTINGS.validate(key, value), true, `${id}.${key} default passes its own validation`);
-      }
-    } else {
-      assert.deepEqual([...keys].sort(), [...meta.settingsKeys].sort(), `${id} settings keys drifted from catalog`);
+    assert.equal(manifest.coreApi, CORE_API_VERSION, `${id}: built for the current plugin API`);
+    assert.equal(typeof manifest.displayName?.['zh-CN'], 'string', `${id}: displayName.zh-CN`);
+    assert.equal(typeof manifest.displayName?.en, 'string', `${id}: displayName.en`);
+    assert.equal(typeof manifest.description?.en, 'string', `${id}: description.en`);
+    assert.ok(['core-pack', 'optional-pack'].includes(manifest.category), `${id}: category`);
+    assert.equal(typeof manifest.defaultInstalled, 'boolean', `${id}: defaultInstalled`);
+    assert.ok(Number.isFinite(manifest.order), `${id}: order`);
+    for (const name of [...(manifest.clientScripts || []), ...(manifest.clientHelpers || []), ...(manifest.inlineModuleScripts || [])]) {
+      assert.ok(existsSync(join(dir, name)), `${id}: ${name} exists`);
     }
+    for (const rule of manifest.rules || []) assert.ok(existsSync(join(dir, rule.file || rule)), `${id}: rule ${rule.file || rule}`);
+    for (const spec of Object.values(manifest.agentHooks || {})) {
+      for (const list of Object.values(spec.events || {})) for (const hook of list) assert.ok(existsSync(join(dir, hook.script)), `${id}: hook ${hook.script}`);
+    }
+    const keys = manifest.settingsKeys || [];
+    if (!keys.length) { assert.equal(manifest.settingsSchema, undefined, `${id}: a settings schema without keys`); continue; }
+    const settings = await import(pathToFileURL(join(dir, manifest.settingsSchema)).href);
+    const schema = settings.PLUGIN_SETTINGS;
+    assert.ok(schema?.defaults, `${id}: settings.mjs exports PLUGIN_SETTINGS`);
+    assert.deepEqual(Object.keys(schema.defaults).sort(), [...keys].sort(), `${id}: module.json settingsKeys equal PLUGIN_SETTINGS.defaults`);
+    for (const [key, value] of Object.entries(schema.defaults)) {
+      assert.equal(Object.hasOwn(DEFAULT_SETTINGS, key), false, `${id}.${key} collides with a core setting`);
+      assert.equal(seenKeys.has(key), false, `${id}.${key} is also defined by ${seenKeys.get(key)}`);
+      seenKeys.set(key, id);
+      assert.equal(schema.validate(key, value), true, `${id}.${key} default passes its own validation`);
+    }
+    for (const key of schema.portable || []) assert.ok(keys.includes(key), `${id}: portable key ${key} is its own`);
   }
 });
 
 test('runtime plugin files import only @agy-max/core public files and their own relative files', () => {
-  for (const id of ALL_MODULE_IDS) {
-    const pluginDir = join(PLUGINS_DIR, id);
+  for (const pluginDir of pluginDirs()) {
     for (const file of walk(pluginDir)) {
       const source = readFileSync(file, 'utf8');
       for (const spec of importSpecifiers(source)) {
-        const where = `${relative(PLUGINS_DIR, file)} imports ${spec}`;
+        const where = `${relative(dirname(pluginDir), file)} imports ${spec}`;
         if (spec.startsWith('@agy-max/core-src/')) assert.fail(`${where}: tests-only core-src prefix in runtime code`);
         if (spec.startsWith('@agy-max/core/')) {
           const name = spec.slice('@agy-max/core/'.length);
@@ -92,7 +107,7 @@ test('runtime plugin files import only @agy-max/core public files and their own 
           continue;
         }
         if (spec.startsWith('.')) {
-          const target = resolve(pluginDir, spec);
+          const target = resolve(dirname(file), spec);
           const rel = relative(pluginDir, target);
           assert.ok(rel && !rel.startsWith('..') && !isAbsolute(rel), `${where}: resolves outside the plugin`);
           continue;
@@ -114,4 +129,12 @@ test('every plugin file is tracked by git, so a clean checkout builds the same p
   const referenced = [...mcp.matchAll(/\$\{PLUGIN_ROOT\}\/([^"\s]+)/g)].map(m => m[1]);
   assert.ok(referenced.length > 0);
   for (const rel of referenced) assert.ok(existsSync(join(vendor, rel)), `agy-fast is missing ${rel}`);
+});
+
+test('the README lists exactly the core files plugins may import, so the standard never drifts from the core', () => {
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const section = readme.slice(readme.indexOf('<!-- public-core-modules:start -->'), readme.indexOf('<!-- public-core-modules:end -->'));
+  const table = section.slice(0, section.indexOf('窗口辅助文件'));
+  const listed = [...table.matchAll(/`([a-z0-9-]+\.mjs)`/g)].map(m => m[1]).sort();
+  assert.deepEqual(listed, [...PUBLIC].sort());
 });
