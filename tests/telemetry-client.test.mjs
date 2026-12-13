@@ -159,3 +159,117 @@ test('composer strip renders module items and runs refresh hooks only while tele
 
   h.context.__agyPowertools.dispose();
 });
+
+test('ContextDetails separates subagents and /btw side chats into collapsible Plan C summary bars', async () => {
+  const h = harness();
+  const openedSubs = [], openedPanes = [];
+  const stateSlots = [];
+  let hookIdx = 0;
+  h.context.React.useState = init => {
+    const idx = hookIdx++;
+    if (!(idx in stateSlots)) stateSlots[idx] = typeof init === 'function' ? init() : init;
+    return [stateSlots[idx], next => {
+      stateSlots[idx] = typeof next === 'function' ? next(stateSlots[idx]) : next;
+    }];
+  };
+  h.context.__agyNativeDefaults = { ...h.context.__agyNativeDefaults, language: 'zh-CN', subagentTelemetry: true };
+  h.context.__agyInitialSettings = { ...h.context.__agyInitialSettings, language: 'zh-CN', subagentTelemetry: true };
+  h.context.__agyNativeAdapter.subagents = cid => cid === 'conv-1' ? [
+    { id: 'sub-run', parentId: 'conv-1', depth: 1, title: 'UI Verification', status: 'running', stepCount: 5 },
+    { id: 'sub-done', parentId: 'conv-1', depth: 1, title: 'Codebase Researcher', status: 'done', stepCount: 12 }
+  ] : [];
+  h.context.__agyNativeAdapter.btwTreeSnapshot = () => ({
+    parentByChild: { 'btw-1': 'conv-1' },
+    childrenByParent: { 'conv-1': ['btw-1'] },
+    titlesByChild: { 'btw-1': 'LLM Function Calling' }
+  });
+  h.context.__agyNativeAdapter.openSubagent = id => { openedSubs.push(id); return true; };
+  h.context.__agyNativeAdapter.activateConversationPane = id => { openedPanes.push(id); return true; };
+  h.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    h.calls.push(req.method);
+    let reply = {};
+    if (req.method === 'settings.get') reply = { ...h.context.__agyInitialSettings };
+    else if (req.method === 'state') {
+      reply = {
+        conversationId: 'conv-1',
+        contextWindow: {
+          usedPercent: 39.1, usedTokens: 307700, maxTokens: 786432, compactions: 3,
+          categories: [
+            { key: 'messages', label: 'Chat Messages', tokens: 259200, percent: 33.0 },
+            { key: 'subagents', label: 'Subagents', tokens: 1600, percent: 0.2 },
+            { key: 'free', label: '剩余空间', tokens: 478732, percent: 60.9 }
+          ]
+        },
+        telemetry: { totalTokens: 500000 }, turns: [], requests: []
+      };
+    } else if (req.method === 'subagents.stats') {
+      reply = {
+        items: {
+          'sub-run': { conversationId: 'sub-run', modelName: 'Gemini 4 Neon', shortModel: 'Neon', contextWindow: { usedPercent: 18.4, usedTokens: 144700, maxTokens: 786432, compactions: 0 }, telemetry: { totalTokens: 620000, cacheHitPercent: 81.2, tps: 134.5 }, costUsd: 0.48 },
+          'sub-done': { conversationId: 'sub-done', modelName: 'Gemini 4 Neon', shortModel: 'Neon', contextWindow: { usedPercent: 24.1, usedTokens: 189500, maxTokens: 786432, compactions: 1 }, telemetry: { totalTokens: 1200000, cacheHitPercent: 76.4, tps: 121.0 }, costUsd: 1.15 },
+          'btw-1': { conversationId: 'btw-1', modelName: 'Gemini 4 Neon', shortModel: 'Neon', contextWindow: { usedPercent: 28.9, usedTokens: 227500, maxTokens: 786432, compactions: 2 }, telemetry: { totalTokens: 1400000, cacheHitPercent: 67.5, tps: 112.7 }, costUsd: 1.71 }
+        }
+      };
+    } else if (req.method === 'quota.observe') reply = { estimates: [] };
+    queueMicrotask(() => h.context.__agyPowertoolsReceive?.(req.id, reply));
+  };
+
+  vm.runInContext(busSource, h.context);
+  vm.runInContext(telemetryClientSource, h.context);
+  vm.runInContext(nativeUiSource, h.context);
+  await new Promise(resolve => setTimeout(resolve, 20));
+
+  const renderTree = () => {
+    hookIdx = 0;
+    for (let i = h.rendered.length - 1; i >= 0; i--) {
+      const t = h.rendered[i].tree;
+      if (t == null) continue;
+      const expanded = expand(t);
+      if (find(expanded, 'agy-context-breakdown')) return expanded;
+    }
+    return null;
+  };
+  const collectText = node => {
+    if (node == null || typeof node === 'boolean') return '';
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(collectText).join(' ');
+    return collectText(node.children);
+  };
+
+  // Service subagents() stays strictly real subagents (never leaks /btw)
+  const svcSubs = h.context.__agyModuleBus.getService('dashboard').subagents();
+  assert.deepEqual(Array.from(svcSubs, s => s.id), ['sub-run', 'sub-done']);
+
+  // Default collapsed state: running subagent auto-surfaces, idle subagent & /btw stay collapsed
+  let tree = renderTree();
+  assert.ok(tree, 'context breakdown rendered');
+  const breakdownText = collectText(find(tree, 'agy-context-breakdown'));
+  assert.ok(breakdownText.includes('子智能体说明'), 'main category clarifies static subagent defs');
+  const related = find(tree, 'agy-related-contexts');
+  assert.ok(related, 'related independent sessions container rendered');
+  assert.equal(collectText(related).includes('\u00b7'), false, 'no middle-dot separator in telemetry UI');
+  assert.ok(find(tree, 'agy-subagent-running-preview'), 'running subagent auto-surfaces while collapsed');
+  assert.ok(find(tree, 'agy-subagent-ctx-sub-run'), 'running subagent row visible');
+  assert.equal(find(tree, 'agy-subagent-ctx-sub-done'), null, 'idle subagent stays folded by default');
+  assert.ok(find(tree, 'agy-btw-contexts'), '/btw summary bar rendered separately');
+  assert.equal(find(tree, 'agy-btw-ctx-btw-1'), null, 'idle /btw stays folded by default');
+
+  // Clicking running subagent jumps via openSubagent
+  find(tree, 'agy-subagent-ctx-sub-run').props.onClick();
+  assert.deepEqual(openedSubs, ['sub-run']);
+
+  // Toggle both accordions open -> idle subagent and /btw details appear
+  find(tree, 'agy-subagent-summary-toggle').props.onClick();
+  find(tree, 'agy-btw-summary-toggle').props.onClick();
+  tree = renderTree();
+  assert.ok(find(tree, 'agy-subagent-expanded-list'));
+  assert.ok(find(tree, 'agy-subagent-ctx-sub-done'), 'idle subagent visible after expand');
+  assert.ok(find(tree, 'agy-btw-expanded-list'));
+  const btwRow = find(tree, 'agy-btw-ctx-btw-1');
+  assert.ok(btwRow, '/btw item visible after expand');
+  btwRow.props.onClick();
+  assert.deepEqual(openedPanes, ['btw-1']);
+
+  h.context.__agyPowertools.dispose();
+});

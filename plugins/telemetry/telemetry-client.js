@@ -8,7 +8,7 @@
   let fxRate = null, fxLoading = false;
   const cnyRate = () => fxRate ?? 6.7;
   const stallTrack = new Map(), errorSeen = new Map(), lowQuotaAlerted = new Set();
-  let subagentList = [], subagentStats = new Map(), lastSubagentKey = '', loadingSubagents = null;
+  let subagentList = [], btwList = [], subagentStats = new Map(), lastSubagentKey = '', loadingSubagents = null;
   const cacheKeepAliveSessions = new Map(), autoCompactLedger = new Map();
   let lastComposerTypingAtMs = 0, keepAliveQueueBusy = false, keepAliveRetryTimer = null;
   const quotaRingKeys = new WeakMap();
@@ -80,8 +80,8 @@
     const fallbackSwatches = ['#64748b', '#78716c', '#94a3b8', '#a1a1aa'];
     const contextCategoryName = (raw, en) => {
       const map = en
-        ? { 'Chat Messages': 'Messages', 'System Prompt': 'System prompt', 'Tools': 'System tools', 'MCP Tools': 'MCP tools', 'MCP tools': 'MCP tools', 'Skills': 'Skills', 'Subagents': 'Subagents', 'Plugins': 'Plugins', 'Rules': 'Rules', 'Memories': 'Memory files', 'Memory files': 'Memory files', 'Unspecified': 'Other', '输入上下文': 'Input context', '剩余空间': 'Free space' }
-        : { 'Chat Messages': '消息', 'System Prompt': '系统提示', 'Tools': '系统工具', 'MCP Tools': 'MCP 工具', 'MCP tools': 'MCP 工具', 'Skills': '技能', 'Subagents': '子智能体', 'Plugins': '插件', 'Rules': '规则', 'Memories': '记忆文件', 'Memory files': '记忆文件', 'Unspecified': '其他开销', '输入上下文': '输入上下文', '剩余空间': '剩余空间' };
+        ? { 'Chat Messages': 'Messages', 'System Prompt': 'System prompt', 'Tools': 'System tools', 'MCP Tools': 'MCP tools', 'MCP tools': 'MCP tools', 'Skills': 'Skills', 'Subagents': 'Subagent defs', 'Plugins': 'Plugins', 'Rules': 'Rules', 'Memories': 'Memory files', 'Memory files': 'Memory files', 'Unspecified': 'Other', '输入上下文': 'Input context', '剩余空间': 'Free space' }
+        : { 'Chat Messages': '消息', 'System Prompt': '系统提示', 'Tools': '系统工具', 'MCP Tools': 'MCP 工具', 'MCP tools': 'MCP 工具', 'Skills': '技能', 'Subagents': '子智能体说明', 'Plugins': '插件', 'Rules': '规则', 'Memories': '记忆文件', 'Memory files': '记忆文件', 'Unspecified': '其他开销', '输入上下文': '输入上下文', '剩余空间': '剩余空间' };
       const label = map[raw] || (en ? raw : t(raw));
       return en ? label : toTw(label);
     };
@@ -114,9 +114,62 @@
           style: { fontSize: 10.5 }
         }, String(count)));
     }
+    function openBtwConversation(id = '') {
+      if (!id) return false;
+      if (adapter.activateConversationPane?.(id)) return true;
+      return Boolean(adapter.openSubagent?.(id));
+    }
+    function collectBtwSideChats(conversationId) {
+      if (!conversationId) return [];
+      const snap = adapter.btwTreeSnapshot?.() || null;
+      const storeState = adapter.store?.()?.getState?.();
+      const summaries = storeState?.trajectorySummaries?.summaries || {};
+      const extSummaries = storeState?.trajectorySummaries?.externalSummaries || {};
+      const ids = [];
+      const pushId = id => {
+        if (typeof id !== 'string' || !id || id === conversationId || ids.includes(id)) return;
+        if (summaries[id]?.annotations?.archived) return;
+        ids.push(id);
+      };
+      if (snap && Array.isArray(snap.childrenByParent?.[conversationId])) {
+        for (const id of snap.childrenByParent[conversationId]) pushId(id);
+      } else {
+        const parentAnn = summaries[conversationId]?.annotations;
+        if (Array.isArray(parentAnn?.sideQuestionCascadeIds)) {
+          for (const id of parentAnn.sideQuestionCascadeIds) pushId(id);
+        }
+        const pane = storeState?.sidePanelV2?.conversationPanes?.[conversationId]
+          || storeState?.sidePanelV2?.viewsByTreeKey?.[`cascadeId:${conversationId}`];
+        for (const tab of Array.isArray(pane?.tabs) ? pane.tabs : []) {
+          const sq = tab?.content?.type === 'sideQuestionView' ? tab.content.sideQuestionView : null;
+          if (sq?.cascadeId && (!sq.parentCascadeId || sq.parentCascadeId === conversationId)) pushId(sq.cascadeId);
+        }
+      }
+      const parentTitles = summaries[conversationId]?.annotations?.sideQuestionTitles || {};
+      return ids.map(id => {
+        const sum = extSummaries[id] || summaries[id] || null;
+        const exec = adapter.executionState?.(id);
+        const running = exec ? [2, 4].includes(exec.status) : Boolean(!sum?.killed && [2, 4].includes(sum?.status));
+        const title = String(
+          snap?.titlesByChild?.[id]
+          || summaries[id]?.annotations?.title
+          || parentTitles[id]
+          || extSummaries[id]?.annotations?.title
+          || sum?.summary
+          || '/btw'
+        ).replace(/\s+/g, ' ').trim() || '/btw';
+        return {
+          id,
+          parentId: conversationId,
+          title,
+          status: running ? 'running' : 'done',
+          stepCount: Number(sum?.stepCount || 0)
+        };
+      });
+    }
     function syncSubagents(conversationId) {
       if (disposed || !options.enabled || !options.subagentTelemetry) {
-        if (subagentList.length) { subagentList = []; lastSubagentKey = ''; emit(); }
+        if (subagentList.length || btwList.length) { subagentList = []; btwList = []; lastSubagentKey = ''; emit(); }
         return;
       }
       const fromStore = conversationId ? (adapter.subagents?.(conversationId) || []) : [];
@@ -134,13 +187,16 @@
         if (subId) extraFetchIds.add(subId);
       }
       const list = [...seen.values()];
+      const btws = collectBtwSideChats(conversationId);
       const listChanged = list.length !== subagentList.length || list.some((s, i) => s.id !== subagentList[i]?.id || s.status !== subagentList[i]?.status || s.stepCount !== subagentList[i]?.stepCount);
+      const btwChanged = btws.length !== btwList.length || btws.some((b, i) => b.id !== btwList[i]?.id || b.status !== btwList[i]?.status || b.stepCount !== btwList[i]?.stepCount || b.title !== btwList[i]?.title);
       subagentList = list;
-      if (listChanged) emit();
-      const allIds = [...new Set([...list.map(s => s.id), ...extraFetchIds])].slice(0, 32);
+      btwList = btws;
+      if (listChanged || btwChanged) emit();
+      const allIds = [...new Set([...list.map(s => s.id), ...extraFetchIds, ...btws.map(b => b.id)])].slice(0, 32);
       if (!allIds.length) { lastSubagentKey = ''; return; }
-      const key = `${conversationId}|${list.map(s => `${s.id}:${s.status}:${s.stepCount}`).join(',')}|${[...extraFetchIds].sort().join(',')}`;
-      const hasRunning = list.some(s => s.status === 'running') || extraFetchIds.size > 0;
+      const key = `${conversationId}|${list.map(s => `${s.id}:${s.status}:${s.stepCount}`).join(',')}|${btws.map(b => `${b.id}:${b.status}:${b.stepCount}`).join(',')}|${[...extraFetchIds].sort().join(',')}`;
+      const hasRunning = list.some(s => s.status === 'running') || btws.some(b => b.status === 'running') || extraFetchIds.size > 0;
       const missingAny = allIds.some(id => !subagentStats.has(id));
       if (loadingSubagents || (!hasRunning && !missingAny && key === lastSubagentKey)) return;
       lastSubagentKey = key;
@@ -278,6 +334,9 @@
 
     function ContextDetails({ data, isSubagent = false }) {
       useRevision();
+      const [subExpanded, setSubExpanded] = R.useState(false);
+      const [btwExpanded, setBtwExpanded] = R.useState(false);
+      R.useEffect(() => { setSubExpanded(false); setBtwExpanded(false); }, [data?.conversationId]);
       const cw = data.contextWindow, stats = data.telemetry, en = options.language === 'en';
       const categories = [...cw.categories].sort((a, b) => {
         const ra = categoryRank(a.label), rb = categoryRank(b.label);
@@ -297,9 +356,61 @@
       const stepNewPct = stepTotalIn > 0 ? `${(cw.inputTokens / stepTotalIn * 100).toFixed(1)}%` : null;
       const multiModels = Array.isArray(cw.models) ? cw.models : [];
       const showOrchestrator = Boolean(cw.hasOrchestrator) && multiModels.length > 1;
-      const subEntries = !isSubagent && options.subagentTelemetry && data?.conversationId === currentId()
+      const showRelated = !isSubagent && options.subagentTelemetry && data?.conversationId === currentId();
+      const subEntries = showRelated
         ? subagentList.map(meta => ({ meta, stats: subagentStats.get(meta.id) })).filter(item => item.stats)
         : [];
+      const btwEntries = showRelated
+        ? btwList.map(meta => ({ meta, stats: subagentStats.get(meta.id) })).filter(item => item.stats)
+        : [];
+      const runningSubEntries = subEntries.filter(({ meta }) => meta.status === 'running' || meta.status === 'stopping');
+      const runningBtwEntries = btwEntries.filter(({ meta }) => meta.status === 'running');
+      const renderRelatedItem = ({ meta, stats: s }, kind) => {
+        const isBtw = kind === 'btw';
+        const scw = s.contextWindow || {}, stel = s.telemetry || {};
+        const pct = Math.min(100, Math.max(0, scw.usedPercent ?? 0));
+        const barColor = scw.usedPercent >= 95 ? 'var(--error)' : scw.usedPercent >= 80 ? 'var(--warning)' : (isBtw ? '#8b5cf6' : '#2563eb');
+        const isRunning = meta.status === 'running' || meta.status === 'stopping';
+        const isKilled = meta.status === 'killed';
+        const dotStyle = isRunning
+          ? { width: 6, height: 6, borderRadius: 9999, flexShrink: 0, background: '#2563eb' }
+          : isKilled
+            ? { width: 6, height: 6, borderRadius: 9999, flexShrink: 0, background: 'transparent', border: '1.5px solid var(--muted-foreground)', opacity: 0.55 }
+            : { width: 6, height: 6, borderRadius: 9999, flexShrink: 0, background: 'var(--muted-foreground)', opacity: 0.45 };
+        const statusTitle = isRunning
+          ? uiText('运行中', 'Running')
+          : isKilled
+            ? uiText('已中止（不占主对话）', 'Stopped (not in main context)')
+            : uiText('已完成（静默，不占主对话）', 'Idle (not in main context)');
+        return h('button', {
+          key: meta.id, type: 'button',
+          'data-testid': isBtw ? `agy-btw-ctx-${meta.id}` : `agy-subagent-ctx-${meta.id}`,
+          onClick: () => { if (isBtw) openBtwConversation(meta.id); else adapter.openSubagent?.(meta.id); },
+          title: `${meta.title}${s.modelName ? ` (${s.modelName})` : ''} ${statusTitle}`,
+          className: 'flex flex-col gap-1 w-full text-left rounded-md px-1.5 py-1 hover:bg-secondary/70 transition-colors cursor-pointer'
+        },
+          h('div', { className: 'flex items-center justify-between gap-2 text-compact tabular-nums' },
+            h('div', { className: 'flex items-center gap-1.5 min-w-0' },
+              h('span', { style: dotStyle, title: statusTitle }),
+              h('span', { className: 'truncate font-medium text-foreground' }, meta.title),
+              s.shortModel && h('span', { style: { fontSize: 10, padding: '0 4px', borderRadius: 4, background: 'var(--secondary)', color: 'var(--muted-foreground)', flexShrink: 0 } }, s.shortModel),
+              scw.compactions > 0 && h('span', {
+                style: { fontSize: 10, padding: '0 4px', borderRadius: 9999, background: 'var(--secondary)', color: 'var(--muted-foreground)', flexShrink: 0 },
+                title: isBtw
+                  ? uiText(`已压缩 ${scw.compactions} 次（含继承自主对话的历史压缩）`, `Compacted ${scw.compactions}x (includes parent history)`)
+                  : uiText(`已压缩 ${scw.compactions} 次`, `Compacted ${scw.compactions}x`)
+              }, `${scw.compactions}`)),
+            scw.usedPercent != null && h('span', { className: 'font-medium text-foreground whitespace-nowrap shrink-0' }, `${scw.usedPercent}%`)),
+          h('div', { className: 'flex items-center gap-2 tabular-nums' },
+            h('div', { style: { flex: 1, height: 4, borderRadius: 9999, overflow: 'hidden', background: 'var(--secondary)' } },
+              h('div', { style: { width: `${pct}%`, height: '100%', background: barColor, borderRadius: 9999 } })),
+            h('span', { style: { fontSize: 11 }, className: 'text-muted-foreground whitespace-nowrap shrink-0' }, scw.maxTokens ? `${tokens(scw.usedTokens)} / ${tokens(scw.maxTokens)}` : tokens(scw.usedTokens))),
+          h('div', { className: 'flex items-center flex-wrap gap-x-2.5 gap-y-0.5 tabular-nums text-muted-foreground', style: { fontSize: 11 } },
+            stel.totalTokens > 0 && h('span', null, `${uiText('总 ', 'Total ')}${tokens(stel.totalTokens)}`),
+            stel.cacheHitPercent != null && h('span', null, `${uiText('缓存 ', 'Cache ')}${stel.cacheHitPercent}%`),
+            stel.tps != null && h('span', null, `${stel.tps} tok/s`),
+            s.costUsd != null && s.costUsd > 0 && h('span', null, moneyText(s.costUsd))));
+      };
       return h(R.Fragment, null,
         h('div', { className: 'flex flex-col px-2 pt-1.5 pb-1', 'data-testid': 'agy-context-breakdown' },
           h('div', { className: 'flex items-center justify-between gap-2 mb-1.5', title: sectionTip },
@@ -325,6 +436,9 @@
           h('div', { className: 'flex flex-col gap-0.5' },
             ...categories.map((c, i) => h('div', {
               key: c.key,
+              title: c.label === 'Subagents'
+                ? uiText('系统提示词里固定的子智能体定义说明，不会随子智能体调用次数增长。', 'Static subagent definitions in the system prompt; does not grow with subagent calls.')
+                : undefined,
               className: 'flex items-center gap-2.5 py-1 text-compact tabular-nums'
             },
               h('span', {
@@ -397,40 +511,83 @@
                     h('div', { style: { width: `${barPct}%`, height: '100%', background: barColor, borderRadius: 9999 } })),
                   h('span', { style: { fontSize: 11 }, className: 'text-muted-foreground whitespace-nowrap shrink-0' }, entry.maxTokens ? `${tokens(entry.usedTokens)} / ${tokens(entry.maxTokens)}` : tokens(entry.usedTokens))));
             }))),
-        subEntries.length > 0 && h(R.Fragment, null,
+        (subEntries.length > 0 || btwEntries.length > 0) && h(R.Fragment, null,
           separator('subagents-separator'),
-          h('div', { className: 'flex flex-col px-2 pt-1 pb-1.5 gap-2', 'data-testid': 'agy-subagent-contexts' },
-            h(SubagentSectionHeader, { label: uiText('子智能体上下文', 'Subagents'), count: subEntries.length }),
-            h('div', { className: 'flex flex-col gap-2 max-h-48 overflow-y-auto' },
-              ...subEntries.map(({ meta, stats: s }) => {
-                const scw = s.contextWindow || {}, stel = s.telemetry || {};
-                const pct = Math.min(100, Math.max(0, scw.usedPercent ?? 0));
-                const barColor = scw.usedPercent >= 95 ? 'var(--error)' : scw.usedPercent >= 80 ? 'var(--warning)' : '#2563eb';
-                const dotColor = meta.status === 'running' ? '#2563eb' : meta.status === 'killed' ? 'var(--muted-foreground)' : 'var(--success)';
-                return h('button', {
-                  key: meta.id, type: 'button',
-                  'data-testid': `agy-subagent-ctx-${meta.id}`,
-                  onClick: () => { adapter.openSubagent?.(meta.id); },
-                  title: `${meta.title} (${s.modelName || ''})`,
-                  className: 'flex flex-col gap-1 w-full text-left rounded-md px-1.5 py-1 hover:bg-secondary/70 transition-colors cursor-pointer'
-                },
-                  h('div', { className: 'flex items-center justify-between gap-2 text-compact tabular-nums' },
-                    h('div', { className: 'flex items-center gap-1.5 min-w-0' },
-                      h('span', { style: { width: 6, height: 6, borderRadius: 9999, flexShrink: 0, background: dotColor } }),
-                      h('span', { className: 'truncate font-medium text-foreground' }, meta.title),
-                      s.shortModel && h('span', { style: { fontSize: 10, padding: '0 4px', borderRadius: 4, background: 'var(--secondary)', color: 'var(--muted-foreground)', flexShrink: 0 } }, s.shortModel),
-                      scw.compactions > 0 && h('span', { style: { fontSize: 10, padding: '0 4px', borderRadius: 9999, background: 'var(--secondary)', color: 'var(--muted-foreground)', flexShrink: 0 }, title: uiText(`已压缩 ${scw.compactions} 次`, `Compacted ${scw.compactions}x`) }, `${scw.compactions}`)),
-                    scw.usedPercent != null && h('span', { className: 'font-medium text-foreground whitespace-nowrap shrink-0' }, `${scw.usedPercent}%`)),
-                  h('div', { className: 'flex items-center gap-2 tabular-nums' },
-                    h('div', { style: { flex: 1, height: 4, borderRadius: 9999, overflow: 'hidden', background: 'var(--secondary)' } },
-                      h('div', { style: { width: `${pct}%`, height: '100%', background: barColor, borderRadius: 9999 } })),
-                    h('span', { style: { fontSize: 11 }, className: 'text-muted-foreground whitespace-nowrap shrink-0' }, scw.maxTokens ? `${tokens(scw.usedTokens)} / ${tokens(scw.maxTokens)}` : tokens(scw.usedTokens))),
-                  h('div', { className: 'flex items-center flex-wrap gap-x-2.5 gap-y-0.5 tabular-nums text-muted-foreground', style: { fontSize: 11 } },
-                    stel.totalTokens > 0 && h('span', null, `${uiText('总 ', 'Total ')}${tokens(stel.totalTokens)}`),
-                    stel.cacheHitPercent != null && h('span', null, `${uiText('缓存 ', 'Cache ')}${stel.cacheHitPercent}%`),
-                    stel.tps != null && h('span', null, `${stel.tps} tok/s`),
-                    s.costUsd != null && s.costUsd > 0 && h('span', null, moneyText(s.costUsd))));
-              })))));
+          h('div', { className: 'flex flex-col px-2 pt-1 pb-1.5 gap-1.5', 'data-testid': 'agy-related-contexts' },
+            h('div', { className: 'text-[11px] text-muted-foreground px-0.5' },
+              uiText('关联独立会话（不计入主对话上下文）', 'Independent sessions (not in main context)')),
+            subEntries.length > 0 && h('div', {
+              className: 'rounded-lg border border-border overflow-hidden',
+              'data-testid': 'agy-subagent-contexts'
+            },
+              h('button', {
+                type: 'button',
+                'data-testid': 'agy-subagent-summary-toggle',
+                'aria-expanded': subExpanded,
+                onClick: () => setSubExpanded(v => !v),
+                title: uiText('子智能体在各自独立窗口运行，不占用主对话上下文；点击展开或收起明细', 'Subagents run in isolated context windows and do not consume main context; click to toggle details'),
+                className: 'w-full flex items-center justify-between gap-2 px-2 py-1.5 text-compact hover:bg-secondary/70 transition-colors cursor-pointer'
+              },
+                h('div', { className: 'flex items-center gap-1.5 min-w-0' },
+                  h('span', { className: 'text-muted-foreground shrink-0', style: { fontSize: 11 } }, subExpanded ? '▾' : '▸'),
+                  typeof dq === 'function' ? h('span', { className: 'inline-flex items-center justify-center shrink-0 opacity-85 leading-none' }, h(dq, { name: 'smart_toy', size: 13 })) : null,
+                  h('span', { className: 'font-medium text-foreground truncate' }, uiText('子智能体', 'Subagents')),
+                  h('span', {
+                    className: 'inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full bg-secondary text-secondary-foreground tabular-nums leading-none shrink-0',
+                    style: { fontSize: 10.5 }
+                  }, String(subEntries.length)),
+                  runningSubEntries.length > 0
+                    ? h('span', {
+                      className: 'inline-flex items-center gap-1 px-1.5 rounded-full tabular-nums shrink-0',
+                      style: { fontSize: 10.5, background: 'color-mix(in srgb, var(--primary) 14%, transparent)', color: 'var(--primary)' }
+                    },
+                      h('span', { style: { width: 5, height: 5, borderRadius: 9999, background: '#2563eb' } }),
+                      uiText(`${runningSubEntries.length} 运行中`, `${runningSubEntries.length} running`))
+                    : h('span', { className: 'text-muted-foreground truncate', style: { fontSize: 11 } }, uiText('已全部静默', 'All idle'))),
+                h('span', { className: 'text-muted-foreground whitespace-nowrap shrink-0', style: { fontSize: 11 } }, uiText('不占主窗口', 'Isolated'))),
+              !subExpanded && runningSubEntries.length > 0 && h('div', {
+                className: 'flex flex-col gap-1 px-1 py-1 border-t border-border',
+                'data-testid': 'agy-subagent-running-preview'
+              }, ...runningSubEntries.map(item => renderRelatedItem(item, 'sub'))),
+              subExpanded && h('div', {
+                className: 'flex flex-col gap-1 px-1 py-1 border-t border-border max-h-48 overflow-y-auto',
+                'data-testid': 'agy-subagent-expanded-list'
+              }, ...subEntries.map(item => renderRelatedItem(item, 'sub')))),
+            btwEntries.length > 0 && h('div', {
+              className: 'rounded-lg border border-border overflow-hidden',
+              'data-testid': 'agy-btw-contexts'
+            },
+              h('button', {
+                type: 'button',
+                'data-testid': 'agy-btw-summary-toggle',
+                'aria-expanded': btwExpanded,
+                onClick: () => setBtwExpanded(v => !v),
+                title: uiText('/btw 是从主对话派生出的独立副本，聊天内容不会回写主对话；点击展开或收起明细', '/btw side chats are forked copies that never write back to main context; click to toggle details'),
+                className: 'w-full flex items-center justify-between gap-2 px-2 py-1.5 text-compact hover:bg-secondary/70 transition-colors cursor-pointer'
+              },
+                h('div', { className: 'flex items-center gap-1.5 min-w-0' },
+                  h('span', { className: 'text-muted-foreground shrink-0', style: { fontSize: 11 } }, btwExpanded ? '▾' : '▸'),
+                  typeof dq === 'function' ? h('span', { className: 'inline-flex items-center justify-center shrink-0 opacity-85 leading-none' }, h(dq, { name: 'fork_left', size: 13 })) : null,
+                  h('span', { className: 'font-medium text-foreground truncate' }, uiText('/btw 临时对话', '/btw side chats')),
+                  h('span', {
+                    className: 'inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full tabular-nums leading-none shrink-0',
+                    style: { fontSize: 10.5, background: 'color-mix(in srgb, #8b5cf6 14%, transparent)', color: '#8b5cf6' }
+                  }, String(btwEntries.length)),
+                  runningBtwEntries.length > 0 && h('span', {
+                    className: 'inline-flex items-center gap-1 px-1.5 rounded-full tabular-nums shrink-0',
+                    style: { fontSize: 10.5, background: 'color-mix(in srgb, var(--primary) 14%, transparent)', color: 'var(--primary)' }
+                  },
+                    h('span', { style: { width: 5, height: 5, borderRadius: 9999, background: '#2563eb' } }),
+                    uiText(`${runningBtwEntries.length} 运行中`, `${runningBtwEntries.length} running`))),
+                h('span', { className: 'text-muted-foreground whitespace-nowrap shrink-0', style: { fontSize: 11 } }, uiText('独立副本不回写', 'No write-back'))),
+              !btwExpanded && runningBtwEntries.length > 0 && h('div', {
+                className: 'flex flex-col gap-1 px-1 py-1 border-t border-border',
+                'data-testid': 'agy-btw-running-preview'
+              }, ...runningBtwEntries.map(item => renderRelatedItem(item, 'btw'))),
+              btwExpanded && h('div', {
+                className: 'flex flex-col gap-1 px-1 py-1 border-t border-border max-h-48 overflow-y-auto',
+                'data-testid': 'agy-btw-expanded-list'
+              }, ...btwEntries.map(item => renderRelatedItem(item, 'btw')))))));
     }
 
     // Last 14 request speeds with an average line and hover readout (ported from agy-powertools PR #149, MIT).
@@ -2426,7 +2583,7 @@
         syncSubagents(activeId);
       } else {
         dropRoots(['subagent-badge', 'subagent-composer']);
-        if (subagentList.length) { subagentList = []; lastSubagentKey = ''; emit(); }
+        if (subagentList.length || btwList.length) { subagentList = []; btwList = []; lastSubagentKey = ''; emit(); }
       }
 
       const data = stateForConversation(activeId) || null;
@@ -2482,6 +2639,7 @@
       autoCompactLedger.clear();
       subagentStats.clear();
       subagentList = [];
+      btwList = [];
       changedLabels.clear();
       fullTurnDetailsCache.clear();
     }
