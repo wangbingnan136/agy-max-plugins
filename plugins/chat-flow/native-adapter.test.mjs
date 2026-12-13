@@ -519,7 +519,7 @@ test('hydrateBtwSummaries clears running status once /btw finishes and conversat
         sideQuestionCascadeIds: ['btw-sec'],
         sideQuestionTitles: { 'btw-sec': 'Security scan fix' }
       },
-      trajectoryMetadata: { projectId: 'proj-a' }
+      trajectoryMetadata: { projectId: 'proj-a', rootConversationId: 'main-parent' }
     },
     'split-right': {
       status: 1,
@@ -586,9 +586,13 @@ test('hydrateBtwSummaries clears running status once /btw finishes and conversat
   const adapter = context.__agyNativeAdapter;
   adapter.setBtwSubtree(true);
 
-  // 1. While /btw is actively running (status 2), both summary and directory report it running
+  // 1. While /btw is actively running (status 2), both summary and directory report it running,
+  //    but its hydrated trajectoryMetadata keeps its own rootConversationId and never leaks into subagents()
   let dir = adapter.conversationDirectory('main-parent', true);
   assert.equal(summaries['btw-sec'].status, 2);
+  assert.equal(summaries['btw-sec'].trajectoryMetadata.projectId, 'proj-a');
+  assert.equal(summaries['btw-sec'].trajectoryMetadata.rootConversationId, 'btw-sec');
+  assert.deepEqual(Array.from(adapter.subagents('main-parent'), s => s.id), []);
   assert.deepEqual(Array.from(dir.running, r => r.id), ['btw-sec']);
   // Split-view second pane ('split-right') is actively visible, so it is marked viewing and excluded from unread
   assert.equal(dir.byId['split-right'].viewing, true);

@@ -830,6 +830,12 @@
       const annObj=createProto&&createProto[0].ConversationAnnotationsSchema
         ?createProto[1](createProto[0].ConversationAnnotationsSchema,annPayload)
         :annPayload;
+      const srcMeta=ext?.trajectoryMetadata||parentSum?.trajectoryMetadata||null;
+      // Never copy parent's rootConversationId / subagent fields onto a /btw side chat.
+      const metaPayload=srcMeta?(()=>{
+        const {$typeName:_tn,$unknown:_unk,rootConversationId:_rc,parentConversationId:_pc,nestingDepth:_nd,subagentSpec:_ss,...rest}=srcMeta;
+        return {...rest,rootConversationId:cid};
+      })():null;
       const baseFields={
         summary:title||(existing?.summary||''),
         stepCount,
@@ -842,7 +848,7 @@
         annotations:annObj,
         ...(tsUpdated?{lastModifiedTime:tsUpdated,lastUserInputTime:existing?.lastUserInputTime||tsUpdated}:{}),
         ...(tsCreated?{createdTime:tsCreated}:{}),
-        ...(parentSum?.trajectoryMetadata?{trajectoryMetadata:parentSum.trajectoryMetadata}:{})
+        ...(metaPayload?{trajectoryMetadata:metaPayload}:{})
       };
       const summaryProto=createProto&&createProto[0].CascadeTrajectorySummarySchema
         ?createProto[1](createProto[0].CascadeTrajectorySummarySchema,baseFields)
