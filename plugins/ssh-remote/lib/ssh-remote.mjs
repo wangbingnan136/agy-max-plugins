@@ -247,10 +247,19 @@ function transformEsmToCjsFactory(source) {
   return `((exports, __req) => {\n${code}\n})`;
 }
 
+function resolveDefaultCoreLibDir() {
+  if (process.env.AGY_MAX_CORE_DIR) return join(process.env.AGY_MAX_CORE_DIR, 'lib');
+  try {
+    return dirname(fileURLToPath(import.meta.resolve('@agy-max/core/paths.mjs')));
+  } catch {
+    return LIB_DIR;
+  }
+}
+
 export function buildRemoteWorkerCode({ coreLibDir = '', extraWorkerFiles = {} } = {}) {
   const extras = typeof extraWorkerFiles === 'function' ? extraWorkerFiles() || {} : extraWorkerFiles || {};
-  // Tests can point at a core checkout; the host passes its own lib dir in production.
-  const coreDir = coreLibDir || (process.env.AGY_MAX_CORE_DIR ? join(process.env.AGY_MAX_CORE_DIR, 'lib') : '') || LIB_DIR;
+  // Tests resolve @agy-max/core/* through register-core.mjs; the host passes coreLibDir in production.
+  const coreDir = coreLibDir || resolveDefaultCoreLibDir();
   const resolved = spec => (extras[spec] ? resolve(extras[spec]) : join(coreDir, spec.slice(2)));
   const cacheKey = [...CORE_WORKER_FILES, ...OPTIONAL_WORKER_FILES].map(resolved).join('|');
   if (cachedWorkerCode.has(cacheKey)) return cachedWorkerCode.get(cacheKey);
