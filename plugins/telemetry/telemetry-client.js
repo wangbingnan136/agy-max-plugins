@@ -2367,11 +2367,46 @@
       }
       return earliest;
     }
+    function mergeLegacyLive5h(groups, liveGroups, accounts) {
+      if (!groups.length) return liveGroups;
+      const liveByPool = new Map(liveGroups.map(group => [group.key, group.buckets[0]]));
+      let changed = false;
+      const merged = groups.map((group, index) => {
+        if (!group || !Array.isArray(group.buckets)) return group;
+        const pool = group.key || accounts?.quotaGroupMeta?.(group, index)?.key;
+        const live = liveByPool.get(pool);
+        if (!Number.isFinite(live?.remainingFraction)) return group;
+        let groupChanged = false;
+        const buckets = group.buckets.map(bucket => {
+          if (!bucket || bucket.disabled === true || bucket.window === 'weekly' || /weekly/i.test(bucket.bucketId || '')) return bucket;
+          const current = bucket.remaining?.case === 'remainingFraction' ? bucket.remaining.value : bucket.remainingFraction;
+          const updateFraction = !Number.isFinite(current) || Math.abs(current - live.remainingFraction) > 1e-6;
+          const updateReset = Number.isFinite(live.resetTimeMs) && (!Number.isFinite(bucket.resetTimeMs) || live.resetTimeMs > bucket.resetTimeMs);
+          if (!updateFraction && !updateReset) return bucket;
+          groupChanged = true;
+          const next = { ...bucket };
+          if (updateFraction) {
+            next.remainingFraction = live.remainingFraction;
+            if (bucket.remaining && typeof bucket.remaining === 'object') next.remaining = { ...bucket.remaining, case: 'remainingFraction', value: live.remainingFraction };
+          }
+          if (updateReset) {
+            next.resetTimeMs = live.resetTimeMs;
+            if (live.resetTime) next.resetTime = live.resetTime;
+          }
+          return next;
+        });
+        if (!groupChanged) return group;
+        changed = true;
+        return { ...group, buckets };
+      });
+      return changed ? merged : groups;
+    }
     function applyLive5hOverlay(resp, liveGroups) {
       if (!resp || !Array.isArray(resp.groups) || !liveGroups?.length) return resp;
-      const mergeFn = globalThis.__agyAccounts?.mergeQuotaGroupsByWindow;
-      if (typeof mergeFn !== 'function') return resp;
-      const mergedGroups = mergeFn(resp.groups, liveGroups);
+      const accounts = globalThis.__agyAccounts;
+      const mergedGroups = typeof accounts?.mergeQuotaGroupsByWindow === 'function'
+        ? accounts.mergeQuotaGroupsByWindow(resp.groups, liveGroups)
+        : mergeLegacyLive5h(resp.groups, liveGroups, accounts);
       return mergedGroups === resp.groups ? resp : { ...resp, groups: mergedGroups };
     }
     function syncPassiveQuotaState(now = Date.now()) {

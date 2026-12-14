@@ -274,7 +274,7 @@ test('ContextDetails separates subagents and /btw side chats into collapsible Pl
   h.context.__agyPowertools.dispose();
 });
 
-test('telemetry passive quota sync stays idle-quiet after cold start and holds transient Eligibility Check errors for 8s', async () => {
+async function verifyPassiveQuotaSync(legacyCore) {
   const h = harness();
   let quotaCalls = 0;
   let nowMs = 1_700_000_000_000;
@@ -291,6 +291,10 @@ test('telemetry passive quota sync stays idle-quiet after cold start and holds t
     trackStall: () => ({ next: null, changed: false })
   };
   h.context.__agyAccounts = { ...acctMod };
+  if (legacyCore) {
+    delete h.context.__agyAccounts.mergeQuotaGroupsByWindow;
+    delete h.context.__agyAccounts.shouldSyncQuotaSummary;
+  }
   h.context.__agyNativeAdapter.store = () => ({
     getState: () => ({
       userStatus: {
@@ -311,8 +315,9 @@ test('telemetry passive quota sync stays idle-quiet after cold start and holds t
           groups: [{
             displayName: 'Gemini Models',
             buckets: [
-              { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.92, resetTimeMs: nowMs + 3600_000 },
-              { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.6, resetTimeMs: nowMs + 5 * 86400_000 }
+              { bucketId: 'gemini-5h', window: '5h', remaining: { case: 'remainingFraction', value: 0.92 }, remainingFraction: 0.92, resetTimeMs: nowMs + 3600_000 },
+              { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.6, resetTimeMs: nowMs + 5 * 86400_000 },
+              { bucketId: 'gemini-extra-5h', window: '5h', disabled: true, remainingFraction: 0.1 }
             ]
           }]
         }
@@ -334,7 +339,9 @@ test('telemetry passive quota sync stays idle-quiet after cold start and holds t
   assert.equal(quotaCalls, 1, 'cold start fetches once');
   const acct = h.context.__agyModuleBus.getService('dashboard').account();
   assert.equal(acct.groups[0].buckets[0].remainingFraction, 0.77, 'live 5h score wins over stale 0.92');
+  assert.equal(acct.groups[0].buckets[0].remaining.value, 0.77, 'protobuf-style bucket agrees with the flattened quota');
   assert.equal(acct.groups[0].buckets[1].remainingFraction, 0.6, 'weekly bucket stays preserved');
+  assert.equal(acct.groups[0].buckets[2].remainingFraction, 0.1, 'disabled bucket stays preserved');
 
   // Idle 10 minutes later with zero consumption/activity change -> strictly 0 additional quota calls
   nowMs += 600_000;
@@ -374,4 +381,7 @@ test('telemetry passive quota sync stays idle-quiet after cold start and holds t
   assert.deepEqual(announced, ['region'], 'persistent Eligibility Check notifies after 8s');
 
   h.context.__agyPowertools.dispose();
-});
+}
+
+test('telemetry merges live quota, stays idle-quiet, and holds transient Eligibility Check errors', () => verifyPassiveQuotaSync(false));
+test('telemetry retains the same behavior when the core lacks the new quota helpers', () => verifyPassiveQuotaSync(true));
