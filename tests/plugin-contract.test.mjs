@@ -55,7 +55,7 @@ const ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 test('each plugin module.json describes the plugin completely and owns its settings', async () => {
   const seenKeys = new Map();
   const dirs = pluginDirs();
-  assert.ok(dirs.length >= 12, 'all plugins and the example are checked');
+  assert.ok(dirs.length >= 11, 'all plugins and the example are checked');
   for (const dir of dirs) {
     const manifest = JSON.parse(readFileSync(join(dir, 'module.json'), 'utf8'));
     const id = manifest.id;

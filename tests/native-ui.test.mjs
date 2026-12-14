@@ -29,7 +29,6 @@ const source = readFileSync(coreUrl('lib/native-ui.js'), 'utf8');
 const busSource = readFileSync(coreUrl('packages/core/client-bus.js'), 'utf8');
 const telemetryPanelsSource = readFileSync(new URL('../plugins/telemetry/telemetry-panels.js', import.meta.url), 'utf8');
 const telemetryClientSource = readFileSync(new URL('../plugins/telemetry/telemetry-client.js', import.meta.url), 'utf8');
-const proxyWindowSource = readFileSync(new URL('../plugins/proxy/proxy-window.js', import.meta.url), 'utf8');
 const sshTabsSource = readFileSync(new URL('../plugins/ssh-remote/native-ssh-tabs.js', import.meta.url), 'utf8');
 const liveBurnSource = readFileSync(new URL('../plugins/live-burn/live-burn.js', import.meta.url), 'utf8');
 const chatFlowTreeSource = readFileSync(new URL('../plugins/chat-flow/native-chat-tree.js', import.meta.url), 'utf8');
@@ -422,94 +421,6 @@ test('right-sidebar plugin slot mounts full panel dynamically without touching l
 
   p.context.__agyPowertools.dispose();
   assert.equal(slotChildren[0].isConnected, false);
-});
-
-test('cold-start proxy prompt banner appears on mismatch, handles unreachable port, dismisses, and cleans up on dispose', async () => {
-  const p = page(true);
-  const bodyChildren = [];
-  const makeEl = () => {
-    const listeners = new Map();
-    const el = {
-      dataset: {},
-      children: [],
-      isConnected: false,
-      textContent: '',
-      append(...items) {
-        for (const item of items) {
-          item.isConnected = true;
-          this.children.push(item);
-        }
-      },
-      setAttribute() {},
-      addEventListener(type, fn) { listeners.set(type, fn); },
-      click() { listeners.get('click')?.(); },
-      remove() {
-        this.isConnected = false;
-        const idx = bodyChildren.indexOf(this);
-        if (idx >= 0) bodyChildren.splice(idx, 1);
-      }
-    };
-    return el;
-  };
-  p.document.createElement = () => makeEl();
-  p.document.body = {
-    append(el) { el.isConnected = true; bodyChildren.push(el); }
-  };
-
-  const sent = [];
-  p.context.__agyPowertoolsHost = payload => {
-    const req = JSON.parse(payload);
-    sent.push(req);
-    queueMicrotask(() => {
-      if (req.method === 'settings.get') {
-        p.context.__agyPowertoolsReceive(req.id, { enabled: true, proxyEnabled: true, proxyUrl: 'http://127.0.0.1:7897', language: 'zh-CN' });
-      } else if (req.method === 'proxy.status') {
-        p.context.__agyPowertoolsReceive(req.id, {
-          configured: true,
-          configuredUrl: 'http://127.0.0.1:7897',
-          configuredDisplayUrl: 'http://127.0.0.1:7897',
-          configuredForceHttp1: false,
-          active: false,
-          mismatch: true,
-          reason: 'not-applied',
-          canRelaunch: true
-        });
-      } else if (req.method === 'proxy.relaunch') {
-        p.context.__agyPowertoolsReceive(req.id, req.payload.force
-          ? { ok: true, relaunching: true, proxyActive: true }
-          : { ok: false, portUnreachable: true, message: '代理端口 127.0.0.1:7897 无法连接' });
-      }
-    });
-  };
-  p.context.__agyInstalledModules = ['telemetry', 'chat-flow', 'workspace-nav', 'i18n', 'proxy'];
-  p.context.__agyInitialSettings = { enabled: true, proxyEnabled: true, proxyUrl: 'http://127.0.0.1:7897', language: 'zh-CN' };
-  vm.runInContext(busSource, p.context);
-  vm.runInContext(proxyWindowSource, p.context);
-  vm.runInContext(source, p.context);
-  await new Promise(resolve => setTimeout(resolve, 20));
-
-  const findBanner = () => bodyChildren.find(el => el.dataset.testid === 'agy-proxy-prompt-banner');
-  const findBtn = (banner, testId) => banner?.children?.flatMap(c => c.children || []).find(b => b.dataset?.testid === testId);
-
-  let banner = findBanner();
-  assert.ok(banner);
-  assert.ok(banner.children[0].textContent.includes('http://127.0.0.1:7897'));
-  assert.equal(banner.children[0].textContent.includes('\u00b7'), false);
-
-  // Clicking relaunch when port is closed warns instead of restarting immediately
-  findBtn(banner, 'agy-proxy-banner-relaunch').click();
-  await new Promise(resolve => setTimeout(resolve, 20));
-  banner = findBanner();
-  assert.ok(banner);
-  assert.ok(banner.children[0].textContent.includes('无法连接'));
-  assert.ok(findBtn(banner, 'agy-proxy-banner-force'));
-
-  // Dismiss removes banner cleanly
-  findBtn(banner, 'agy-proxy-banner-dismiss').click();
-  assert.equal(findBanner(), undefined);
-
-  p.context.__agyPowertools.dispose();
-  assert.equal(bodyChildren.some(el => el.dataset.testid === 'agy-proxy-prompt-banner'), false);
 });
 
 test('native-bindings resolves 2.34.0 notification hook without type:"add" and stays optional when absent', () => {

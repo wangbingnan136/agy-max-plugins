@@ -30,10 +30,10 @@ test('legacy theme choices survive upgrades, settings imports and module snapsho
   }
 });
 
-test('settings.json is readable only by its owner because the proxy URL may hold a sign-in', { skip: process.platform === 'win32' }, t => {
+test('settings.json is readable only by its owner because plugin settings may hold a sign-in', { skip: process.platform === 'win32' }, t => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-settings-mode-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  createSettingsStore(dir).set({ proxyUrl: 'http://user:secret@127.0.0.1:7897' });
+  createSettingsStore(dir).set({ enabled: true });
   assert.equal(statSync(join(dir, 'settings.json')).mode & 0o777, 0o600);
 });
 
@@ -98,16 +98,6 @@ test('settings persist, merge safely, and reject unknown options without changin
     assert.equal(store.get().accountViewMode, 'card');
     assert.equal(store.get().accountQuotaWindow, 'weekly');
     store.set({ multiAccount: false, accountSwitcher: true, accountViewMode: 'list', accountQuotaWindow: '5h' });
-    assert.equal(store.get().proxyEnabled, false);
-    assert.equal(store.get().proxyUrl, '');
-    assert.equal(store.get().proxyBypass, 'localhost,127.0.0.1,::1,[::1]');
-    assert.equal(store.get().proxyForceHttp1, false);
-    store.set({ proxyEnabled: true, proxyUrl: 'http://127.0.0.1:7897/', proxyBypass: '192.168.0.0/16', proxyForceHttp1: true });
-    assert.equal(store.get().proxyEnabled, true);
-    assert.equal(store.get().proxyUrl, 'http://127.0.0.1:7897');
-    assert.equal(store.get().proxyBypass, 'localhost,127.0.0.1,::1,[::1],192.168.0.0/16');
-    assert.equal(store.get().proxyForceHttp1, true);
-    store.set({ proxyEnabled: false, proxyUrl: '', proxyBypass: 'localhost,127.0.0.1,::1', proxyForceHttp1: false });
     assert.equal(store.get().sidebarProjectLimit, 0);
     store.set({ sidebarProjectLimit: 3 }); assert.equal(store.get().sidebarProjectLimit, 3);
     store.set({ sidebarProjectLimit: -1 }); assert.equal(store.get().sidebarProjectLimit, -1);
@@ -173,7 +163,7 @@ test('settings persist, merge safely, and reject unknown options without changin
     assert.equal(store.get().composerQuotaWindow, 'weekly');
     store.set(DEFAULT_SETTINGS);
     const before = readFileSync(join(directory, 'settings.json'), 'utf8');
-    for (const value of [{ compact: 'false' }, { userBubbleTint: 'yes' }, { userBubblePreset: 'neon' }, { userBubbleColor: 'red' }, { userBubbleColor: '#123;color:red' }, { composerIndicatorTone: 'rainbow' }, { composerQuotaWindow: '1d' }, { betaComposerPredict: true }, { betaAiModel: 'prov_1::gpt-4o-mini' }, { composerQuotaHalo: true }, { composerQuotaHaloWindow: 'auto' }, { unknown: true }, { toString: false }, {language:'invalid'}, {overviewRange:'custom'}, {overviewRange:'invalid'}, {accountViewMode:'grid'}, {accountQuotaWindow:'1h'}, {proxyUrl:'ftp://127.0.0.1:21'}, {proxyUrl:'http://127.0.0.1:7897;calc'}, {proxyBypass:'localhost"bad'}, {contextLimit:999999}, {autoCompactTokens:-1}, {autoCompactTokens:999}, {autoCompactTokens:2000001}, {autoCompactTokens:'200k'}, []]) assert.throws(() => store.set(value), /设置/);
+    for (const value of [{ compact: 'false' }, { userBubbleTint: 'yes' }, { userBubblePreset: 'neon' }, { userBubbleColor: 'red' }, { userBubbleColor: '#123;color:red' }, { composerIndicatorTone: 'rainbow' }, { composerQuotaWindow: '1d' }, { betaComposerPredict: true }, { betaAiModel: 'prov_1::gpt-4o-mini' }, { composerQuotaHalo: true }, { composerQuotaHaloWindow: 'auto' }, { unknown: true }, { toString: false }, {language:'invalid'}, {overviewRange:'custom'}, {overviewRange:'invalid'}, {accountViewMode:'grid'}, {accountQuotaWindow:'1h'}, {contextLimit:999999}, {autoCompactTokens:-1}, {autoCompactTokens:999}, {autoCompactTokens:2000001}, {autoCompactTokens:'200k'}, []]) assert.throws(() => store.set(value), /设置/);
     assert.equal(readFileSync(join(directory, 'settings.json'), 'utf8'), before);
     store.set(DEFAULT_SETTINGS); assert.deepEqual(store.get(), DEFAULT_SETTINGS);
   } finally { rmSync(directory, { recursive: true, force: true }); }
@@ -218,7 +208,7 @@ test('the native renderer source receives the canonical DEFAULT_SETTINGS', () =>
   assert.deepEqual(JSON.parse(match[1]), DEFAULT_SETTINGS);
 });
 
-// Moved from the core: these keys belong to the optics, i18n, chat-flow and proxy plugins.
+// Moved from the core: these keys belong to the optics, i18n and chat-flow plugins.
 test('new settings keys validate enums and booleans and reject invalid inputs', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-prism-settings-'));
   try {
@@ -309,12 +299,10 @@ test('new settings keys validate enums and booleans and reject invalid inputs', 
   }
 });
 
-test('exportSanitizedSettings and importSanitizedSettings strip secrets and preserve proxy auth cleanly', () => {
+test('exportSanitizedSettings and importSanitizedSettings strip secrets cleanly', () => {
   const current = {
     ...DEFAULT_SETTINGS,
-    themePalette: 'aurora',
-    proxyEnabled: true,
-    proxyUrl: 'http://alice:secret123@127.0.0.1:7897'
+    themePalette: 'aurora'
   };
   const bundle = exportSanitizedSettings(current, {
     apiKey: 'sk-top-secret',
@@ -326,7 +314,6 @@ test('exportSanitizedSettings and importSanitizedSettings strip secrets and pres
 
   assert.equal(bundle.format, 'agy-powertools-settings-v1');
   assert.ok(Date.parse(bundle.exportedAt) > 0);
-  assert.equal(bundle.settings.proxyUrl, 'http://127.0.0.1:7897');
   assert.equal('apiKey' in bundle, false);
   assert.equal('apiKey' in bundle.thoughtProfiles[0], false);
   assert.equal('api_key' in bundle.nested, false);
@@ -336,7 +323,6 @@ test('exportSanitizedSettings and importSanitizedSettings strip secrets and pres
   assert.equal(JSON.stringify(bundle).includes('secret123'), false);
   assert.equal(JSON.stringify(bundle).includes('sk-hidden-key'), false);
 
-  // Importing back preserves existing proxyUrl auth when host/port match and auth was stripped
   const patch1 = importSanitizedSettings({
     format: 'agy-powertools-settings-v1',
     settings: {
@@ -347,22 +333,8 @@ test('exportSanitizedSettings and importSanitizedSettings strip secrets and pres
     }
   }, current);
   assert.equal(patch1.motionLevel, 'ultra');
-  assert.equal(patch1.proxyUrl, 'http://alice:secret123@127.0.0.1:7897');
   assert.equal('unknownField' in patch1, false);
 
-  // Importing with masked proxy auth also preserves existing auth
-  const patchMasked = importSanitizedSettings({
-    format: 'agy-powertools-settings-v1',
-    settings: { proxyUrl: 'http://***@127.0.0.1:7897', themePalette: 'vesper' }
-  }, current);
-  assert.equal(patchMasked.proxyUrl, 'http://alice:secret123@127.0.0.1:7897');
-
-  // Importing a different proxy server replaces proxyUrl as requested
-  const patchDiffProxy = importSanitizedSettings({
-    format: 'agy-powertools-settings-v1',
-    settings: { proxyUrl: 'http://127.0.0.1:8888' }
-  }, current);
-  assert.equal(patchDiffProxy.proxyUrl, 'http://127.0.0.1:8888');
 
   // Invalid bundles throw clear Chinese error
   for (const invalid of [null, [], '{}', 'not-json', { format: 'wrong', settings: { compact: false } }, { settings: { unknownOnly: 1 } }, { settings: 'bad' }]) {

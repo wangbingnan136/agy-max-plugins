@@ -10,7 +10,7 @@ import { PLUGIN_SETTINGS as CHAT_FLOW_SETTINGS } from '../plugins/chat-flow/sett
 import { PLUGIN_SETTINGS as WORKSPACE_SETTINGS } from '../plugins/workspace-nav/settings.mjs';
 
 // The plugin center and settings are registry-driven now; fixtures provide the installed list and plugin defaults.
-const REGISTRY_MODULES = ['telemetry', 'chat-flow', 'workspace-nav', 'i18n', 'memory-guard', 'optics', 'live-burn', 'proxy', 'ssh-remote', 'agy-fast']
+const REGISTRY_MODULES = ['telemetry', 'chat-flow', 'workspace-nav', 'i18n', 'memory-guard', 'optics', 'live-burn', 'ssh-remote', 'agy-fast']
   .map(id => ({ id, active: true, category: 'core-pack', bytes: 0, displayName: { 'zh-CN': id, en: id }, description: { 'zh-CN': '', en: '' } }));
 const HOST_DEFAULTS = { ...DEFAULT_SETTINGS, ...TELEMETRY_SETTINGS.defaults, ...CHAT_FLOW_SETTINGS.defaults, ...WORKSPACE_SETTINGS.defaults };
 
@@ -21,7 +21,6 @@ const nativeUiSource = readFileSync(coreUrl('lib/native-ui.js'), 'utf8');
 const busSource = readFileSync(coreUrl('packages/core/client-bus.js'), 'utf8');
 const telemetryPanelsSource = readFileSync(new URL('../plugins/telemetry/telemetry-panels.js', import.meta.url), 'utf8');
 const telemetryClientSource = readFileSync(new URL('../plugins/telemetry/telemetry-client.js', import.meta.url), 'utf8');
-const proxyWindowSource = readFileSync(new URL('../plugins/proxy/proxy-window.js', import.meta.url), 'utf8');
 const chatFlowSettingsSource = readFileSync(new URL('../plugins/chat-flow/native-chat-flow-settings.js', import.meta.url), 'utf8');
 const chatFlowTreeSource = readFileSync(new URL('../plugins/chat-flow/native-chat-tree.js', import.meta.url), 'utf8');
 const chatFlowUiSource = readFileSync(new URL('../plugins/chat-flow/native-chat-flow-ui.js', import.meta.url), 'utf8');
@@ -30,8 +29,6 @@ const loadTelemetryClient = ctx => {
   vm.runInContext(busSource, ctx);
   vm.runInContext(telemetryPanelsSource, ctx);
   vm.runInContext(telemetryClientSource, ctx);
-  // The proxy settings group moved into the proxy plugin.
-  vm.runInContext(proxyWindowSource, ctx);
 };
 
 test('Settings & Page persist tab memory in localStorage, drop the retired AI Assist tab, render zero middle dots, and native-ui pins Overview & renders Md3WavyBar', async () => {
@@ -114,7 +111,6 @@ test('Settings & Page persist tab memory in localStorage, drop the retired AI As
     kT: SimpleWrap, lT: SimpleWrap, mT: SimpleWrap, nT: SimpleWrap
   });
   vm.runInContext(busSource, panelCtx);
-  vm.runInContext(proxyWindowSource, panelCtx);
   vm.runInContext(chatFlowSettingsSource, panelCtx);
   panelCtx.__agyModuleBus.setActiveIds(REGISTRY_MODULES.map(m => m.id));
   vm.runInContext(prismPanelsSource, panelCtx);
@@ -540,14 +536,13 @@ test('Settings enforces two-step confirmation on reset and supports cross-catego
     kT: SimpleWrap, lT: SimpleWrap, mT: SimpleWrap, nT: SimpleWrap
   });
   vm.runInContext(busSource, panelCtx);
-  vm.runInContext(proxyWindowSource, panelCtx);
   vm.runInContext(chatFlowSettingsSource, panelCtx);
   panelCtx.__agyModuleBus.setActiveIds(REGISTRY_MODULES.map(m => m.id));
   vm.runInContext(prismPanelsSource, panelCtx);
   vm.runInContext(panelsSource, panelCtx);
   vm.runInContext(telemetryPanelsSource, panelCtx);
 
-  const defaults = { enabled: true, language: 'zh-CN', keepOverviewOpen: true, proxyEnabled: false, composerQuota: false };
+  const defaults = { enabled: true, language: 'zh-CN', keepOverviewOpen: true, longPasteMode: 'chip', composerQuota: false };
   let curOpts = { ...defaults, composerQuota: true };
   const changes = [];
   const panels = panelCtx.__agyPanels({
@@ -598,10 +593,10 @@ test('Settings enforces two-step confirmation on reset and supports cross-catego
   tree = renderTree(panels.Settings);
   const searchInput = findByTestId(tree, 'agy-settings-search');
   assert.ok(searchInput);
-  searchInput.props.onChange({ target: { value: '代理' } });
+  searchInput.props.onChange({ target: { value: '粘贴' } });
   tree = renderTree(panels.Settings);
   assert.equal(findByTestId(tree, 'agy-settings-sections').props['data-searching'], 'true');
-  assert.ok(findByTestId(tree, 'agy-setting-row-proxyEnabled'), 'cross-category search exposes proxy section');
+  assert.ok(findByTestId(tree, 'agy-setting-row-longPasteMode'), 'cross-category search exposes plugin settings section');
   assert.ok(findByTestId(tree, 'agy-setting-row-keepOverviewOpen'), 'cross-category search exposes display section');
   assert.equal(findByTestId(tree, 'agy-setting-row-project'), null, 'search excludes About updates card');
   const findNode = (node, pred) => {
@@ -620,7 +615,7 @@ test('Settings enforces two-step confirmation on reset and supports cross-catego
   assert.equal(findByTestId(tree, 'agy-settings-sections'), null);
   assert.ok(findByTestId(tree, 'agy-modules-center'));
   assert.equal(findByTestId(tree, 'agy-module-drawer')?.props?.['data-module-id'], 'telemetry');
-  assert.equal(findByTestId(tree, 'agy-setting-row-proxyEnabled'), null);
+  assert.equal(findByTestId(tree, 'agy-setting-row-longPasteMode'), null);
 
   // 3. DOM search filter accurately matches multi-token queries, hides non-matching rows/sections/mod-groups, and resets cleanly
   const makeEl = (attrs = {}, textContent = '', children = []) => {
