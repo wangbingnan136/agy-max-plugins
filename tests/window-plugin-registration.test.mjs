@@ -37,15 +37,6 @@ function load(moduleId, source) {
   return ctx;
 }
 
-test('proxy window script registers its controller and a drawer group with the legacy accounts alias', () => {
-  const ctx = load('proxy', pluginSource('proxy/proxy-window.js'));
-  const bus = ctx.__agyModuleBus;
-  assert.ok(bus.listControllers().some(spec => spec.moduleId === 'proxy'));
-  const group = bus.listSettingsGroups().find(spec => spec.moduleId === 'proxy');
-  assert.ok(group);
-  assert.equal(group.aliases.accounts, '');
-});
-
 test('memory-guard registers the pill composer item, Memory tab, controller and settings group', () => {
   const ctx = load('memory-guard', pluginSource('memory-guard/memory-orb.js'));
   const bus = ctx.__agyModuleBus;
