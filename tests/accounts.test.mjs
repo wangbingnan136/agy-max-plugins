@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import vm from 'node:vm';
@@ -13,7 +13,9 @@ import {
   formatResetCountdown,
   formatCompactCountdown,
   accountInitials,
-  lowQuotaAlerts
+  lowQuotaAlerts,
+  mergeQuotaGroupsByWindow,
+  shouldSyncQuotaSummary
 } from '@agy-max/core-src/lib/account-helpers.mjs';
 import { createAccountsStore } from '@agy-max/core-src/lib/accounts.mjs';
 import { createQuotaTracker } from '../plugins/telemetry/lib/quota.mjs';
@@ -1492,4 +1494,88 @@ test('low quota alerts fire once per window and reset cycle, skipping disabled b
   groups[0].buckets[0].resetTimeMs = now + 5 * 3600e3;
   assert.equal(lowQuotaAlerts(groups, 20, seen, now).length, 1, 'a new reset cycle alerts again');
   assert.deepEqual(lowQuotaAlerts(groups, 0, new Set(), now), [], '0 turns alerts off');
+});
+
+test('accounts.mjs and quota.mjs skip idle disk rewrites when material state is unchanged and flush on demand', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-idle-write-'));
+  try {
+    let clock = 1_700_000_000_000;
+    const vault = createFakeVault({ 'gemini:antigravity': 'idle@example.com|tok1' });
+    const store = createAccountsStore(dir, { now: () => clock, vault, appStoragePath: join(dir, 'missing.json') });
+    const acctPath = join(dir, 'accounts.json');
+    const groups = [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.8, resetTimeMs: clock + 3600_000 }] }];
+
+    store.syncActive({ email: 'idle@example.com', name: 'Idle User', groups });
+    utimesSync(acctPath, 1000, 1000);
+    const baselineMtime = statSync(acctPath).mtimeMs;
+
+    // Repeated identical syncActive within 5 min must not rewrite accounts.json
+    clock += 10_000;
+    store.syncActive({ email: 'idle@example.com', name: 'Idle User', groups });
+    assert.equal(statSync(acctPath).mtimeMs, baselineMtime, 'identical syncActive skips rewrite');
+
+    // No-op refreshLocalQuotas (0 buckets reset) must not rewrite accounts.json
+    const noopRes = store.refreshLocalQuotas();
+    assert.equal(noopRes.updatedBuckets, 0);
+    assert.equal(statSync(acctPath).mtimeMs, baselineMtime, 'no-op refreshLocalQuotas skips rewrite');
+
+    // Material quota change writes immediately
+    clock += 5_000;
+    store.syncActive({ email: 'idle@example.com', name: 'Idle User', groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.7, resetTimeMs: clock + 3600_000 }] }] });
+    assert.notEqual(statSync(acctPath).mtimeMs, baselineMtime, 'material quota change writes accounts.json');
+
+    // quota.mjs skips rewriting quota-samples.json when only lastAt advances, then persists on flush()
+    const tracker = createQuotaTracker(dir);
+    const qPath = join(dir, 'quota-samples.json');
+    const reqs = [{ model: 'gemini-4-neon', timestampMs: clock - 60_000, inputTokens: 1000, cacheReadTokens: 0, outputTokens: 500 }];
+    const rates = [{ model: 'gemini-4-neon', input: 3, output: 15, cache: 0.15 }];
+    const qGroups = [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.8, resetTimeMs: clock + 3600_000 }] }];
+    tracker.observe(qGroups, reqs, rates, clock, 'idle@example.com');
+    utimesSync(qPath, 1000, 1000);
+    const qMtime = statSync(qPath).mtimeMs;
+
+    // Same fraction and checkpoints 60s later -> skip full-file rewrite
+    tracker.observe(qGroups, reqs, rates, clock + 60_000, 'idle@example.com');
+    assert.equal(statSync(qPath).mtimeMs, qMtime, 'idle observe skips quota-samples.json rewrite');
+
+    // Explicit flush() writes deferred lastAt update
+    assert.equal(tracker.flush(clock + 60_000), true);
+    assert.notEqual(statSync(qPath).mtimeMs, qMtime, 'flush persists deferred quota heartbeat');
+    assert.equal(tracker.flush(clock + 60_000), false, 'second flush is a no-op');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mergeQuotaGroupsByWindow preserves weekly while overlaying live 5h, and shouldSyncQuotaSummary enforces consumption-driven zero-idle gating', () => {
+  const now = 1_700_000_000_000;
+  const baseGroups = [
+    {
+      displayName: 'Gemini Models',
+      buckets: [
+        { bucketId: 'gemini-5h', window: '5h', remaining: { case: 'remainingFraction', value: 0.9 }, remainingFraction: 0.9, resetTimeMs: now + 3600_000 },
+        { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.65, resetTimeMs: now + 5 * 86400_000 }
+      ]
+    }
+  ];
+  const live5h = [
+    {
+      key: 'gemini',
+      displayName: 'gemini',
+      buckets: [{ bucketId: 'gemini-5h-live', window: '5h', remainingFraction: 0.72, resetTimeMs: now + 3600_000 }]
+    }
+  ];
+  const merged = mergeQuotaGroupsByWindow(baseGroups, live5h);
+  assert.equal(merged[0].buckets[0].remainingFraction, 0.72);
+  assert.equal(merged[0].buckets[0].remaining.value, 0.72);
+  assert.equal(merged[0].buckets[1].remainingFraction, 0.65, 'weekly bucket stays untouched');
+
+  assert.equal(shouldSyncQuotaSummary({ hasSummary: false, now }).reason, 'cold_start');
+  assert.equal(shouldSyncQuotaSummary({ hasSummary: true, lastSyncAtMs: now - 600_000, prev5hSig: 'g:800', next5hSig: 'g:800', prevActivitySig: '10:1:5', nextActivitySig: '10:1:5', now }).sync, false, 'idle stays at zero requests');
+  assert.equal(shouldSyncQuotaSummary({ hasSummary: true, lastSyncAtMs: now - 60_000, prev5hSig: 'g:800', next5hSig: 'g:750', cooldownMs: 300_000, now }).reason, 'cooldown');
+  assert.equal(shouldSyncQuotaSummary({ hasSummary: true, lastSyncAtMs: now - 301_000, prev5hSig: 'g:800', next5hSig: 'g:750', cooldownMs: 300_000, now }).reason, 'quota_5h_changed');
+  assert.equal(shouldSyncQuotaSummary({ hasSummary: true, lastSyncAtMs: now - 301_000, prevActivitySig: '10:1:5', nextActivitySig: '12:2:6', cooldownMs: 300_000, now }).reason, 'activity_advanced');
+  assert.equal(shouldSyncQuotaSummary({ hasSummary: true, lastSyncAtMs: now - 400_000, minResetMs: now - 10_000, cooldownMs: 300_000, now }).reason, 'reset_crossed');
+  assert.equal(shouldSyncQuotaSummary({ hasSummary: true, accountEmail: 'b@x.com', prevAccountEmail: 'a@x.com', lastSyncAtMs: now - 1000, now }).reason, 'account_changed');
+  assert.equal(shouldSyncQuotaSummary({ hasSummary: false, pageVisible: false, now }).sync, false);
 });

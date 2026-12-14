@@ -868,4 +868,34 @@ test('turn-aligned compaction blocks mid-turn or queued-steer compaction, flags 
   assert.equal(hint?.oversized, true);
   assert.equal(hint?.preserveStaticPrefix, true);
   assert.match(hint?.message || '', /@logs\/build\.log/);
+
+  // Side/title auxiliary calls do not corrupt cache drop attribution
+  const withAux = [
+    { id: 'u1', conversationId: 'c-aux', model: 'Gemini 4 Neon', timestampMs: 1_000_000, inputTokens: 1000, cacheReadTokens: 30_000, outputTokens: 200, status: 'success' },
+    { id: 'aux-title', conversationId: 'c-aux', model: 'Gemini 4 Neon', kind: 'title', timestampMs: 1_005_000, inputTokens: 5000, cacheReadTokens: 0, outputTokens: 15, status: 'success' },
+    { id: 'u2', conversationId: 'c-aux', model: 'Gemini 4 Neon', timestampMs: 1_010_000, inputTokens: 1200, cacheReadTokens: 31_000, outputTokens: 200, status: 'success' }
+  ];
+  assert.equal(attributeCacheDrop(withAux, { conversationId: 'c-aux' }), null);
+
+  // Fold window floor prevents premature compaction when foldable span above recent protected zone is too small
+  const tooNarrow = evaluateTurnAlignedCompaction({
+    turnSettled: true,
+    contextTokens: 290_000,
+    hotCompactMinTokens: 280_000,
+    recentProtectedTokens: 285_000,
+    continuityOverheadTokens: 200,
+    minFoldableTokens: 10_000
+  });
+  assert.equal(tooNarrow.canCompactAtTurnBoundary, false);
+  assert.equal(tooNarrow.preserveRecentWindow, true);
+  const wideEnough = evaluateTurnAlignedCompaction({
+    turnSettled: true,
+    contextTokens: 290_000,
+    hotCompactMinTokens: 280_000,
+    recentProtectedTokens: 200_000,
+    continuityOverheadTokens: 200,
+    minFoldableTokens: 10_000
+  });
+  assert.equal(wideEnough.canCompactAtTurnBoundary, true);
+  assert.equal(wideEnough.foldableTokens, 89_800);
 });

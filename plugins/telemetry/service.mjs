@@ -399,4 +399,11 @@ export async function registerModule(bus, ctx) {
       { knownAccountCount: knownAccountCount(), planKey, safetyEvents }
     );
   });
+
+  bus.onUnload('telemetry', () => {
+    try { quota.flush?.(); } catch {}
+    for (const tracker of remoteQuotas.values()) {
+      try { tracker.flush?.(); } catch {}
+    }
+  });
 }

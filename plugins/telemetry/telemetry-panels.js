@@ -771,7 +771,7 @@ function EventTable({dashboard,loading=false,errors=false,unified=false,controll
     if(c==='missed'){
       return text(`短间隔连续未命中：距上一轮请求（总输入 ${n(a.prevTotalIn)}）仅 ${gapStr}，缓存读取仍为 0，疑似顶部提示词持续变动或节点未建缓存。`,`Repeated cache miss ${gapStr} after previous turn (${n(a.prevTotalIn)} input): 0 cache read.`);
     }
-    return text(`同模型短间隔掉缓存：距上一轮仅 ${gapStr}，命中率由 ${a.prevHit.toFixed(1)}% (${n(a.prevCache)}) 降至 ${a.curHit.toFixed(1)}% (${n(a.curCache)})，疑似头部提示词/工具定义变动或云端负载均衡切节点。`,`Unexpected cache drop ${gapStr} after previous same-model turn: ${a.prevHit.toFixed(1)}% (${n(a.prevCache)}) -> ${a.curHit.toFixed(1)}% (${n(a.curCache)}), likely prefix/tool mutation or server reroute.`);
+    return text(`同模型短间隔掉缓存：距上一轮仅 ${gapStr}，命中率由 ${a.prevHit.toFixed(1)}% (${n(a.prevCache)}) 降至 ${a.curHit.toFixed(1)}% (${n(a.curCache)})，疑似头部提示词/工具定义变动、侧路辅助请求或工具续写重建前缀，或云端负载均衡切节点。`,`Unexpected cache drop ${gapStr} after previous same-model turn: ${a.prevHit.toFixed(1)}% (${n(a.prevCache)}) -> ${a.curHit.toFixed(1)}% (${n(a.curCache)}), likely prompt/tool mutation, side-request/tool-turn prefix rebuild, or server reroute.`);
   };
   return h('div',{className:'pt-stack'},
     isDegraded&&h('div',{className:'pt-acct-warn-box',role:'status','data-testid':'agy-degraded-banner'},

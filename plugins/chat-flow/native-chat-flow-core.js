@@ -210,7 +210,7 @@
     if(ctx.type==='resolve'){
       const hasConfigOverride=prefixLockEnabled||contextLimit>0||stageUpdatesEnabled||inlineImagesEnabled||hasActiveGoalOverrides();
       if(!hasConfigOverride)return;
-      ctx.config=configureRequest(ctx.config);
+      ctx.config=configureRequest(ctx.config,ctx.cascadeId||'',ctx.internal?'':null);
       return;
     }
     if(ctx.type!=='send')return;

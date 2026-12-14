@@ -15,6 +15,19 @@ const LONG_IDLE_GAP_MS = 20 * 60_000;
 const SETTLEMENT_LAG_MAX_MS = 15 * 60_000;
 const RESET_TIME_JITTER_MS = 60_000;
 const CYCLE_START_OVERLAP_MS = 15 * 60_000;
+const QUOTA_HEARTBEAT_FLUSH_MS = 30 * 60_000;
+
+function sameQuotaRecordMaterial(prev, next) {
+  if (!prev || !next) return false;
+  if (
+    prev.id !== next.id
+    || prev.resetTimeMs !== next.resetTimeMs
+    || Boolean(prev.active) !== Boolean(next.active)
+  ) return false;
+  if (JSON.stringify(prev.evictedClean || null) !== JSON.stringify(next.evictedClean || null)) return false;
+  if (JSON.stringify(prev.checkpoints || []) !== JSON.stringify(next.checkpoints || [])) return false;
+  return true;
+}
 
 function normalizeEmail(value) {
   return typeof value === 'string' && value.trim() ? value.trim().toLowerCase() : '';
@@ -249,9 +262,15 @@ export function createQuotaTracker(directory) {
   let history = [];
   let timeline = [];
   let priorCaps = {};
+  let lastSavedHistoryJson = '';
+  let lastHistoryWriteAt = 0;
+  let historyDirty = false;
   try {
     const parsed = readJsonFile(path);
-    if (Array.isArray(parsed)) history = parsed.filter(s => s && typeof s.id === 'string' && Number.isFinite(s.resetTimeMs));
+    if (Array.isArray(parsed)) {
+      history = parsed.filter(s => s && typeof s.id === 'string' && Number.isFinite(s.resetTimeMs));
+      if (history.length === parsed.length) lastSavedHistoryJson = JSON.stringify(history, null, 2);
+    }
   } catch {}
   try {
     const parsed = readJsonFile(priorCapsPath);
@@ -279,6 +298,20 @@ export function createQuotaTracker(directory) {
   const savePriorCaps = () => {
     mkdirSync(directory, { recursive: true });
     writeAtomicFile(priorCapsPath, JSON.stringify(priorCaps, null, 2));
+  };
+
+  const persistHistory = (nowTs = Date.now()) => {
+    const serialized = JSON.stringify(history, null, 2);
+    if (serialized === lastSavedHistoryJson) {
+      historyDirty = false;
+      return false;
+    }
+    mkdirSync(directory, { recursive: true });
+    writeAtomicFile(path, serialized);
+    lastSavedHistoryJson = serialized;
+    lastHistoryWriteAt = nowTs;
+    historyDirty = false;
+    return true;
   };
 
   function collapseTimeline(entries) {
@@ -462,6 +495,8 @@ export function createQuotaTracker(directory) {
         (g?.buckets || []).some(b => quotaPoolIdentity(g?.displayName || '', b?.bucketId || '').key === 'carbon')
       );
       let priorCapsDirty = false;
+      let historyMaterialChanged = false;
+      let heartbeatAdvanced = false;
       const result = [];
       for (const group of groups) {
         for (const bucket of group.buckets || []) {
@@ -569,8 +604,20 @@ export function createQuotaTracker(directory) {
             }
             activeCheckpoints = nextCheckpoints;
             const record = { id: historyId, resetTimeMs, active: true, lastAt: now, evictedClean: baseEvicted, checkpoints: activeCheckpoints };
-            if (currentIdx >= 0) history[currentIdx] = record;
-            else history.push(record);
+            if (currentIdx >= 0) {
+              if (!sameQuotaRecordMaterial(existing, record)) {
+                historyMaterialChanged = true;
+                historyDirty = true;
+              } else if (existing?.lastAt !== now) {
+                heartbeatAdvanced = true;
+                historyDirty = true;
+              }
+              history[currentIdx] = record;
+            } else {
+              historyMaterialChanged = true;
+              historyDirty = true;
+              history.push(record);
+            }
           }
 
           let effectiveObservedRequests = count;
@@ -589,8 +636,12 @@ export function createQuotaTracker(directory) {
             if (seg.hadGap) {
               if (currentIdx >= 0 && history[currentIdx] && !history[currentIdx].evictedClean?.hadGap) {
                 history[currentIdx].evictedClean = { ...sanitizeEvictedClean(history[currentIdx].evictedClean), hadGap: true };
+                historyMaterialChanged = true;
+                historyDirty = true;
               } else if (currentIdx < 0 && history.length && history[history.length - 1]?.id === historyId && history[history.length - 1]?.resetTimeMs === resetTimeMs) {
                 history[history.length - 1].evictedClean = { ...sanitizeEvictedClean(history[history.length - 1].evictedClean), hadGap: true };
+                historyMaterialChanged = true;
+                historyDirty = true;
               }
               effectiveObservedRequests = seg.reqs;
               effectiveObservedCost = seg.chatCost ?? seg.cost;
@@ -706,11 +757,21 @@ export function createQuotaTracker(directory) {
           });
         }
       }
-      history = history.filter(s => s.resetTimeMs > now - SEVEN_DAYS_MS).slice(-96);
-      mkdirSync(directory, { recursive: true });
-      writeAtomicFile(path, JSON.stringify(history, null, 2));
+      const nextHistory = history.filter(s => s.resetTimeMs > now - SEVEN_DAYS_MS).slice(-96);
+      if (nextHistory.length !== history.length) {
+        history = nextHistory;
+        historyMaterialChanged = true;
+        historyDirty = true;
+      }
+      const shouldFlushHeartbeat = heartbeatAdvanced && (!lastHistoryWriteAt || now - lastHistoryWriteAt >= QUOTA_HEARTBEAT_FLUSH_MS);
+      if (historyMaterialChanged || shouldFlushHeartbeat || (!lastSavedHistoryJson && history.length > 0)) {
+        persistHistory(now);
+      }
       if (priorCapsDirty) savePriorCaps();
       return { estimates: result };
+    },
+    flush(now = Date.now()) {
+      return historyDirty ? persistHistory(now) : false;
     },
     samples(accountKey = '', now = Date.now()) {
       const scope = normalizeEmail(accountKey);

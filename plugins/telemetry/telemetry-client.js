@@ -4,10 +4,13 @@
 
   // Client state owned by the telemetry module. The host only reaches it through the module bus.
   let account = null, accountFetchedAt = 0, estimates = [], lastAccountAt = 0, loadingAccount = null, loadingAccountForced = false;
+  let accountEmailKey = '', lastQuota5hSig = '', lastQuotaActivitySig = '';
+  const QUOTA_PASSIVE_COOLDOWN_MS = 300000;
   let dashboard = null, loadingDashboard = null, loadingDashboardForced = false;
   let fxRate = null, fxLoading = false;
   const cnyRate = () => fxRate ?? 6.7;
-  const stallTrack = new Map(), errorSeen = new Map(), lowQuotaAlerted = new Set();
+  const stallTrack = new Map(), errorSeen = new Map(), eligibilityPending = new Map(), lowQuotaAlerted = new Set();
+  const ELIGIBILITY_GRACE_MS = 8000;
   let subagentList = [], btwList = [], subagentStats = new Map(), lastSubagentKey = '', loadingSubagents = null;
   const cacheKeepAliveSessions = new Map(), autoCompactLedger = new Map();
   let lastComposerTypingAtMs = 0, keepAliveQueueBusy = false, keepAliveRetryTimer = null;
@@ -1845,8 +1848,8 @@
       return {
         title: uiText('短间隔缓存骤降', 'Unexpected cache drop'),
         detail: uiText(
-          `同模型仅隔 ${gapText} 命中率由 ${attr.prevHit}% 降至 ${attr.curHit}%，疑似头部提示词或工具变动或云端换节点${prefixLockOn ? '' : '（建议开启「焊死第 1 页前缀」）'}。`,
-          `Hit rate fell from ${attr.prevHit}% to ${attr.curHit}% after ${gapText} on the same model; likely prompt/tool prefix change or server reroute${prefixLockOn ? '' : ' (enable Freeze Page-1 prefix)'}.`
+          `同模型仅隔 ${gapText} 命中率由 ${attr.prevHit}% 降至 ${attr.curHit}%，疑似头部提示词/工具变动、侧路辅助请求或工具续写重建前缀，或云端换节点${prefixLockOn ? '' : '（建议开启「焊死第 1 页前缀」）'}。`,
+          `Hit rate fell from ${attr.prevHit}% to ${attr.curHit}% after ${gapText} on the same model; likely prompt/tool change, side-request or tool-turn prefix rebuild, or server reroute${prefixLockOn ? '' : ' (enable Freeze Page-1 prefix)'}.`
         ),
         tone: 'warning'
       };
@@ -2202,9 +2205,29 @@
       if (next) stallTrack.set(cid, next); else stallTrack.delete(cid);
       if (changed) emit();
     }
-    function announceError(cid, ex) {
+    function announceError(cid, ex, now = Date.now()) {
       const D = globalThis.__agyDashboard;
-      const text = cid && D?.newErrorSince ? D.newErrorSince(errorSeen, cid, ex) : '';
+      if (!cid || !D?.newErrorSince) return;
+      const liveText = ex?.live?.lastCase === 'errorMessage' ? String(ex.live.errorText || '').trim() : '';
+      const isTransientElig = Boolean(
+        liveText && (typeof D.isTransientEligibilityError === 'function'
+          ? D.isTransientEligibilityError(liveText)
+          : /\beligibility\s*check\b/i.test(liveText))
+      );
+      if (isTransientElig && errorSeen.has(cid)) {
+        // Hold brief cold-start Eligibility Check flashes for 8s before notifying (magpie-plugins #2483, MIT).
+        const sig = `${ex?.lastStepIndex ?? ''}:${liveText}`;
+        const prev = eligibilityPending.get(cid);
+        if (!prev || prev.sig !== sig) {
+          eligibilityPending.set(cid, { sig, firstSeenAt: now });
+          return;
+        }
+        if (now - prev.firstSeenAt < ELIGIBILITY_GRACE_MS) return;
+        eligibilityPending.delete(cid);
+      } else {
+        eligibilityPending.delete(cid);
+      }
+      const text = D.newErrorSince(errorSeen, cid, ex);
       const c = text && notify ? D.classifyRetryReason?.(text) : null;
       if (c) notify({ title: uiText(`报错：${c.zh}`, `Error: ${c.en}`), message: uiText(c.tipZh, c.tipEn), tag: `agy-error-explain-${cid}` });
     }
@@ -2278,17 +2301,158 @@
       }
       throw new Error('Antigravity quota service is unavailable');
     }
+    function readLiveQuotaSignals() {
+      const state = adapter.store?.()?.getState?.() || null;
+      const rawConfigs = state?.userStatus?.cascadeModelConfigData?.clientModelConfigs;
+      const byPool = new Map();
+      if (Array.isArray(rawConfigs)) {
+        const resolver = globalThis.__agyAccounts?.resolveModelQuotaGroup;
+        for (const cfg of rawConfigs) {
+          const rawFrac = cfg?.quotaInfo?.remainingFraction;
+          const frac = typeof rawFrac === 'number' && Number.isFinite(rawFrac) ? Math.max(0, Math.min(1, rawFrac)) : null;
+          if (frac == null) continue;
+          const label = String(cfg?.label || cfg?.displayName || cfg?.modelId || cfg?.modelOrAlias?.value || '').trim();
+          const poolKey = typeof resolver === 'function'
+            ? (resolver(label, account?.groups || []) || 'gemini')
+            : (/claude|anthropic|opus|sonnet|haiku|fable|gpt|openai|\bo[134](?:[-_\s]|$)|\b3p\b/i.test(label) ? 'claude'
+              : /carbon/i.test(label) ? 'carbon'
+              : /argon/i.test(label) ? 'argon' : 'gemini');
+          const resetMs = toResetMs(cfg?.quotaInfo?.resetTime) ?? (Number.isFinite(cfg?.quotaInfo?.resetTimeMs) ? cfg.quotaInfo.resetTimeMs : null);
+          const prev = byPool.get(poolKey);
+          if (!prev || frac < prev.remainingFraction) {
+            byPool.set(poolKey, { remainingFraction: frac, resetTimeMs: resetMs, resetTime: cfg?.quotaInfo?.resetTime ?? null });
+          }
+        }
+      }
+      const liveGroups = [...byPool.entries()].map(([key, item]) => ({
+        key,
+        displayName: key,
+        buckets: [{ bucketId: `${key}-5h-live`, window: '5h', remainingFraction: item.remainingFraction, resetTimeMs: item.resetTimeMs, resetTime: item.resetTime }]
+      }));
+      const sig5h = [...byPool.entries()]
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([k, v]) => `${k}:${Math.round(v.remainingFraction * 1000)}`)
+        .join('|');
+      let reduxSnap = null;
+      const queries = state?.modelQuotaApi?.queries;
+      if (queries && typeof queries === 'object') {
+        for (const q of Object.values(queries)) {
+          if (!Array.isArray(q?.data?.groups)) continue;
+          const at = Number(q?.fulfilledTimeStamp) || 0;
+          if (!reduxSnap || at > reduxSnap.at) reduxSnap = { data: q.data, at };
+        }
+      }
+      const summaries = state?.trajectorySummaries?.summaries;
+      let totalSteps = 0, maxModSec = 0;
+      if (summaries && typeof summaries === 'object') {
+        for (const s of Object.values(summaries)) {
+          totalSteps += Number(s?.stepCount) || 0;
+          const mod = Number(s?.lastModifiedTime?.seconds) || 0;
+          if (mod > maxModSec) maxModSec = mod;
+        }
+      }
+      const activitySig = (totalSteps > 0 || maxModSec > 0 || Number.isFinite(dashboard?.totalRequests))
+        ? `${totalSteps}:${maxModSec}:${Number(dashboard?.totalRequests) || 0}`
+        : '';
+      return { liveGroups, sig5h, reduxSnap, activitySig };
+    }
+    function earliestQuotaResetMs(resp) {
+      let earliest = null;
+      for (const g of Array.isArray(resp?.groups) ? resp.groups : []) {
+        for (const b of Array.isArray(g?.buckets) ? g.buckets : []) {
+          if (!b || b.disabled === true) continue;
+          const ms = toResetMs(b.resetTime) ?? (Number.isFinite(b.resetTimeMs) ? b.resetTimeMs : null);
+          if (Number.isFinite(ms) && ms > 0 && (earliest == null || ms < earliest)) earliest = ms;
+        }
+      }
+      return earliest;
+    }
+    function applyLive5hOverlay(resp, liveGroups) {
+      if (!resp || !Array.isArray(resp.groups) || !liveGroups?.length) return resp;
+      const mergeFn = globalThis.__agyAccounts?.mergeQuotaGroupsByWindow;
+      if (typeof mergeFn !== 'function') return resp;
+      const mergedGroups = mergeFn(resp.groups, liveGroups);
+      return mergedGroups === resp.groups ? resp : { ...resp, groups: mergedGroups };
+    }
+    function syncPassiveQuotaState(now = Date.now()) {
+      const cap = adapter.capabilities?.() || {};
+      const curEmail = String(cap.email || '').trim().toLowerCase();
+      if (curEmail && accountEmailKey && curEmail !== accountEmailKey) {
+        account = null;
+        accountFetchedAt = 0;
+        lastAccountAt = 0;
+        lastQuota5hSig = '';
+        lastQuotaActivitySig = '';
+        accountEmailKey = curEmail;
+      }
+      const signals = readLiveQuotaSignals();
+      let changed = false;
+      if (signals.reduxSnap && signals.reduxSnap.at > accountFetchedAt) {
+        account = applyLive5hOverlay(signals.reduxSnap.data, signals.liveGroups);
+        accountFetchedAt = signals.reduxSnap.at;
+        if (curEmail) accountEmailKey = curEmail;
+        changed = true;
+      } else if (account && signals.liveGroups.length) {
+        const overlaid = applyLive5hOverlay(account, signals.liveGroups);
+        if (overlaid !== account) {
+          account = overlaid;
+          changed = true;
+        }
+      }
+      if (changed) { emit(); kit.remount?.(); }
+      return { curEmail, signals, now };
+    }
+    function shouldPassiveSyncQuota(now = Date.now()) {
+      const { curEmail, signals } = syncPassiveQuotaState(now);
+      const pageVisible = typeof document === 'undefined' || document.visibilityState !== 'hidden';
+      const gateFn = globalThis.__agyAccounts?.shouldSyncQuotaSummary;
+      if (typeof gateFn === 'function') {
+        const decision = gateFn({
+          hasSummary: Boolean(account),
+          lastSyncAtMs: lastAccountAt,
+          accountEmail: curEmail,
+          prevAccountEmail: accountEmailKey,
+          prev5hSig: lastQuota5hSig,
+          next5hSig: signals.sig5h,
+          prevActivitySig: lastQuotaActivitySig,
+          nextActivitySig: signals.activitySig,
+          minResetMs: earliestQuotaResetMs(account),
+          pageVisible,
+          cooldownMs: QUOTA_PASSIVE_COOLDOWN_MS,
+          now
+        });
+        return Boolean(decision?.sync);
+      }
+      if (!pageVisible) return false;
+      if (!account) return true;
+      if (lastAccountAt > 0 && now - lastAccountAt < QUOTA_PASSIVE_COOLDOWN_MS) return false;
+      const minReset = earliestQuotaResetMs(account);
+      return Boolean(
+        (lastQuota5hSig && signals.sig5h && lastQuota5hSig !== signals.sig5h)
+        || (lastQuotaActivitySig && signals.activitySig && lastQuotaActivitySig !== signals.activitySig)
+        || (minReset != null && now >= minReset && lastAccountAt < minReset)
+      );
+    }
     function refreshAccount(force = false) {
       if (disposed || kit.isSwitchingAccount?.() === true || !canRetrieveQuota()) return Promise.resolve();
       if (loadingAccount && (!force || loadingAccountForced)) return loadingAccount;
-      lastAccountAt = Date.now();
+      const nowTs = Date.now();
+      lastAccountAt = nowTs;
       loadingAccountForced = Boolean(force);
       const pending = Promise.resolve().then(() => fetchUserQuotaSummary(force)).then(async reply => {
         if (kit.isSwitchingAccount?.() === true) return { estimates };
         const response = reply?.response ?? (Array.isArray(reply?.groups) ? reply : null);
         if (!response) throw new Error('Antigravity quota response is unavailable');
-        account = response; accountFetchedAt = Date.now(); emit(); kit.remount?.();
+        const signals = readLiveQuotaSignals();
         const cap = adapter.capabilities?.() || {};
+        const curEmail = String(cap.email || '').trim().toLowerCase();
+        if (curEmail) accountEmailKey = curEmail;
+        if (signals.sig5h) lastQuota5hSig = signals.sig5h;
+        if (signals.activitySig) lastQuotaActivitySig = signals.activitySig;
+        const replyAt = Number.isFinite(reply?.fetchedAtMs) && reply.fetchedAtMs > 0 ? reply.fetchedAtMs : Date.now();
+        account = applyLive5hOverlay(response, signals.liveGroups);
+        accountFetchedAt = Math.max(accountFetchedAt, replyAt);
+        emit(); kit.remount?.();
         const groups = (account?.groups || []).map(g => ({ displayName: g.displayName, buckets: (g.buckets || []).map(b => ({ bucketId: b.bucketId, window: b.window, disabled: b.disabled === true, remainingFraction: b.remaining?.case === 'remainingFraction' ? b.remaining.value : (typeof b.remainingFraction === 'number' ? b.remainingFraction : null), resetTimeMs: toResetMs(b.resetTime) ?? (Number.isFinite(b.resetTimeMs) ? b.resetTimeMs : null) })) }));
         alertLowQuota(groups);
         return request('quota.observe', { groups, accountKey: cap.email || '', planKey: cap.planId || cap.plan || '' });
@@ -2310,7 +2474,7 @@
         return loadingDashboard;
       }
       const cap = adapter.capabilities?.() || {};
-      const shouldRefreshQuota = Boolean(wantForce || !account || Date.now() - lastAccountAt > 15000);
+      const shouldRefreshQuota = Boolean(wantForce || shouldPassiveSyncQuota(Date.now()));
       const quotaPromise = shouldRefreshQuota && canRetrieveQuota()
         ? Promise.resolve().then(() => refreshAccount(wantForce)).catch(() => null)
         : null;
@@ -2354,7 +2518,7 @@
     }
     function onConversationRefreshed(id, execution) {
       if (disposed) return;
-      if (Date.now() - lastAccountAt > 60000) void refreshAccount().catch(() => {});
+      if (shouldPassiveSyncQuota(Date.now())) void refreshAccount(false).catch(() => {});
       updateStall(id, execution);
       if (options.errorExplain !== false) announceError(id, execution);
       syncSubagents(id);
@@ -2642,6 +2806,10 @@
       btwList = [];
       changedLabels.clear();
       fullTurnDetailsCache.clear();
+      eligibilityPending.clear();
+      accountEmailKey = '';
+      lastQuota5hSig = '';
+      lastQuotaActivitySig = '';
     }
 
     // Panels expect the management page's helper kit; provide the subset its overview widgets use.

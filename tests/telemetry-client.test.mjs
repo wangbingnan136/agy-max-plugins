@@ -273,3 +273,105 @@ test('ContextDetails separates subagents and /btw side chats into collapsible Pl
 
   h.context.__agyPowertools.dispose();
 });
+
+test('telemetry passive quota sync stays idle-quiet after cold start and holds transient Eligibility Check errors for 8s', async () => {
+  const h = harness();
+  let quotaCalls = 0;
+  let nowMs = 1_700_000_000_000;
+  const toasts = [];
+  const dashMod = await import('../scripts/core-path.mjs').then(({ coreUrl: cu }) => import(cu('lib/dashboard.mjs')));
+  const acctMod = await import('../scripts/core-path.mjs').then(({ coreUrl: cu }) => import(cu('lib/account-helpers.mjs')));
+
+  h.context.Date = class extends Date {
+    static now() { return nowMs; }
+  };
+  h.context.document.visibilityState = 'visible';
+  h.context.__agyDashboard = {
+    ...dashMod,
+    trackStall: () => ({ next: null, changed: false })
+  };
+  h.context.__agyAccounts = { ...acctMod };
+  h.context.__agyNativeAdapter.store = () => ({
+    getState: () => ({
+      userStatus: {
+        cascadeModelConfigData: {
+          clientModelConfigs: [
+            { label: 'Gemini 4 Neon', quotaInfo: { remainingFraction: 0.77 } }
+          ]
+        }
+      },
+      trajectorySummaries: { summaries: { 'conv-1': { stepCount: 3, lastModifiedTime: { seconds: 100 } } } }
+    })
+  });
+  h.context.__agyNativeAdapter.service = () => ({
+    retrieveUserQuotaSummary: async () => {
+      quotaCalls++;
+      return {
+        response: {
+          groups: [{
+            displayName: 'Gemini Models',
+            buckets: [
+              { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.92, resetTimeMs: nowMs + 3600_000 },
+              { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.6, resetTimeMs: nowMs + 5 * 86400_000 }
+            ]
+          }]
+        }
+      };
+    }
+  });
+  let liveExec = { lastStepIndex: 1, live: { lastCase: 'plannerResponse' } };
+  h.context.__agyNativeAdapter.executionState = () => liveExec;
+
+  vm.runInContext(busSource, h.context);
+  vm.runInContext(telemetryClientSource, h.context);
+  vm.runInContext(nativeUiSource, h.context);
+  h.context.__agyModuleBus.registerNotificationSink?.('test-sink', p => toasts.push(p));
+  await new Promise(resolve => setTimeout(resolve, 20));
+
+  // First refresh triggers cold-start quota sync and overlays live 5h (0.77) while keeping weekly (0.6)
+  h.intervalFn();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(quotaCalls, 1, 'cold start fetches once');
+  const acct = h.context.__agyModuleBus.getService('dashboard').account();
+  assert.equal(acct.groups[0].buckets[0].remainingFraction, 0.77, 'live 5h score wins over stale 0.92');
+  assert.equal(acct.groups[0].buckets[1].remainingFraction, 0.6, 'weekly bucket stays preserved');
+
+  // Idle 10 minutes later with zero consumption/activity change -> strictly 0 additional quota calls
+  nowMs += 600_000;
+  h.intervalFn();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(quotaCalls, 1, 'idle window triggers 0 background quota requests');
+
+  // Transient Eligibility Check flash that clears within 3s produces 0 error toasts
+  const origNotify = h.context.__agyModuleBus;
+  assert.ok(origNotify);
+  const announced = [];
+  const origClassify = h.context.__agyDashboard.classifyRetryReason;
+  h.context.__agyDashboard.classifyRetryReason = raw => {
+    const res = origClassify(raw);
+    announced.push(res?.code);
+    return res;
+  };
+  liveExec = { lastStepIndex: 2, live: { lastCase: 'errorMessage', errorText: 'Eligibility Check: not currently available in your location' } };
+  h.intervalFn();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.deepEqual(announced, [], 'transient Eligibility Check held during 8s grace window');
+
+  nowMs += 3000;
+  liveExec = { lastStepIndex: 3, live: { lastCase: 'plannerResponse' } };
+  h.intervalFn();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.deepEqual(announced, [], 'cleared Eligibility Check never announces');
+
+  // Persistent Eligibility Check lasting >= 8s announces normally
+  liveExec = { lastStepIndex: 4, live: { lastCase: 'errorMessage', errorText: 'Eligibility Check: not currently available in your location' } };
+  h.intervalFn();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.deepEqual(announced, [], 'first tick starts 8s timer');
+  nowMs += 8500;
+  h.intervalFn();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.deepEqual(announced, ['region'], 'persistent Eligibility Check notifies after 8s');
+
+  h.context.__agyPowertools.dispose();
+});

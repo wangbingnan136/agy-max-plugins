@@ -52,8 +52,14 @@ function isCacheCompactionEvent(r) {
   return Boolean(r && (r.kind === 'compaction' || r.role === 'compaction'));
 }
 
+const CACHE_AUXILIARY_KINDS = new Set(['checkpoint', 'title', 'summary', 'side', 'keepalive', 'auxiliary']);
+
 function isCacheAuxiliaryEvent(r) {
-  return Boolean(r && (r.kind === 'checkpoint' || r.role === 'checkpoint'));
+  if (!r || typeof r !== 'object') return false;
+  if (r.auxiliary === true || r.sideDispatch === true) return true;
+  const kind = typeof r.kind === 'string' ? r.kind.trim().toLowerCase() : '';
+  const role = typeof r.role === 'string' ? r.role.trim().toLowerCase() : '';
+  return CACHE_AUXILIARY_KINDS.has(kind) || CACHE_AUXILIARY_KINDS.has(role);
 }
 
 function isUsableCacheRequest(r) {
@@ -611,7 +617,10 @@ export function evaluateTurnAlignedCompaction({
   payloadBytes = 0,
   largestUserMessageTokens = 0,
   hotCompactMinTokens = HOT_COMPACT_MIN_CONTEXT_TOKENS,
-  largeLogTokenThreshold = LARGE_INLINE_LOG_TOKENS
+  largeLogTokenThreshold = LARGE_INLINE_LOG_TOKENS,
+  recentProtectedTokens = 0,
+  continuityOverheadTokens = 0,
+  minFoldableTokens = 0
 } = {}) {
   const threshold = Number.isFinite(Number(largeLogTokenThreshold)) && Number(largeLogTokenThreshold) > 0
     ? Math.round(Number(largeLogTokenThreshold))
@@ -623,16 +632,24 @@ export function evaluateTurnAlignedCompaction({
   const maxUserTok = Math.max(0, Math.round(Number(largestUserMessageTokens) || 0));
   const oversizedUserLog = maxUserTok > threshold;
   const bytes = Math.max(0, Number(payloadBytes) || 0);
+  const hardPayloadLimit = bytes >= 6 * 1024 * 1024;
   const recommendFileReference = oversizedUserLog || bytes >= 512 * 1024;
-  const overContextTarget = (compactMin > 0 && Number(contextTokens) >= compactMin) || bytes >= 6 * 1024 * 1024;
+  const protectedTokens = Math.max(0, Math.round(Number(recentProtectedTokens) || 0));
+  const overheadTokens = Math.max(0, Math.round(Number(continuityOverheadTokens) || 0));
+  const minFoldFloor = Math.max(0, Math.round(Number(minFoldableTokens) || 0));
+  const foldableTokens = Math.max(0, Math.round((Number(contextTokens) || 0) - protectedTokens - overheadTokens));
+  const foldSpanSufficient = minFoldFloor <= 0 || foldableTokens >= minFoldFloor || hardPayloadLimit;
+  const overContextTarget = (compactMin > 0 && Number(contextTokens) >= compactMin) || hardPayloadLimit;
   return {
     turnAligned,
     oversizedUserLog,
     largestUserMessageTokens: maxUserTok,
     largeLogTokenThreshold: threshold,
+    foldableTokens,
     recommendFileReference,
-    canCompactAtTurnBoundary: Boolean(turnAligned && (overContextTarget || oversizedUserLog)),
+    canCompactAtTurnBoundary: Boolean(turnAligned && foldSpanSufficient && (overContextTarget || oversizedUserLog)),
     preserveUserAnchor: true,
+    preserveRecentWindow: true,
     preserveStaticPrefix: true
   };
 }

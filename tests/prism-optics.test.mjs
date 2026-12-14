@@ -1101,6 +1101,19 @@ test('motion choreography: streamInk CSS.highlights, convAura, smoothCaret, scro
   m.document.dispatchEvent({ type: 'wheel', target: viewport });
   assert.equal(optics.getDebugState().rafActive, false);
 
+  // Antigravity 2.40.0 Scroll-to-Top button (.top-4 / Scroll to Top) must NEVER be hijacked into scroll-to-bottom
+  const topBtn = m.document.createElement('button');
+  topBtn.setAttribute('data-agy-scroll-bottom', '1');
+  topBtn.className = 'top-4 agy-scroll-bottom';
+  topBtn.setAttribute('aria-label', 'Scroll to Top');
+  convView.appendChild(topBtn);
+  viewport.scrollTop = 250;
+  let topPrevented = false;
+  topBtn.dispatchEvent({ type: 'click', target: topBtn, preventDefault() { topPrevented = true; } });
+  assert.equal(topPrevented, false, 'Scroll to Top button must not be intercepted');
+  assert.equal(optics.getDebugState().rafActive, false);
+  assert.equal(viewport.scrollTop, 250);
+
   viewport.scrollTop = 0;
   scrollBtn.dispatchEvent({ type: 'click', target: scrollBtn });
   m.stepUntilIdle(40, 20);

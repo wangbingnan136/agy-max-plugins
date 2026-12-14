@@ -1990,6 +1990,16 @@
       return true;
     });
 
+    const SCROLL_TOP_HINT_RE = /(?:scroll[\s_-]*to[\s_-]*top|back[\s_-]*to[\s_-]*top|scroll[\s_-]*top|回到顶部|滚动到顶部|捲動到頂部|顶部|頂部|先頭|맨\s*위)/i;
+    const isScrollToTopButton = btn => {
+      if (!btn) return false;
+      const cls = typeof btn.className === 'string' ? btn.className : String(btn.getAttribute?.('class') || '');
+      if (/\bbottom-\d+\b/.test(cls) || Boolean(btn.style?.bottom)) return false;
+      if (/\btop-\d+\b/.test(cls) || Boolean(btn.style?.top)) return true;
+      const meta = `${btn.getAttribute?.('aria-label') || ''} ${btn.getAttribute?.('title') || ''} ${btn.getAttribute?.('data-testid') || ''}`;
+      return SCROLL_TOP_HINT_RE.test(meta);
+    };
+
     if (doc) {
       doc.addEventListener?.('click', event => {
         if (disposed || currentOpts.enabled === false || currentOpts.scrollBottomMotion !== 'smooth' || effectiveMotionLevel() === 'off') return;
@@ -2001,7 +2011,7 @@
           + '[data-testid="conversation-view"] button[aria-label*="捲動到底部"],'
           + '[data-testid="conversation-view"] [data-agy-scroll-bottom]'
         );
-        if (!btn) return;
+        if (!btn || isScrollToTopButton(btn)) return;
         const view = btn.closest?.('[data-testid="conversation-view"]');
         const viewport = view?.querySelector?.('[data-testid="autoscroll-viewport"]') || view;
         if (!viewport) return;

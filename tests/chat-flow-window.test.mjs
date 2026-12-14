@@ -349,3 +349,86 @@ test('chat-flow window controller drives the workbench factory and disposes it',
   controller.dispose();
   assert.equal(calls.at(-1), 'dispose');
 });
+
+test('chat-flow single-tilde guard unstrikes ~ranges~ while preserving ~~strikethrough~~ and <del>, and cleans up on dispose', () => {
+  const makeNode = (tag, attrs = {}, text = '') => {
+    const node = {
+      tag, attrs: { ...attrs }, textContent: text, children: [], parentElement: null, isConnected: true,
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      getAttribute(k) { return this.attrs[k] ?? null; },
+      removeAttribute(k) { delete this.attrs[k]; },
+      appendChild(c) { c.parentElement = this; this.children.push(c); return c; },
+      matches(sel) {
+        return sel.split(',').some(p => {
+          p = p.trim();
+          const m = p.match(/^([a-z]+)?(?:\[([^=\]]+)(?:="([^"]*)")?\])?$/i);
+          if (!m) return false;
+          if (m[1] && this.tag.toLowerCase() !== m[1].toLowerCase()) return false;
+          if (m[2]) {
+            const v = this.attrs[m[2]];
+            if (m[3] !== undefined ? v !== m[3] : v === undefined) return false;
+          }
+          return Boolean(m[1] || m[2]);
+        });
+      },
+      closest(sel) { for (let el = this; el; el = el.parentElement) if (el.matches(sel)) return el; return null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = n => { for (const c of n.children) { if (c.matches(sel)) out.push(c); walk(c); } };
+        walk(this);
+        return out;
+      }
+    };
+    return node;
+  };
+  const body = makeNode('body');
+  const mdRoot = body.appendChild(makeNode('div', { 'data-markdown-root': 'true' }));
+  mdRoot.__reactFiber$1 = {
+    memoizedProps: { markdown: 'Range ~10~20 and ~~real strike~~ plus <del>html del</del> and `~code~` and $~math~$' },
+    return: null
+  };
+  const delSingle = mdRoot.appendChild(makeNode('del', {}, '10'));
+  const delDouble = mdRoot.appendChild(makeNode('del', {}, 'real strike'));
+  const delHtml = mdRoot.appendChild(makeNode('del', {}, 'html del'));
+  const codeWrap = mdRoot.appendChild(makeNode('code'));
+  const delInCode = codeWrap.appendChild(makeNode('del', {}, 'code'));
+
+  const doc = {
+    head: { append() {} },
+    body,
+    documentElement: { toggleAttribute() {}, removeAttribute() {} },
+    createElement: () => ({ dataset: {}, textContent: '', setAttribute() {}, remove() {} }),
+    addEventListener() {}, removeEventListener() {},
+    querySelectorAll: sel => body.querySelectorAll(sel),
+    querySelector: sel => body.querySelectorAll(sel)[0] || null
+  };
+  let opts = { enabled: true };
+  const context = vm.createContext({
+    document: doc, location: { pathname: '/c/c1' }, AbortController, setTimeout, clearTimeout,
+    __agyInstalledModules: ['chat-flow']
+  });
+  vm.runInContext(busSource, context);
+  vm.runInContext(chatFlowUiSource, context);
+  const controller = context.__agyModuleBus.listControllers()[0].create({
+    R: { createElement: () => ({}) }, h: () => ({}), document: doc, window: {},
+    adapter: {}, request: async () => ({}),
+    options: () => opts, change: async () => {},
+    hasModule: id => id === 'chat-flow', getService: () => null, getPanels: () => null,
+    isSsh: () => false, isMac: false, currentId: () => '',
+    state: () => null, stateForConversation: () => null, isExecActive: () => false, isTurnRunning: () => false,
+    turnFor: () => null, findResponseActionRow: () => null,
+    refresh: () => {}, mount: () => {}, emit: () => {}, useRevision: () => 0,
+    t: value => value, uiText: (_zh, en) => en,
+    navigateToConversation: () => {}, copyConversationMarkdown: () => {}, branchAndNavigate: () => {},
+    renderRoot: () => {}, rootsGet: () => null, rootsEntries: () => [], dropRoot: () => {}, dropRoots: () => {},
+    writeClipboardText: async () => {}, notify: () => {}, onConversationMoved: () => {}
+  });
+
+  assert.equal(delSingle.getAttribute('data-agy-single-tilde'), '1', 'single-tilde range gets unstricken');
+  assert.equal(delDouble.getAttribute('data-agy-single-tilde'), null, 'double-tilde stays struck');
+  assert.equal(delHtml.getAttribute('data-agy-single-tilde'), null, 'explicit HTML <del> stays struck');
+  assert.equal(delInCode.getAttribute('data-agy-single-tilde'), null, 'code block untouched');
+
+  controller.dispose();
+  assert.equal(delSingle.getAttribute('data-agy-single-tilde'), null, 'dispose removes attribute cleanly');
+});
