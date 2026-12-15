@@ -19,8 +19,8 @@
       @container agy-under-strip (max-width: 220px){
         .agy-composer-under-strip [data-testid="agy-git-status-trigger"] .agy-git-stats-label{display:none}
       }
-      .agy-git-diff-box{margin:4px 0 6px;border-radius:7px;border:1px solid var(--border);background:color-mix(in srgb,var(--secondary) 55%,var(--background));overflow:auto;max-height:220px;font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:11px;line-height:1.45}
-      .agy-git-diff-line{padding:0 8px;white-space:pre;min-width:max-content}
+      .agy-git-diff-box{margin:6px 0 8px;border-radius:12px;border:0.5px solid var(--border);background:color-mix(in srgb,var(--secondary) 55%,var(--background));overflow:auto;max-height:240px;font-family:var(--font-mono,ui-monospace,"SF Mono",Menlo,monospace);font-size:11.5px;line-height:1.5}
+      .agy-git-diff-line{padding:0 10px;white-space:pre;min-width:max-content}
       .agy-git-diff-line[data-kind=add]{background:color-mix(in srgb,var(--success) 14%,transparent);color:color-mix(in srgb,var(--success) 82%,var(--foreground))}
       .agy-git-diff-line[data-kind=del]{background:color-mix(in srgb,var(--error) 14%,transparent);color:color-mix(in srgb,var(--error) 82%,var(--foreground))}
       .agy-git-diff-line[data-kind=hunk]{background:color-mix(in srgb,var(--primary) 10%,transparent);color:var(--muted-foreground)}
