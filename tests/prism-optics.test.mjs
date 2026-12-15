@@ -1408,3 +1408,25 @@ test('mascot tap pets once per click without double-counting and drags smoothly 
   optics.dispose();
   assert.equal(winListeners.get('pointermove')?.size, 0);
 });
+
+test('composerBeamGlow pauses CSS animation on window blur/hidden and cleans up on focus/dispose', () => {
+  const m = createMockEnv({ dark: true });
+  const optics = m.context.__agyCreateOptics({
+    options: () => ({ enabled: true, motionLevel: 'standard', composerBeamGlow: true })
+  });
+  const root = m.document.documentElement;
+  const style = m.document.head.querySelector('style[data-agy-optics-style]');
+  assert.ok(style?.textContent.includes('html[data-agy-optics-paused="1"] :is(.surface-composer,.surface-composer-card)::before{animation-play-state:paused!important}'));
+  assert.equal(root.getAttribute('data-agy-optics-paused'), null);
+
+  m.window.dispatchEvent({ type: 'blur' });
+  assert.equal(root.getAttribute('data-agy-optics-paused'), '1');
+  m.window.dispatchEvent({ type: 'focus' });
+  assert.equal(root.getAttribute('data-agy-optics-paused'), null);
+
+  m.document.hidden = true;
+  m.document.dispatchEvent({ type: 'visibilitychange' });
+  assert.equal(root.getAttribute('data-agy-optics-paused'), '1');
+  optics.dispose();
+  assert.equal(root.getAttribute('data-agy-optics-paused'), null);
+});

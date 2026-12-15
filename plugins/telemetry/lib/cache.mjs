@@ -300,7 +300,49 @@ export function calibrateModelCacheTtl(requests = [], model = '', { baseWindowMs
   return resolveEffectiveCacheTtlWindow(resolvedBase, targetKey, b.warmGaps, b.coldGaps, prior);
 }
 
-export function attributeCacheDrop(requests = [], { conversationId = '', windowMs = CACHE_WINDOW_MS } = {}) {
+function resolveCacheDropPricingKey(model = '', role = '') {
+  const raw = String(model || '').trim();
+  if (!raw) return '';
+  if (/orchestrator/i.test(raw)) {
+    if (role === 'execution' && /^orchestrator\b/i.test(raw)) return 'gemini-4-hydrogen';
+    const claude = raw.match(/(?:claude[\s-]*)?(opus|sonnet|haiku|fable)[\s-]*(\d+)(?:[.-](\d+))?/i);
+    if (claude) return `claude-${claude[1].toLowerCase()}-${claude[2]}${claude[3] ? `-${claude[3]}` : ''}`;
+    if (/helix/i.test(raw)) return 'gemini-4-helix';
+    if (/hydrogen/i.test(raw)) return 'gemini-4-hydrogen';
+    if (/neon/i.test(raw)) return 'gemini-4-neon';
+    if (/argon/i.test(raw)) return 'gemini-4-argon';
+    if (/carbon/i.test(raw)) return 'gemini-4-carbon';
+    return role === 'execution' ? 'gemini-4-hydrogen' : 'gemini-4-carbon';
+  }
+  const flashLow = raw.match(/^gemini[\s-]*(3\.[678])[\s-]*flash[\s-]*(?:\(\s*low\s*\)|-low)$/i);
+  if (flashLow) return `gemini-${flashLow[1]}-flash-low`;
+  if (/^gemini[\s-]*3\.5[\s-]*flash[\s-]*(?:\(\s*extra[\s-]*low\s*\)|-extra-low)$/i.test(raw)) return 'gemini-3.5-flash-extra-low';
+  return normalizeCacheModelKey(raw);
+}
+
+function estimateDropExtraCost(model, missedTokens, rates, timestampMs = null, role = '') {
+  if (!(missedTokens > 0) || !Array.isArray(rates) || !rates.length) return null;
+  const key = resolveCacheDropPricingKey(model, role);
+  if (!key) return null;
+  let rate = rates.find(r => r && r.model === key);
+  if (!rate) {
+    let bestLen = -1;
+    for (const r of rates) {
+      if (r && typeof r.model === 'string' && key.startsWith(`${r.model}-`) && r.model.length > bestLen) {
+        rate = r;
+        bestLen = r.model.length;
+      }
+    }
+  }
+  if (!rate) return null;
+  const date = Number.isFinite(timestampMs) ? new Date(timestampMs).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
+  const active = rate.until && date >= rate.until ? rate.next : rate;
+  if (!active || !Number.isFinite(active.input) || !Number.isFinite(active.cache) || active.input <= active.cache) return null;
+  const extra = (missedTokens * (active.input - active.cache)) / 1e6;
+  return Number.isFinite(extra) && extra > 0 ? extra : null;
+}
+
+export function attributeCacheDrop(requests = [], { conversationId = '', windowMs = CACHE_WINDOW_MS, rates = null } = {}) {
   if (!Array.isArray(requests) || requests.length < 2) return null;
   const cid = typeof conversationId === 'string' ? conversationId.trim() : '';
   const scoped = cid ? requests.filter(r => cacheConversationId(r) === cid) : requests;
@@ -369,6 +411,9 @@ export function attributeCacheDrop(requests = [], { conversationId = '', windowM
     cause = 'ttl_expired';
   }
 
+  const missedTokens = cause === 'compacted' ? 0 : Math.max(0, Math.min(curTotal, prevTotal) - curCache);
+  const extraCostUsd = cause === 'compacted' ? null : estimateDropExtraCost(cur.model, missedTokens, rates, cur.timestampMs, cur.role);
+
   return {
     cause,
     gapMs,
@@ -378,6 +423,8 @@ export function attributeCacheDrop(requests = [], { conversationId = '', windowM
     curCache,
     prevTotalIn: prevTotal,
     curTotalIn: curTotal,
+    missedTokens,
+    extraCostUsd,
     prevModel: prev.model || '',
     curModel: cur.model || '',
     prevAccount,
@@ -386,7 +433,7 @@ export function attributeCacheDrop(requests = [], { conversationId = '', windowM
   };
 }
 
-export function annotateCacheDrops(requests = [], calibrationRequests = null) {
+export function annotateCacheDrops(requests = [], calibrationRequests = null, rates = null) {
   const drops = new Map();
   if (!Array.isArray(requests) || requests.length < 2) return drops;
   const calPool = Array.isArray(calibrationRequests) && calibrationRequests.length ? calibrationRequests : requests;
@@ -452,6 +499,8 @@ export function annotateCacheDrops(requests = [], calibrationRequests = null) {
         else if (prevModelKey && curModelKey && prevModelKey !== curModelKey) cause = 'model_switch';
         else if (gapMs >= ttlThresholdMs) cause = 'ttl_expired';
         else if (prevCache === 0 && curCache === 0) cause = 'missed';
+        const missedTokens = cause === 'compacted' ? 0 : Math.max(0, Math.min(curTotal, prevTotal) - curCache);
+        const extraCostUsd = cause === 'compacted' ? null : estimateDropExtraCost(cur.model, missedTokens, rates, cur.timestampMs, cur.role);
         drops.set(cur.id, {
           cause,
           kind: cause,
@@ -462,6 +511,8 @@ export function annotateCacheDrops(requests = [], calibrationRequests = null) {
           curCache,
           prevTotalIn: prevTotal,
           curTotalIn: curTotal,
+          missedTokens,
+          extraCostUsd,
           prevModel: prev.model || '',
           curModel: cur.model || '',
           effWindowMs: effWindow
@@ -474,7 +525,7 @@ export function annotateCacheDrops(requests = [], calibrationRequests = null) {
   return drops;
 }
 
-export function cacheObservation(requests = [], now = Date.now(), conversationId = '', calibrationRequests = null) {
+export function cacheObservation(requests = [], now = Date.now(), conversationId = '', calibrationRequests = null, rates = null) {
   const cid = typeof conversationId === 'string' ? conversationId.trim() : '';
   const scoped = cid
     ? requests.filter(r => cacheConversationId(r) === cid)
@@ -500,7 +551,7 @@ export function cacheObservation(requests = [], now = Date.now(), conversationId
     ttl = calibrateModelCacheTtl(requests, latest.model);
   }
   const windowMs = ttl.windowMs;
-  const dropAttribution = windowMs == null ? null : attributeCacheDrop(pool, { conversationId: cid, windowMs });
+  const dropAttribution = windowMs == null ? null : attributeCacheDrop(pool, { conversationId: cid, windowMs, rates });
   return {
     model: latest.model,
     lastRequestAtMs: latest.timestampMs,

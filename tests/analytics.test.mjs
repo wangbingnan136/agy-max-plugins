@@ -594,7 +594,10 @@ test('expanded pricing catalog, dedicated Carbon/3P pool isolation, lease refund
   try {
     const rates = createPricingStore(dir).get().rates;
     const decTs = new Date(2026, 11, 6, 12, 0, 0).getTime();
-    // Expanded catalog covers GPT-6, o3, Claude Fable/4.x, Gemini Helix, Flash Low tiers, and worker aliases
+    // Expanded catalog covers GPT-6/6.2/6.3, o3, Claude Fable/4.x, Gemini Helix, Flash Low tiers, and worker aliases
+    assert.ok(Math.abs(estimateCost({ model: 'GPT-6.3 Astra', inputTokens: 1e6, cacheReadTokens: 1e6, outputTokens: 1e6, timestampMs: decTs }, rates) - 48.4) < 1e-9);
+    assert.ok(Math.abs(estimateCost({ model: 'GPT-6.2 Astra (High)', inputTokens: 1e6, cacheReadTokens: 1e6, outputTokens: 1e6, timestampMs: decTs }, rates) - 48.4) < 1e-9);
+    assert.ok(Math.abs(estimateCost({ model: 'GPT-6.2 Sol (XHigh)', inputTokens: 1e6, cacheReadTokens: 1e6, outputTokens: 1e6, timestampMs: decTs }, rates) - 12.1) < 1e-9);
     assert.ok(Math.abs(estimateCost({ model: 'GPT-6 Astra', inputTokens: 1e6, outputTokens: 1e6, timestampMs: decTs }, rates) - 60) < 1e-9);
     assert.ok(Math.abs(estimateCost({ model: 'o3', inputTokens: 1e6, outputTokens: 1e6, timestampMs: decTs }, rates) - 10) < 1e-9);
     assert.ok(Math.abs(estimateCost({ model: 'Claude Fable 5.2 (High)', inputTokens: 1e6, outputTokens: 1e6, timestampMs: decTs }, rates) - 48) < 1e-9);

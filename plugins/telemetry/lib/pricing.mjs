@@ -34,6 +34,7 @@ const baseline = [
   { model: 'gemini-2.5-flash', input: 0.3, cache: 0.03, output: 2.5 }
 ].map(r=>({...r,source:SOURCE,verifiedAt}));
 const PARTNER_SOURCE='https://cloud.google.com/model-garden/partner-models/pricing';
+const OPENAI_SOURCE='https://openai.com/api/pricing/';
 const partnerBaseline=[
   { model: 'claude-fable-5-2', input: 8, output: 40, cache: 0.2 },
   { model: 'claude-fable-5-1', input: 10, output: 50, cache: 0.25 },
@@ -50,6 +51,9 @@ const partnerBaseline=[
   { model: 'claude-sonnet-4-5', input: 3, output: 15, cache: 0.3 },
   { model: 'claude-haiku-5-5', input: 0.1, output: 0.5, cache: 0.01 },
   { model: 'claude-haiku-4-5', input: 1, output: 5, cache: 0.1 },
+  { model: 'gpt-6.3-astra', input: 8, output: 40, cache: 0.4, source: OPENAI_SOURCE, verifiedAt: '2026-12-15' },
+  { model: 'gpt-6.2-astra', input: 8, output: 40, cache: 0.4, source: OPENAI_SOURCE, verifiedAt: '2026-12-15' },
+  { model: 'gpt-6.2-sol', input: 2, output: 10, cache: 0.1, source: OPENAI_SOURCE, verifiedAt: '2026-12-15' },
   { model: 'gpt-6-astra', input: 10, output: 50, cache: 1 },
   { model: 'gpt-6.1-sol', input: 2, output: 10, cache: 0.1 },
   { model: 'gpt-6.1-terra', input: 1, output: 5, cache: 0.05 },
@@ -76,7 +80,7 @@ const partnerBaseline=[
   { model: 'o3-mini', input: 1.1, output: 4.4, cache: 0.55 },
   { model: 'o3', input: 2, output: 8, cache: 0.5 },
   { model: 'gpt-oss-120b', input: 0.8, output: 2.4, cache: 0.1 }
-].map(r=>({...r,source:PARTNER_SOURCE,verifiedAt}));
+].map(r=>({source:PARTNER_SOURCE,verifiedAt,...r}));
 export function modelKey(label) { return String(label||'').toLowerCase().replace(/\([^)]*\)/g,'').trim().replace(/\s+/g,'-').replace(/(claude-(?:opus|sonnet|haiku|fable)-\d+)\.(\d+)/,'$1-$2'); }
 export function pricingKey(request) {
   const raw = String(request?.model || '').trim();

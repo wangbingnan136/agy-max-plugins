@@ -1407,6 +1407,7 @@
           + `html[data-agy-composer-glow] :is(.surface-composer,.surface-composer-card){position:relative}`
           + `html[data-agy-composer-glow] :is(.surface-composer[data-agy-processing],.surface-composer-card[data-agy-processing],.surface-composer-card:has([data-testid="input-cancel-button"])){border-color:transparent!important}`
           + `html[data-agy-composer-glow] :is(.surface-composer[data-agy-processing],.surface-composer-card[data-agy-processing],.surface-composer-card:has([data-testid="input-cancel-button"]))::before{content:"";position:absolute;inset:-1px;z-index:2;border-radius:inherit;pointer-events:none;background:conic-gradient(from var(--agy-beam-angle) in oklab,#64c798 0deg,#56caca 65deg,#69b8ef 125deg,#a190eb 190deg,#cb97d8 240deg,#82b5e5 300deg,#64c798 360deg);opacity:.36;animation:agy-composer-beam 1.96s linear infinite;--agy-mist:#000,#0009 5px,#0003 12px,transparent 20px;mask:linear-gradient(to right,var(--agy-mist)),linear-gradient(to left,var(--agy-mist)),linear-gradient(to bottom,var(--agy-mist)),linear-gradient(to top,var(--agy-mist))}`
+          + `html[data-agy-optics-paused="1"] :is(.surface-composer,.surface-composer-card)::before{animation-play-state:paused!important}`
           + `@media(prefers-reduced-motion:reduce){html[data-agy-composer-glow] :is(.surface-composer,.surface-composer-card)::before{animation:none!important}}`
         );
       }
@@ -1585,6 +1586,7 @@
       setRootAttr('data-agy-optics-mode', currentOpts.enabled === false ? null : (effectiveIsDark ? 'dark' : 'light'));
       setRootAttr('data-agy-font-smoothing', currentOpts.enabled !== false && currentOpts.fontSmoothing === false ? 'off' : null);
       setRootAttr('data-agy-composer-glow', currentOpts.enabled !== false && currentOpts.composerBeamGlow && effectiveMotionLevel() !== 'off' ? '1' : null);
+      setRootAttr('data-agy-optics-paused', currentOpts.enabled !== false && isWindowHidden() ? '1' : null);
       setRootAttr('data-agy-composer-restyle', currentOpts.enabled !== false && currentOpts.composerRestyle ? '1' : null);
       setRootAttr('data-agy-sidebar-compact', currentOpts.enabled !== false && currentOpts.sidebarCompact ? '1' : null);
       if (currentOpts.enabled !== false && lastResolvedPalette !== 'native') {
@@ -2905,7 +2907,9 @@
 
     const handleVisibility = () => {
       if (disposed) return;
-      if (isWindowHidden()) {
+      const hidden = isWindowHidden();
+      setRootAttr('data-agy-optics-paused', currentOpts.enabled !== false && hidden ? '1' : null);
+      if (hidden) {
         stopLoop();
         if (mascotStage) {
           mascotState.sleeping = true;

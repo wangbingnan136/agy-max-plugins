@@ -1368,8 +1368,8 @@
       if (!cid || !dataObj || dataObj._degraded) return;
       const calReqs = dashboard?.requests || dataObj?.modelCacheTtls || null;
       const rawObs = globalThis.__agyDashboard?.cacheObservation
-        ? (globalThis.__agyDashboard.cacheObservation(dataObj?.requests || [], now, cid, calReqs)
-          || globalThis.__agyDashboard.cacheObservation(dataObj?.requests || [], now, '', calReqs))
+        ? (globalThis.__agyDashboard.cacheObservation(dataObj?.requests || [], now, cid, calReqs, dashboard?.pricing?.rates)
+          || globalThis.__agyDashboard.cacheObservation(dataObj?.requests || [], now, '', calReqs, dashboard?.pricing?.rates))
         : null;
       const overPayload = payloadOverLimit(dataObj?.contextWindow);
       if (!rawObs && !overPayload && !cacheKeepAliveSessions.has(cid)) return;
@@ -1811,6 +1811,11 @@
     function dropAttributionInfo(attr, prefixLockOn = true) {
       if (!attr || !attr.cause) return null;
       const gapText = duration(attr.gapMs);
+      const extraSuffix = attr.cause !== 'compacted' && Number(attr.missedTokens) > 0
+        ? (Number.isFinite(attr.extraCostUsd) && attr.extraCostUsd > 0
+          ? uiText(`（约 ${tokens(attr.missedTokens)} 未命中，预计多花 ${moneyText(attr.extraCostUsd)}）`, ` (~${tokens(attr.missedTokens)} missed, est. +${moneyText(attr.extraCostUsd)})`)
+          : uiText(`（约 ${tokens(attr.missedTokens)} 未命中）`, ` (~${tokens(attr.missedTokens)} missed)`))
+        : '';
       if (attr.cause === 'compacted') {
         return {
           title: uiText('压缩或回退后重建缓存', 'Rebuilding after compact'),
@@ -1824,14 +1829,14 @@
           detail: uiText(
             `模型由 ${attr.prevModel || '?'} 切换为 ${attr.curModel || '?'}，云端前缀缓存不跨模型复用。`,
             `Switched from ${attr.prevModel || '?'} to ${attr.curModel || '?'}; prefix cache does not carry across models.`
-          ),
+          ) + extraSuffix,
           tone: 'warning'
         };
       }
       if (attr.cause === 'account_switch') {
         return {
           title: uiText('切换账号导致缓存重置', 'Reset by account switch'),
-          detail: uiText('会话中途切换了账号，云端前缀缓存不跨账号共享。', 'Switched accounts mid-session; cloud prefix cache is not shared across accounts.'),
+          detail: uiText('会话中途切换了账号，云端前缀缓存不跨账号共享。', 'Switched accounts mid-session; cloud prefix cache is not shared across accounts.') + extraSuffix,
           tone: 'warning'
         };
       }
@@ -1841,7 +1846,7 @@
           detail: uiText(
             `距上次请求间隔 ${gapText}，命中率由 ${attr.prevHit}% 降至 ${attr.curHit}%，云端缓存已自然过期。`,
             `Hit rate fell from ${attr.prevHit}% to ${attr.curHit}% after ${gapText} idle; cloud prefix expired.`
-          ),
+          ) + extraSuffix,
           tone: 'muted'
         };
       }
@@ -1850,7 +1855,7 @@
         detail: uiText(
           `同模型仅隔 ${gapText} 命中率由 ${attr.prevHit}% 降至 ${attr.curHit}%，疑似头部提示词/工具变动、侧路辅助请求或工具续写重建前缀，或云端换节点${prefixLockOn ? '' : '（建议开启「焊死第 1 页前缀」）'}。`,
           `Hit rate fell from ${attr.prevHit}% to ${attr.curHit}% after ${gapText} on the same model; likely prompt/tool change, side-request or tool-turn prefix rebuild, or server reroute${prefixLockOn ? '' : ' (enable Freeze Page-1 prefix)'}.`
-        ),
+        ) + extraSuffix,
         tone: 'warning'
       };
     }
@@ -1864,8 +1869,8 @@
       const isTurnActiveNow = Boolean(isExecActive(execNow));
       const calReqs = dashboard?.requests || data?.modelCacheTtls || null;
       const rawObs = globalThis.__agyDashboard?.cacheObservation
-        ? (globalThis.__agyDashboard.cacheObservation(data?.requests || [], now, cid, calReqs)
-          || globalThis.__agyDashboard.cacheObservation(data?.requests || [], now, '', calReqs))
+        ? (globalThis.__agyDashboard.cacheObservation(data?.requests || [], now, cid, calReqs, dashboard?.pricing?.rates)
+          || globalThis.__agyDashboard.cacheObservation(data?.requests || [], now, '', calReqs, dashboard?.pricing?.rates))
         : null;
       const cwTokens = Number(data?.contextWindow?.usedTokens) || Number(rawObs?.totalInputTokens) || 0;
       const payloadWarning = payloadOverLimit(data?.contextWindow);

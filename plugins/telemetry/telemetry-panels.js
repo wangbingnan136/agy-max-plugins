@@ -596,7 +596,7 @@ function Overview({dashboard,active=true,loading=false,loadError='',jumpTarget=n
     const nextSummary=D.summarizeRequests(scopedRequests,nextRange,catalogModels);
     const inRange=item=>Number.isFinite(item?.timestampMs)&&(typeof nextRange?.match==='function'?nextRange.match(item):item.timestampMs>=nextRange.start&&item.timestampMs<nextRange.end);
     const fullDrops=typeof D.annotateCacheDrops==='function'
-      ?D.annotateCacheDrops(scopedRequests,allRequests)
+      ?D.annotateCacheDrops(scopedRequests,allRequests,effectiveDash?.pricing?.rates)
       :(typeof D.annotateCacheAnomalies==='function'?D.annotateCacheAnomalies(scopedRequests):new Map());
     const rangeDrops=new Map();
     for(const r of nextSummary.requests){
@@ -645,6 +645,8 @@ function Overview({dashboard,active=true,loading=false,loadError='',jumpTarget=n
     scrollDetail();
   };
   const anomalyCount=inRangeDrops.size;
+  let dropExtraCostUsd=0;
+  for(const drop of inRangeDrops.values()){if(Number.isFinite(drop?.extraCostUsd)&&drop.extraCostUsd>0)dropExtraCostUsd+=drop.extraCostUsd;}
   const totalEventErrBadge=Math.max(failedTurnCount,scopedErrors.length);
   const subTabItems=[
     ['charts',text('趋势与分布','Trends & distribution')],
@@ -690,7 +692,7 @@ function Overview({dashboard,active=true,loading=false,loadError='',jumpTarget=n
         h('span',null,`${n(totalIn)} ${t('输入')} / ${n(summary.outputTokens)} ${t('输出')}`),
         summary.cacheHitPercent!=null&&h('span',{style:{display:'inline-flex',alignItems:'center',gap:6,flexWrap:'wrap'},title:text(`缓存读取 ${n(summary.cacheReadTokens)} / 总输入 ${n(totalIn)}`,`Cache read ${n(summary.cacheReadTokens)} / Total input ${n(totalIn)}`)},
           h('span',null,text('缓存命中 ','Cache hit '),h('span',{className:'pt-cache-hit','data-tone':cacheTone(summary.cacheHitPercent,false),'data-testid':'agy-overview-cache-hit'},`${summary.cacheHitPercent.toFixed(1)}%`),` (${n(summary.cacheReadTokens)})`),
-          anomalyCount>0&&h('button',{type:'button',className:'pt-drill-btn','data-testid':'agy-overview-drill-cache-drop',style:{color:'var(--warning)',fontWeight:500},onClick:()=>triggerDrill('events','cache-drop')},text(`${anomalyCount} 笔掉缓存 ▾`,`${anomalyCount} drops ▾`)))),values:summary.points.map(p=>p.tokens),iconName:'token'}),
+          anomalyCount>0&&h('button',{type:'button',className:'pt-drill-btn','data-testid':'agy-overview-drill-cache-drop',style:{color:'var(--warning)',fontWeight:500},title:dropExtraCostUsd>0?text(`点击查看掉缓存明细（预计多花约 ${money(dropExtraCostUsd)}）`,`Click to inspect cache drops (est. +${money(dropExtraCostUsd)} extra)`):undefined,onClick:()=>triggerDrill('events','cache-drop')},text(`${anomalyCount} 笔掉缓存${dropExtraCostUsd>0?` (+${money(dropExtraCostUsd)})`:''} ▾`,`${anomalyCount} drops${dropExtraCostUsd>0?` (+${money(dropExtraCostUsd)})`:''} ▾`)))),values:summary.points.map(p=>p.tokens),iconName:'token'}),
       h(Metric,{label:'费用',value:isPendingEmpty?'…':isUnavailableEmpty?'-':money(summary.cost),detail:isUnavailableEmpty?loadingHint:h('div',{style:{display:'flex',flexDirection:'column',gap:2}},
         h('span',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8,flexWrap:'wrap'}},
           h('span',null,avgCost!=null?text(`单次均价 ${money(avgCost)}`,`Avg ${money(avgCost)} / req`):''),
@@ -733,7 +735,7 @@ function EventTable({dashboard,loading=false,errors=false,unified=false,controll
   })();
   const raw=errors?mergedErrors:(unified&&status==='error'?errorUniverse:baseRequests);
   const models=[...new Set([...baseRequests,...mergedErrors].map(r=>r.model).filter(Boolean))];
-  const anomalies=scopedAnomalies||(!errors?(typeof D.annotateCacheDrops==='function'?D.annotateCacheDrops(baseRequests,allDashReqs):(typeof D.annotateCacheAnomalies==='function'?D.annotateCacheAnomalies(baseRequests):new Map())):new Map());
+  const anomalies=scopedAnomalies||(!errors?(typeof D.annotateCacheDrops==='function'?D.annotateCacheDrops(baseRequests,allDashReqs,effectiveDash?.pricing?.rates):(typeof D.annotateCacheAnomalies==='function'?D.annotateCacheAnomalies(baseRequests):new Map())):new Map());
   const rows=raw.filter(r=>{
     const statusOk=errors||status==='all'||(status==='cache-drop'?anomalies.has(r.id):(status==='error'?(r.status==='error'||Boolean(r.error)):r.status===status));
     return statusOk&&(model==='all'||r.model===model)&&(scope==='all'||r.conversationId===data?.conversationId)&&`${r.model||''} ${r.id||''} ${r.error||''}`.toLowerCase().includes(query.toLowerCase());
@@ -755,23 +757,28 @@ function EventTable({dashboard,loading=false,errors=false,unified=false,controll
     if(!a)return undefined;
     const c=a.cause||a.kind;
     const gapStr=formatGapDuration(a.gapMs);
+    const extraSuffix=c!=='compacted'&&Number(a.missedTokens)>0
+      ?(Number.isFinite(a.extraCostUsd)&&a.extraCostUsd>0
+        ?text(`（约 ${n(a.missedTokens)} token 未命中，预计多花 ${money(a.extraCostUsd)}）`,` (~${n(a.missedTokens)} missed tokens, est. +${money(a.extraCostUsd)})`)
+        :text(`（约 ${n(a.missedTokens)} token 未命中）`,` (~${n(a.missedTokens)} missed tokens)`))
+      :'';
     if(c==='ttl_expired'){
       const winStr=a.effWindowMs?formatGapDuration(a.effWindowMs):text('数分钟','a few min');
-      return text(`闲置超时自然冷却：距上一轮同会话请求间隔 ${gapStr}（超过该模型约 ${winStr} 缓存存活窗口），命中率由 ${a.prevHit.toFixed(1)}% (${n(a.prevCache)}) 降至 ${a.curHit.toFixed(1)}% (${n(a.curCache)})。`,`Expired after idle gap: ${gapStr} since previous turn (exceeds ~${winStr} model cache window), hit rate fell from ${a.prevHit.toFixed(1)}% (${n(a.prevCache)}) to ${a.curHit.toFixed(1)}% (${n(a.curCache)}).`);
+      return text(`闲置超时自然冷却：距上一轮同会话请求间隔 ${gapStr}（超过该模型约 ${winStr} 缓存存活窗口），命中率由 ${a.prevHit.toFixed(1)}% (${n(a.prevCache)}) 降至 ${a.curHit.toFixed(1)}% (${n(a.curCache)})。`,`Expired after idle gap: ${gapStr} since previous turn (exceeds ~${winStr} model cache window), hit rate fell from ${a.prevHit.toFixed(1)}% (${n(a.prevCache)}) to ${a.curHit.toFixed(1)}% (${n(a.curCache)}).`)+extraSuffix;
     }
     if(c==='model_switch'){
-      return text(`切换模型导致重置：同一会话由 ${a.prevModel||'?'} 切换为 ${a.curModel||'?'}（间隔 ${gapStr}），云端前缀缓存不跨模型复用，命中率由 ${a.prevHit.toFixed(1)}% 降至 ${a.curHit.toFixed(1)}%。`,`Reset by model switch: changed from ${a.prevModel||'?'} to ${a.curModel||'?'} (${gapStr} gap); cloud prefix cache does not carry across models (${a.prevHit.toFixed(1)}% -> ${a.curHit.toFixed(1)}%).`);
+      return text(`切换模型导致重置：同一会话由 ${a.prevModel||'?'} 切换为 ${a.curModel||'?'}（间隔 ${gapStr}），云端前缀缓存不跨模型复用，命中率由 ${a.prevHit.toFixed(1)}% 降至 ${a.curHit.toFixed(1)}%。`,`Reset by model switch: changed from ${a.prevModel||'?'} to ${a.curModel||'?'} (${gapStr} gap); cloud prefix cache does not carry across models (${a.prevHit.toFixed(1)}% -> ${a.curHit.toFixed(1)}%).`)+extraSuffix;
     }
     if(c==='compacted'){
       return text(`压缩或回退后重建：上下文浓缩或消息撤回改写了历史前缀（总输入由 ${n(a.prevTotalIn)} 变为 ${n(a.curTotalIn)}），本轮重新预热缓存。`,`Rebuilding after compaction or rewind: prompt history changed (${n(a.prevTotalIn)} -> ${n(a.curTotalIn)}), warming fresh cache.`);
     }
     if(c==='account_switch'){
-      return text('切换账号导致重置：会话中途更换了登录账号，云端前缀缓存不跨账号共享。','Reset by account switch: cloud prefix cache is not shared across accounts.');
+      return text('切换账号导致重置：会话中途更换了登录账号，云端前缀缓存不跨账号共享。','Reset by account switch: cloud prefix cache is not shared across accounts.')+extraSuffix;
     }
     if(c==='missed'){
-      return text(`短间隔连续未命中：距上一轮请求（总输入 ${n(a.prevTotalIn)}）仅 ${gapStr}，缓存读取仍为 0，疑似顶部提示词持续变动或节点未建缓存。`,`Repeated cache miss ${gapStr} after previous turn (${n(a.prevTotalIn)} input): 0 cache read.`);
+      return text(`短间隔连续未命中：距上一轮请求（总输入 ${n(a.prevTotalIn)}）仅 ${gapStr}，缓存读取仍为 0，疑似顶部提示词持续变动或节点未建缓存。`,`Repeated cache miss ${gapStr} after previous turn (${n(a.prevTotalIn)} input): 0 cache read.`)+extraSuffix;
     }
-    return text(`同模型短间隔掉缓存：距上一轮仅 ${gapStr}，命中率由 ${a.prevHit.toFixed(1)}% (${n(a.prevCache)}) 降至 ${a.curHit.toFixed(1)}% (${n(a.curCache)})，疑似头部提示词/工具定义变动、侧路辅助请求或工具续写重建前缀，或云端负载均衡切节点。`,`Unexpected cache drop ${gapStr} after previous same-model turn: ${a.prevHit.toFixed(1)}% (${n(a.prevCache)}) -> ${a.curHit.toFixed(1)}% (${n(a.curCache)}), likely prompt/tool mutation, side-request/tool-turn prefix rebuild, or server reroute.`);
+    return text(`同模型短间隔掉缓存：距上一轮仅 ${gapStr}，命中率由 ${a.prevHit.toFixed(1)}% (${n(a.prevCache)}) 降至 ${a.curHit.toFixed(1)}% (${n(a.curCache)})，疑似头部提示词/工具定义变动、侧路辅助请求或工具续写重建前缀，或云端负载均衡切节点。`,`Unexpected cache drop ${gapStr} after previous same-model turn: ${a.prevHit.toFixed(1)}% (${n(a.prevCache)}) -> ${a.curHit.toFixed(1)}% (${n(a.curCache)}), likely prompt/tool mutation, side-request/tool-turn prefix rebuild, or server reroute.`)+extraSuffix;
   };
   return h('div',{className:'pt-stack'},
     isDegraded&&h('div',{className:'pt-acct-warn-box',role:'status','data-testid':'agy-degraded-banner'},

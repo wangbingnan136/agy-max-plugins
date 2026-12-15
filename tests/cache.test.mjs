@@ -899,3 +899,39 @@ test('turn-aligned compaction blocks mid-turn or queued-steer compaction, flags 
   assert.equal(wideEnough.canCompactAtTurnBoundary, true);
   assert.equal(wideEnough.foldableTokens, 89_800);
 });
+
+test('attributeCacheDrop, annotateCacheDrops, and cacheObservation estimate missedTokens and extraCostUsd while skipping compacted rebuilds', () => {
+  const rates = [
+    { model: 'gemini-4-carbon', input: 2, cache: 0.1, output: 10, until: '2026-12-01', next: { input: 4, cache: 0.2, output: 20 } },
+    { model: 'gemini-4-neon', input: 3, cache: 0.15, output: 15 }
+  ];
+  const decBase = Date.parse('2026-12-15T04:00:00Z');
+  const reqs = [
+    { id: 'c1', conversationId: 'conv-cost', model: 'Gemini 4 Carbon (High)', timestampMs: decBase, inputTokens: 5_000, cacheReadTokens: 95_000 },
+    // Partial drop: prevTotal=100k, curTotal=105k, curCache=20k -> missedTokens=80k; Carbon Dec rate diff = 4 - 0.2 = 3.8/1M -> $0.304
+    { id: 'c2', conversationId: 'conv-cost', model: 'Gemini 4 Carbon (High)', timestampMs: decBase + 45_000, inputTokens: 85_000, cacheReadTokens: 20_000 },
+    // Compaction rebuild must not charge missedTokens or extraCostUsd
+    { id: 'cp', conversationId: 'conv-cost', model: 'Gemini 4 Carbon (High)', kind: 'compaction', timestampMs: decBase + 55_000, inputTokens: 1_000, cacheReadTokens: 0 },
+    { id: 'c3', conversationId: 'conv-cost', model: 'Gemini 4 Carbon (High)', timestampMs: decBase + 60_000, inputTokens: 30_000, cacheReadTokens: 0 },
+    // Model switch after warm Neon: prevTotal=50k, curTotal=55k, curCache=0 -> missedTokens=50k; Neon diff = 3 - 0.15 = 2.85/1M -> $0.1425
+    { id: 'c4', conversationId: 'conv-cost', model: 'Gemini 4 Carbon (High)', timestampMs: decBase + 70_000, inputTokens: 2_000, cacheReadTokens: 48_000 },
+    { id: 'c5', conversationId: 'conv-cost', model: 'Gemini 4 Neon (High)', timestampMs: decBase + 85_000, inputTokens: 55_000, cacheReadTokens: 0 }
+  ];
+  const drops = annotateCacheDrops(reqs, reqs, rates);
+  assert.equal(drops.get('c2')?.missedTokens, 80_000);
+  assert.ok(Math.abs((drops.get('c2')?.extraCostUsd ?? 0) - 0.304) < 1e-9);
+  assert.equal(drops.get('c3')?.cause, 'compacted');
+  assert.equal(drops.get('c3')?.missedTokens, 0);
+  assert.equal(drops.get('c3')?.extraCostUsd, null);
+  assert.equal(drops.get('c5')?.cause, 'model_switch');
+  assert.equal(drops.get('c5')?.missedTokens, 50_000);
+  assert.ok(Math.abs((drops.get('c5')?.extraCostUsd ?? 0) - 0.1425) < 1e-9);
+
+  const obs = cacheObservation(reqs, decBase + 90_000, 'conv-cost', reqs, rates);
+  assert.equal(obs?.dropAttribution?.missedTokens, 50_000);
+  assert.ok(Math.abs((obs?.dropAttribution?.extraCostUsd ?? 0) - 0.1425) < 1e-9);
+
+  const unpriced = attributeCacheDrop(reqs.slice(0, 2), { conversationId: 'conv-cost', windowMs: 120_000, rates: [] });
+  assert.equal(unpriced?.missedTokens, 80_000);
+  assert.equal(unpriced?.extraCostUsd, null);
+});

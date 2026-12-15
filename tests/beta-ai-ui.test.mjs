@@ -316,6 +316,8 @@ test('Settings & Page persist tab memory in localStorage, drop the retired AI As
           gapMs: 45_000,
           prevHit: 95,
           curHit: 0,
+          missedTokens: 85_000,
+          extraCostUsd: 0.323,
           prevModel: 'Gemini 4 Carbon',
           curModel: 'Gemini 4 Carbon'
         },
@@ -330,6 +332,8 @@ test('Settings & Page persist tab memory in localStorage, drop the retired AI As
           gapMs: 45_000,
           prevHit: 95,
           curHit: 0,
+          missedTokens: 85_000,
+          extraCostUsd: 0.323,
           prevModel: 'Gemini 4 Carbon',
           curModel: 'Gemini 4 Carbon'
         },
@@ -426,6 +430,9 @@ test('Settings & Page persist tab memory in localStorage, drop the retired AI As
   const dropCard = findByTestId(stripTree, 'agy-cache-drop-attribution');
   assert.ok(dropCard, 'rendered cache-drop attribution notice');
   assert.equal(dropCard.props['data-drop-cause'], 'prefix_changed');
+  const dropText = JSON.stringify(dropCard);
+  assert.match(dropText, /85\.0k|8\.5万/i, 'renders missed token count in drop card');
+  assert.ok(dropText.includes('0.32'), 'renders estimated extra cost in drop card');
   assert.equal(findByTestId(stripTree, 'agy-cache-keepalive-status'), null, 'no keep-alive status when cacheKeepAlive is disabled');
   assert.equal(findByTestId(stripTree, 'agy-cache-keepalive-toggle'), null, 'no settings toggle inside status popover');
   assert.equal(findByTestId(stripTree, 'agy-cache-pop-config'), null, 'no settings selects inside status popover');
