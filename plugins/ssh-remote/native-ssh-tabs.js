@@ -188,12 +188,12 @@
           height: 26px;
           margin-left: 4px;
           padding-inline: 11px;
-          color: var(--agy-accent-text, var(--primary));
+          color: var(--primary);
           font-weight: 600;
           background: color-mix(in srgb, var(--primary) 12%, transparent);
           box-shadow: none;
         }
-        .agy-ssh-tab-add:hover:not(:disabled) { color: var(--agy-accent-text, var(--primary)); background: color-mix(in srgb, var(--primary) 18%, transparent); }
+        .agy-ssh-tab-add:hover:not(:disabled) { color: var(--primary); background: color-mix(in srgb, var(--primary) 18%, transparent); }
         .agy-ssh-tab-group { display: inline-flex; align-items: center; flex: none; border-radius: 999px; }
         .agy-ssh-tab-group:has(> .agy-ssh-tab[data-active="true"]) { background: var(--card, var(--background)); box-shadow: 0 0 0 0.5px var(--border), 0 1px 3px rgba(0, 0, 0, 0.08); }
         .agy-ssh-tab-group > .agy-ssh-tab[data-active="true"] { box-shadow: none; }
@@ -509,7 +509,7 @@
         }
         .agy-ssh-ctx-item:hover:not(:disabled) { background: color-mix(in srgb, var(--foreground) 7%, transparent); }
         .agy-ssh-ctx-item:disabled { opacity: 0.45; cursor: default; }
-        .agy-ssh-ctx-danger { color: var(--agy-red-text, var(--error, #ef4444)); }
+        .agy-ssh-ctx-danger { color: color-mix(in srgb, var(--error, #ef4444) 82%, var(--foreground)); }
         .agy-skill-dialog { width: min(680px, 94vw); }
         .agy-skill-body { display: flex; flex-direction: column; gap: 10px; padding: 12px 20px 16px; }
         .agy-skill-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -524,10 +524,10 @@
         .agy-skill-size { color: var(--muted-foreground); font-size: 11px; white-space: nowrap; }
         .agy-skill-size[data-big] { color: var(--warning, #ac830b); font-weight: 600; }
         .agy-skill-progress { display: flex; flex-direction: column; gap: 6px; padding: 10px 13px; border-radius: 12px; background: color-mix(in srgb, var(--primary, #0071ec) 10%, transparent); border: 0; font-size: 12px; }
-        .agy-skill-progress-head { display: flex; align-items: center; gap: 7px; color: var(--agy-accent-text, var(--primary, #0062ce)); font-weight: 600; }
+        .agy-skill-progress-head { display: flex; align-items: center; gap: 7px; color: var(--primary); font-weight: 600; }
         .agy-skill-progress-track { height: 5px; border-radius: 999px; background: color-mix(in srgb, var(--primary, #0071ec) 18%, transparent); overflow: hidden; }
         .agy-skill-progress-fill { height: 100%; border-radius: 999px; background: var(--primary, #0071ec); transition: width 0.25s ease; }
-        .agy-ssh-chip[data-state="different"] { color: var(--agy-orange-text, var(--warning, #944a00)); background: color-mix(in srgb, var(--warning, #ff9500) 15%, transparent); }
+        .agy-ssh-chip[data-state="different"] { color: color-mix(in srgb, var(--warning, #ff9500) 80%, var(--foreground)); background: color-mix(in srgb, var(--warning, #ff9500) 15%, transparent); }
         .agy-srv-panel { width: min(580px, 94vw); max-height: calc(100vh - ${STRIP_H + 24}px); overflow-y: auto; box-sizing: border-box; padding: 16px; gap: 12px; }
         .agy-srv-panel-head { display: flex; align-items: center; justify-content: space-between; font-size: 14.5px; }
         .agy-srv { display: flex; flex-direction: column; gap: 10px; font-size: 12.5px; color: var(--foreground); }

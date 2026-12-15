@@ -11,7 +11,7 @@
   const CSS = `[${HIDE}]{display:none!important}
 .agy-reply-chips{display:flex;flex-wrap:wrap;gap:7px;margin:0 2px 8px}
 .agy-reply-chips>button{max-width:100%;padding:5px 13px;border-radius:999px;border:0.5px solid var(--border);background:var(--card,var(--background));color:var(--foreground);font:inherit;font-size:12.5px;font-weight:500;line-height:18px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background 140ms ease,transform 120ms ease}
-.agy-reply-chips>button:hover{background:color-mix(in srgb,var(--primary) 10%,var(--card,var(--background)));color:var(--agy-accent-text,var(--primary))}
+.agy-reply-chips>button:hover{background:color-mix(in srgb,var(--primary) 10%,var(--card,var(--background)));color:var(--primary)}
 .agy-reply-chips>button:active{transform:scale(.97)}
 .agy-reply-chips>button:focus-visible{outline:2px solid var(--primary);outline-offset:1px}`;
   const parsed = new WeakMap(); // reply element -> its last marker line and what it suggested
