@@ -232,6 +232,7 @@ export function createSshTabsStore({ filePath }) {
 }
 
 export function createWindowRelay({
+  signal,
   hubWindows,
   tabsStore,
   validateDestination,
@@ -681,7 +682,7 @@ export function createWindowRelay({
     const target = findHostWindow(validateDestination(host));
     if (!target || target.sshKind !== 'ssh' || target.targetId !== targetId || !syncRemote) return false;
     const nativeHost = await hubWindows.evalIn(targetId, 'globalThis.sshRemote?.getState?.().then(state => state.currentHost)').catch(() => null);
-    if (nativeHost !== host) return false;
+    if (signal?.aborted || nativeHost !== host) return false;
     onProgress(host, 'sync');
     try {
       await setUpServer(host, targetId);
@@ -753,21 +754,26 @@ export function createWindowRelay({
 
   async function setUpServer(host, targetId) {
     if (prepareRemote) await prepareRemote(host);
+    signal?.throwIfAborted();
     // A failed Max install must not keep a server without proxy or Node from being restarted below.
     let syncError = null;
     const status = await syncRemote(host).catch(error => { syncError = error; return null; });
+    signal?.throwIfAborted();
     applyRemoteStatus(host, status, { clearMissing: true });
     if (status) statusCheckedAt.set(host, Date.now());
     broadcastRefresh();
     // A server started before the proxy or Node was set up (first connect, restored window) lacks them: restart it once.
     if (prepareRemote && restartStaleServer && !restartedHosts.has(host) && (await prepareRemote(host))?.stale > 0) {
+      signal?.throwIfAborted();
       restartedHosts.add(host);
       onProgress(host, 'restart');
       // Close the window first: a window left on a stopped server only shows an error, and native connect reuses it.
       await hubWindows.evalIn(targetId, 'globalThis.electronNative?.close?.()', { awaitPromise: false }).catch(() => {});
       await sleep(300);
       await hubWindows.pollNow?.().catch(() => {});
+      signal?.throwIfAborted();
       await restartStaleServer(host);
+      signal?.throwIfAborted();
       const local = findLocalWindow();
       if (local) {
         const restartConfigFile = colab?.configFor(host) || (!listLocalSshConfigHosts({ home }).some(c => c.alias === host) ? wslHosts?.configFor(host) : '') || tabsStore.list().find(tab => tab.host === host)?.configFile

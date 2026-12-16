@@ -701,7 +701,7 @@ test('sidebar shares one probe with the manager, skips paid or ambiguous hosts, 
     hidden: ['secret', 'deleted'], checks: { deleted: { status: 'online' }, paid: { status: 'off', message: 'private' } }
   }));
   const windows = aliases.map(host => ({ targetId: host, sshKind: 'ssh', sshHost: host })).filter(w => w.sshHost !== 'secret');
-  let finish;
+  let finish, probeSignal;
   const pending = new Promise(resolve => { finish = resolve; });
   await registerModule({
     registerRpc: (_, prefix, fn) => handlers.set(prefix, fn),
@@ -714,7 +714,8 @@ test('sidebar shares one probe with the manager, skips paid or ambiguous hosts, 
       list: () => windows,
       evalIn: async (_, expr) => { if (expr.includes('__agySshTabsRefresh')) broadcasts.push(expr); }
     },
-    sshExecute: async (_, args) => {
+    sshExecute: async (_, args, { signal }) => {
+      probeSignal = signal;
       calls.push(args.at(-2));
       await pending;
       const encoded = Buffer.from('OK\nGPU,A100,70,100,1000\nMEM,2000,500\n').toString('base64');
@@ -726,6 +727,8 @@ test('sidebar shares one probe with the manager, skips paid or ambiguous hosts, 
   const list = () => handlers.get('sshTabs.')({ method: 'sshTabs.list' }, local);
   const check = (host, automatic) => handlers.get('sshServers.')({ method: 'sshServers.check', host, automatic }, local);
   assert.deepEqual(hooks.get('window.purge')(['other']), ['other', 'agy-ssh-servers-collapsed']);
+  await handlers.get('sshTabs.')({ method: 'sshTabs.list' }, { sshKind: 'ssh', clientId: 'paid', resolveHost: async () => 'paid' });
+  assert.deepEqual(calls, []);
   await Promise.all([list(), list()]);
   const manual = check('gpu', false);
   finish();
@@ -739,6 +742,12 @@ test('sidebar shares one probe with the manager, skips paid or ambiguous hosts, 
   assert.equal(snapshot.checks.gpu.memPct, 75);
   assert.equal(snapshot.checks.paid.message, undefined);
   assert.equal(snapshot.checks.deleted, undefined);
+  const beforeUnload = readFileSync(join(f.root, 'ssh-servers.json'), 'utf8');
+  const inflight = check('gpu', false);
+  unload.splice(0).forEach(fn => fn());
+  await inflight;
+  assert.equal(probeSignal.aborted, true);
+  assert.equal(readFileSync(join(f.root, 'ssh-servers.json'), 'utf8'), beforeUnload);
   assert.equal(parseSshConfigHosts('Host *\n ProxyCommand paid\nHost gpu')[0].proxyCommand, true);
   assert.equal(parseSshConfigHosts('Include hosts/*.conf\nHost gpu')[0].proxyCommand, true);
 });

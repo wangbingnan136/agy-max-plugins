@@ -82,7 +82,11 @@ export async function registerModule(bus, ctx) {
     return customConfig ? { configFile: customConfig } : resolveSshWindowConfig(host, { userDataDir });
   };
   let installedBundle;
+  const lifecycle = new AbortController();
+  const { signal } = lifecycle;
+  bus.onUnload('ssh-remote', () => lifecycle.abort());
   const installRemoteMax = createRemoteMaxInstaller({
+    signal,
     execute: ctx.sshExecute,
     targetOf: parseSshTarget,
     configOf,
@@ -132,8 +136,10 @@ export async function registerModule(bus, ctx) {
   });
   const prepareRemote = async host => {
     const prep = await installRemoteMax.prepare(host);
+    signal.throwIfAborted();
     if (prep.google === 0) {
       egress ||= await startEgressProxy();
+      if (signal.aborted) { egress.close(); signal.throwIfAborted(); }
       const fresh = !tunnels.active(host);
       tunnels.ensure(host);
       // ExitOnForwardFailure ends the tunnel at once if the port is taken; give it a moment to come up.
@@ -145,6 +151,7 @@ export async function registerModule(bus, ctx) {
   // The window the user is looking at changes mid-connection (source, then the new server window), so tell all of them.
   let currentProgress = null;
   const reportProgress = (host, stage) => {
+    if (signal.aborted) return;
     if (stage !== 'done') currentProgress = { host, stage };
     else if (currentProgress?.host === host) currentProgress = null;
     const call = `globalThis.__agySshTabsProgress?.(${JSON.stringify({ host, stage })})`;
@@ -152,6 +159,7 @@ export async function registerModule(bus, ctx) {
   };
   const servers = createServerStore({ filePath: join(ctx.dataDir, 'ssh-servers.json') });
   const relay = createWindowRelay({
+    signal,
     hubWindows: ctx.hubWindows,
     tabsStore,
     hiddenHosts: () => servers.get().hidden,
@@ -220,13 +228,15 @@ export async function registerModule(bus, ctx) {
   // Keyed by window and server address: native Reconnect reuses the window, while a new server
   // (a fresh Colab runtime, a restarted service) listens on another port and needs Max again.
   const provisioned = new Map();
-  const provisionWindows = () => {
+  signal.addEventListener('abort', () => provisioned.clear(), { once: true });
+  const provisionWindows = (onlyTarget = '') => {
+    if (signal.aborted) return;
     const windows = ctx.hubWindows?.list() || [];
     const live = new Set(windows.filter(w => w.sshHost).map(w => w.targetId));
     for (const id of provisioned.keys()) if (!live.has(id)) provisioned.delete(id);
     for (const { sshHost, targetId, origin } of windows) {
       const key = JSON.stringify([sshHost, origin || '']);
-      if (!sshHost || provisioned.get(targetId) === key) continue;
+      if (!sshHost || (onlyTarget && targetId !== onlyTarget) || provisioned.get(targetId) === key) continue;
       provisioned.set(targetId, key);
       void relay.provision(sshHost, targetId).then(started => {
         // A window that was still loading is tried again on the next window change or list request.
@@ -251,9 +261,11 @@ export async function registerModule(bus, ctx) {
     const sourceTargetId = rpcCtx.clientId || '';
 
     if (request.method === 'sshTabs.list') {
-      provisionWindows();
+      signal.throwIfAborted();
+      if (rpcCtx.sshKind !== 'ssh') provisionWindows();
+      else if (sourceTargetId) provisionWindows(sourceTargetId);
       const snapshot = relay.snapshot(callerHost);
-      refreshOpenChecks();
+      if (rpcCtx.sshKind !== 'ssh') refreshOpenChecks();
       return { ...snapshot, progress: currentProgress, skillSyncs: [...activeSkillSyncs.values()], colabUsage, checks: checkSummaries(snapshot), localCpu: localCpu() };
     }
     if (request.method === 'sshTabs.switch') {
@@ -384,13 +396,11 @@ export async function registerModule(bus, ctx) {
   };
   const pendingChecks = new Map();
   const checkFresh = check => Date.now() - (check?.at || 0) < 300000;
-  let unloaded = false;
-  bus.onUnload('ssh-remote', () => { unloaded = true; });
   const checkServer = host => {
     if (pendingChecks.has(host)) return pendingChecks.get(host);
     const task = installRemoteMax.probe(host).then(parseServerProbe, probeFailure).then(result => {
       const check = { ...result, at: Date.now() };
-      if (!unloaded) {
+      if (!signal.aborted) {
         servers.saveCheck(host, check);
         relay.broadcastRefresh();
       }
@@ -451,7 +461,7 @@ export async function registerModule(bus, ctx) {
     offeredSkills.add(host);
     const { skills } = await skillSync.status(host);
     const missing = skills.filter(skill => skill.state === 'missing').length;
-    if (missing) await ctx.hubWindows.evalIn(targetId, `globalThis.__agySkillPrompt?.(${JSON.stringify({ host, missing, total: skills.length })})`, { awaitPromise: false });
+    if (missing && !signal.aborted) await ctx.hubWindows.evalIn(targetId, `globalThis.__agySkillPrompt?.(${JSON.stringify({ host, missing, total: skills.length })})`, { awaitPromise: false });
   };
 
   bus.registerRpc('ssh-remote', 'sshSkills.', async (request, rpcCtx) => {

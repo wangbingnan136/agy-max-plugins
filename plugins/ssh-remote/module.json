@@ -24,7 +24,16 @@
     "native-ssh-tabs.js"
   ],
   "clientGlobals": [
-    "__agyCreateSshProjects"
+    "__agyCreateSshProjects",
+    "__agySshTabsRefresh",
+    "__agyColabExpired",
+    "__agyOpenSkillSync",
+    "__agySkillPrompt",
+    "__agySkillSyncProgress",
+    "__agyOpenServerManager",
+    "__agySshTabsProgress",
+    "__agySshCleanupWarning",
+    "__agySshTabsUpgradeResult"
   ],
   "clientStage": "late",
   "clientOrder": 50,

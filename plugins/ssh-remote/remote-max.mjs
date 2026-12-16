@@ -257,7 +257,7 @@ const settingsDiffer = (remote, local) => Boolean(remote) && Object.entries(loca
   .some(([key, value]) => Object.hasOwn(remote, key) && JSON.stringify(remote[key]) !== JSON.stringify(value));
 
 export function createRemoteMaxInstaller({
-  targetOf, configOf, installedBundle, latestBundle, compareVersions, execute = execFileAsync, env = process.env, egressPort = REMOTE_EGRESS_PORT, localPlugins = null,
+  signal, targetOf, configOf, installedBundle, latestBundle, compareVersions, execute = execFileAsync, env = process.env, egressPort = REMOTE_EGRESS_PORT, localPlugins = null,
   // Colab hosts pin no host key (the generated config sends known_hosts to /dev/null).
   hostKeyArgs = () => ['-o', 'StrictHostKeyChecking=yes']
 }) {
@@ -265,6 +265,7 @@ export function createRemoteMaxInstaller({
   const ssh = env.ANTIGRAVITY_SSH_BIN || (process.platform === 'win32' ? 'ssh.exe' : 'ssh');
 
   async function run(host, mode, pkg, payload = {}, script = null) {
+    signal?.throwIfAborted();
     const { host: destination, port } = targetOf(host);
     const { configFile } = configOf(host);
     // Same ConnectTimeout as Antigravity's own ssh, so a slow host is never reported as off.
@@ -275,7 +276,7 @@ export function createRemoteMaxInstaller({
       + ' ' + mode + ' ' + quote(pkg?.version || '') + ' ' + quote(Buffer.from(JSON.stringify(payload)).toString('base64'));
     const remoteCommand = script ? `sh -s -- ${Number(payload.port)} ${mode}` : command;
     const timeout = mode === 'install' || mode === 'node' ? 900000 : mode === 'plugins' ? 300000 : mode === 'settings' || mode === 'restart' ? 60000 : script ? 30000 : 12000;
-    const query = execute(ssh, [...args, remoteCommand], { timeout, maxBuffer: 96 * 1024, windowsHide: true });
+    const query = execute(ssh, [...args, remoteCommand], { signal, timeout, maxBuffer: 96 * 1024, windowsHide: true });
     if (query.child?.stdin) {
       query.child.stdin.on('error', () => {});
       query.child.stdin.end(script ?? pkg?.bytes);
