@@ -1,3 +1,4 @@
+import { cpus } from 'node:os';
 import { readJsonSafe, writeJsonAtomic } from './window-relay.mjs';
 
 // Read-only status of one server in a single ssh call: GPUs, memory, disks, load and the newest Antigravity conversations.
@@ -97,5 +98,24 @@ export function createServerStore({ filePath }) {
     }),
     saveCheck: (host, result) => update(data => { data.checks[host] = result; }),
     muteSkillPrompt: host => update(data => { if (!data.skillPromptOff.includes(host)) data.skillPromptOff.push(host); })
+  };
+}
+
+// This computer's CPU use between two reads (the sidebar asks every 15 s), not the average since boot.
+// Windows that refresh together read within milliseconds, so the baseline only moves after a second of CPU time per core.
+export function createCpuMeter(readCpus = cpus) {
+  let last = null;
+  let pct = null;
+  return () => {
+    const list = readCpus();
+    const now = { idle: 0, total: 0 };
+    for (const { times } of list) {
+      now.idle += times.idle;
+      now.total += times.user + times.nice + times.sys + times.idle + times.irq;
+    }
+    if (last && now.total - last.total < 1000 * list.length) return pct;
+    if (last) pct = Math.round(100 * (1 - (now.idle - last.idle) / (now.total - last.total)));
+    last = now;
+    return pct;
   };
 }

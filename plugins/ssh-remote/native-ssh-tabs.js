@@ -10,7 +10,7 @@
     let loading = false;
     let hydrated = false;
     let switchingHost = null; // '' for local, '<host>' for ssh, null when idle
-    let data = { currentHost: '', localOpen: true, localEmail: '', tabs: [], availableHosts: [], colabUsage: null, checks: {}, hiddenCount: 0 };
+    let data = { currentHost: '', localOpen: true, localEmail: '', tabs: [], availableHosts: [], colabUsage: null, checks: {}, hiddenCount: 0, localCpu: null };
     let lowBalanceNotified = false;
 
     let popoverOpen = false;
@@ -513,7 +513,8 @@
             availableHosts: Array.isArray(res.availableHosts) ? res.availableHosts : [],
             colabUsage: res.colabUsage && Number.isFinite(res.colabUsage.balance) ? res.colabUsage : null,
             checks: res.checks && typeof res.checks === 'object' ? res.checks : {},
-            hiddenCount: Number(res.hiddenCount) || 0
+            hiddenCount: Number(res.hiddenCount) || 0,
+            localCpu: Number.isFinite(res.localCpu) ? res.localCpu : null
           };
           hydrated = true;
           const usage = data.colabUsage;
@@ -1544,7 +1545,12 @@
     function rowSub(row) {
       const uiText = env.uiText;
       const shown = progress && progress.host === row.host && Date.now() - progress.startedAt < 300000 ? progress : null;
-      if (row.local) return [h('span', { key: 's' }, maskEmail(data.localEmail) || uiText('这台电脑', 'This computer'))];
+      const meter = pct => h('span', { key: 'bar', className: 'agy-ssh-meter' }, h('i', { style: { width: `${Math.max(0, Math.min(100, Math.round(pct)))}%` }, 'data-hot': pct >= 80 ? '' : undefined }));
+      if (row.local) {
+        return Number.isFinite(data.localCpu)
+          ? [meter(data.localCpu), h('span', { key: 'v' }, `CPU ${data.localCpu}%`)]
+          : [h('span', { key: 's' }, uiText('这台电脑', 'This computer'))];
+      }
       if (shown || row.connecting || switchingHost === row.host) {
         const [, , zh, en] = shown ? PROGRESS_STAGES[shown.stage] : [];
         const seconds = shown ? Math.max(0, Math.round((Date.now() - shown.startedAt) / 1000)) : 0;
@@ -1557,7 +1563,6 @@
       const check = data.checks[row.host];
       if (check?.status === 'online') {
         const out = [];
-        const meter = pct => h('span', { key: 'bar', className: 'agy-ssh-meter' }, h('i', { style: { width: `${Math.max(0, Math.min(100, Math.round(pct)))}%` }, 'data-hot': pct >= 80 ? '' : undefined }));
         if (Number.isFinite(check.gpuUtil)) out.push(meter(check.gpuUtil), h('span', { key: 'v' }, `GPU ${check.gpuUtil}%`));
         else if (Number.isFinite(check.memPct)) out.push(meter(check.memPct), h('span', { key: 'v' }, uiText(`内存 ${check.memPct}%`, `RAM ${check.memPct}%`)));
         if (check.running) out.push(h('span', { key: 'r', className: 'agy-ssh-run' }, uiText(`${check.running} 在跑`, `${check.running} running`)));
@@ -1590,7 +1595,7 @@
         'data-off': off ? '' : undefined,
         'data-hi': highlighted ? '' : undefined,
         'aria-current': current ? 'true' : undefined,
-        title: row.local ? uiText('本机窗口', 'Local window') : [row.host, row.detail].filter(Boolean).join('\n'),
+        title: row.local ? [uiText('本机窗口', 'Local window'), maskEmail(data.localEmail)].filter(Boolean).join('\n') : [row.host, row.detail].filter(Boolean).join('\n'),
         onClick: pick,
         onKeyDown: ev => { if (ev.target === ev.currentTarget && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); pick(); } },
         onAuxClick: ev => {
@@ -2723,6 +2728,8 @@
       });
     };
     win?.addEventListener('focus', onWindowFocus);
+    // CPU and server numbers stay current while this window is on screen.
+    const refreshTimer = setInterval(() => { if (enabled && doc?.visibilityState !== 'hidden') void refreshData(); }, 15000);
     globalThis.__agySshTabsRefresh = () => { void refreshData(); };
     globalThis.__agyColabExpired = items => {
       if (!Array.isArray(items) || !items.length) return;
@@ -2858,6 +2865,7 @@
       skillSyncErrors.clear();
       skillSyncDoneListeners.clear();
       win?.removeEventListener('focus', onWindowFocus);
+      clearInterval(refreshTimer);
       doc?.removeEventListener?.('keydown', onKeyDown, true);
       try { overlayRoot?.unmount?.(); } catch {}
       removeOverlay();

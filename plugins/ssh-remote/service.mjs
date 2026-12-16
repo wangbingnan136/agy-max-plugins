@@ -2,7 +2,7 @@ import { lstatSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createSshTabsStore, createWindowRelay, listLocalSshConfigHosts, readRecentAppSshHosts } from './window-relay.mjs';
-import { createServerStore, parseServerProbe, probeFailure } from './servers.mjs';
+import { createCpuMeter, createServerStore, parseServerProbe, probeFailure } from './servers.mjs';
 import { createSkillSync } from './skills.mjs';
 import { createEgressTunnels, startEgressProxy } from './remote-egress.mjs';
 import { installSshKey, markSshConfig, probeHostKey } from './ssh-key.mjs';
@@ -235,7 +235,7 @@ export async function registerModule(bus, ctx) {
 
     if (request.method === 'sshTabs.list') {
       refreshOpenChecks();
-      return { ...relay.snapshot(callerHost), progress: currentProgress, skillSyncs: [...activeSkillSyncs.values()], colabUsage, checks: checkSummaries() };
+      return { ...relay.snapshot(callerHost), progress: currentProgress, skillSyncs: [...activeSkillSyncs.values()], colabUsage, checks: checkSummaries(), localCpu: localCpu() };
     }
     if (request.method === 'sshTabs.switch') {
       return relay.switchTo({
@@ -378,6 +378,8 @@ export async function registerModule(bus, ctx) {
     return out;
   };
   // Connected servers are reachable, so their numbers are refreshed every 5 minutes while any window asks for the list.
+  const localCpu = createCpuMeter();
+  localCpu(); // baseline now, so the first list call already has a number
   const refreshingChecks = new Set();
   const refreshOpenChecks = () => {
     const { checks } = servers.get();

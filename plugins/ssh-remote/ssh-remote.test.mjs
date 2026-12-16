@@ -212,7 +212,7 @@ test('native-ssh-tabs distinguishes Max-only, server-only, both, and up-to-date 
       window: { innerWidth: 1280, innerHeight: 800, addEventListener(k, fn) { listeners.set(k, fn); }, removeEventListener() {} },
       navigator: { userAgent: 'Antigravity/2.39.0' },
       __agyNativeAdapter: { version: '1.4.10' },
-      setTimeout, clearTimeout, Promise, Map, Set, Object, Array, Number, String, Boolean, Math, Date, Error, JSON
+      setTimeout, clearTimeout, setInterval, clearInterval, Promise, Map, Set, Object, Array, Number, String, Boolean, Math, Date, Error, JSON
     });
     vm.runInContext(source, ctx);
 
@@ -365,7 +365,7 @@ test('sidebar lists local first, shows GPU and running tasks, and switches with 
       document: doc,
       window: { innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {} },
       navigator: { userAgent: 'Antigravity/2.41.1' },
-      setTimeout, clearTimeout, Promise, Map, Set, Object, Array, Number, String, Boolean, Math, Date, Error, JSON, RegExp
+      setTimeout, clearTimeout, setInterval, clearInterval, Promise, Map, Set, Object, Array, Number, String, Boolean, Math, Date, Error, JSON, RegExp
     });
     vm.runInContext(source, ctx);
     const mod = ctx.__agyCreateSshProjects({
@@ -378,7 +378,7 @@ test('sidebar lists local first, shows GPU and running tasks, and switches with 
         requests.push({ method, params });
         if (method === 'sshTabs.list') {
           return {
-            ok: true, currentHost, localOpen: true, localEmail: '', hiddenCount: 3,
+            ok: true, currentHost, localOpen: true, localEmail: '', hiddenCount: 3, localCpu: 37,
             tabs: [{ host: 'gpu-box', open: true }],
             availableHosts: [{ host: 'idle-box', detail: 'a@10.0.0.2', open: false }, { host: 'gpu-box', detail: 'root@10.0.0.1', open: true }],
             checks: { 'gpu-box': { status: 'online', gpuUtil: 87, running: 2, at: Date.now() } }
@@ -397,6 +397,7 @@ test('sidebar lists local first, shows GPU and running tasks, and switches with 
   const rows = local.all(local.tree, n => n.props?.['data-testid'] === 'agy-ssh-row');
   assert.deepEqual(rows.map(row => row.props['data-host']), ['', 'gpu-box', 'idle-box']);
   assert.equal(rows[0].props['data-current'], 'true');
+  assert.match(local.text(rows[0]), /CPU 37%/);
   assert.match(local.text(rows[1]), /GPU 87%/);
   assert.match(local.text(rows[1]), /2 在跑/);
   assert.match(local.text(rows[2]), /a@10\.0\.0\.2/);
