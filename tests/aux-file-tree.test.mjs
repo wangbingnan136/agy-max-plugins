@@ -476,6 +476,26 @@ test('aux-file-tree edits text files inline, keeps CRLF, and asks before overwri
   assert.equal(findByTestId(tree, 'agy-ftree-preview-save').props.disabled, true);
 });
 
+test('aux-file-tree keeps the last opened file highlighted after returning to the tree', async () => {
+  const rootUri = 'file:///Users/test/demo';
+  const h = createAuxTreeHarness({
+    workspaceUri: rootUri,
+    requestHandler: async (method, payload) => {
+      if (method === 'workspace.listDir') return { ok: true, rootUri, rootName: 'demo', entries: ['main.py', 'index.js'].map(name => ({ name, relPath: name, uri: `${rootUri}/${name}`, isDirectory: false })) };
+      if (method === 'workspace.readFile') return { ok: true, kind: 'text', name: 'index.js', uri: payload.fileUri, size: 1, mtimeMs: 1, content: 'x' };
+      return { ok: true };
+    }
+  });
+  h.auxTree.sync({ enabled: true });
+  let tree = await h.render();
+  assert.deepEqual(findAllByTestId(tree, 'agy-ftree-file-row').map(r => r.props['data-selected']), [undefined, undefined]);
+  await findAllByTestId(tree, 'agy-ftree-file-row')[1].props.onClick();
+  tree = await h.render();
+  findByTestId(tree, 'agy-ftree-preview-back').props.onClick();
+  tree = await h.render();
+  assert.deepEqual(findAllByTestId(tree, 'agy-ftree-file-row').map(r => r.props['data-selected']), [undefined, 'true']);
+});
+
 test('aux-file-tree swaps local-app buttons for download in SSH windows', async () => {
   const rootUri = 'file:///root/proj';
   const preview = async ssh => {

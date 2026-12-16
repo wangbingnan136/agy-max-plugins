@@ -29,7 +29,7 @@
         .agy-ftree-scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
         .agy-ftree-row{width:100%;min-height:30px;padding-top:4px;padding-bottom:4px;padding-right:10px;border:0;border-radius:8px;background:transparent;color:var(--foreground);display:flex;align-items:center;gap:6px;font:inherit;font-size:12.5px;text-align:left;cursor:pointer;transition:background 120ms ease}
         .agy-ftree-row:hover,.agy-ftree-row:focus-visible{background:color-mix(in srgb,var(--secondary) 72%,transparent);outline:none}
-        .agy-ftree-row[data-selected="true"]{background:color-mix(in srgb,var(--primary) 13%,transparent);color:var(--primary);font-weight:600}
+        .agy-ftree-row[data-selected="true"]{background:color-mix(in srgb,var(--primary) 13%,transparent);font-weight:600}
         .agy-ftree-action-row{width:100%;padding:9px 12px;border:0;border-radius:10px;background:transparent;color:var(--foreground);display:flex;align-items:center;justify-content:space-between;gap:8px;font:inherit;font-size:13px;text-align:left;cursor:pointer;transition:background 120ms ease}
         .agy-ftree-action-row:hover,.agy-ftree-action-row:focus-visible{background:var(--secondary);outline:none}
         .agy-ftree-primary-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:34px;padding:0 15px;border:0;border-radius:10px;background:var(--primary);color:var(--primary-foreground,#ffffff);font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;transition:opacity 140ms ease,transform 120ms ease}
@@ -165,6 +165,8 @@
       const [loadingTree, setLoadingTree] = R.useState(false);
       const [treeError, setTreeError] = R.useState('');
       const [preview, setPreview] = R.useState(null);
+      // Last opened file, kept after "back" so the tree can still highlight it (the preview pane replaces the tree while open).
+      const [selectedUri, setSelectedUri] = R.useState('');
       const [loadingPreview, setLoadingPreview] = R.useState(false);
       const [draft, setDraft] = R.useState(null);
       const [saving, setSaving] = R.useState(false);
@@ -245,6 +247,7 @@
         previewSeqRef.current++;
         setLoadingPreview(false);
         setPreview(null);
+        setSelectedUri('');
         setDraft(null);
         setFilterQuery('');
         setSearchEntries(null);
@@ -336,6 +339,7 @@
           if (seq !== previewSeqRef.current || activeWsKeyRef.current !== reqWsKey) return;
           if (res?.ok) {
             setPreview(res);
+            setSelectedUri(res.uri || fileUri);
             setDraft(null);
             setChoosingFolder(false);
           }
@@ -419,7 +423,7 @@
               role: 'treeitem',
               'aria-expanded': entry.isDirectory ? isOpen : undefined,
               'data-testid': entry.isDirectory ? 'agy-ftree-dir-row' : 'agy-ftree-file-row',
-              'data-selected': !entry.isDirectory && preview && uriKey(preview.uri) === uriKey(entry.uri) ? 'true' : undefined,
+              'data-selected': !entry.isDirectory && selectedUri && uriKey(selectedUri) === uriKey(entry.uri) ? 'true' : undefined,
               className: 'agy-ftree-row',
               style: { paddingLeft: `${padLeft}px` },
               title: entry.relPath,
@@ -450,6 +454,7 @@
             type: 'button',
             role: 'treeitem',
             'data-testid': node.isDirectory ? 'agy-ftree-dir-row' : 'agy-ftree-file-row',
+            'data-selected': !node.isDirectory && selectedUri && node.uri && uriKey(selectedUri) === uriKey(node.uri) ? 'true' : undefined,
             className: 'agy-ftree-row',
             style: { paddingLeft: `${padLeft}px` },
             title: node.relPath,

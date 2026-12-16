@@ -28,6 +28,7 @@
     let failedHost = ''; // last server whose connection failed; its tab dot turns red until the next attempt
 
     const STRIP_H = 36; // Mac traffic lights sit at y=12, so 36px keeps them centred in the strip.
+    const SRV_PANEL_W = 580; // Shared by the panel CSS and its right-edge clamp so they cannot drift apart.
     const NATIVE_CAPTION_H = 30; // Antigravity's default Windows caption-button height.
     const appVersion = (typeof navigator !== 'undefined' && navigator.userAgent?.match(/Antigravity\/(\d+(?:\.\d+)+)/)?.[1]) || '';
     const maxVersion = () => String(globalThis.__agyNativeAdapter?.version || '');
@@ -135,7 +136,9 @@
           .agy-ssh-strip, .agy-ssh-popover, .agy-ssh-dialog, .agy-ssh-ctx-menu {
             -webkit-backdrop-filter: none !important;
             backdrop-filter: none !important;
-            background: var(--card, var(--background)) !important;
+            background: var(--popover, var(--card, var(--background))) !important;
+            /* Theme surfaces can be translucent (Optics wallpapers), so force the same tone fully opaque. */
+            background: rgb(from var(--popover, var(--card, var(--background))) r g b / 1) !important;
           }
         }
         .agy-ssh-strip[data-mac="true"] { padding-left: 84px; }
@@ -425,7 +428,10 @@
           overflow-y: auto;
           border-radius: 22px;
           border: 0.5px solid var(--border);
-          background: var(--card, var(--background));
+          /* --card is ~70% opaque under Optics wallpapers; the near-opaque popover tone plus blur keeps chat text from bleeding through. */
+          background: var(--popover, var(--card, var(--background)));
+          -webkit-backdrop-filter: blur(24px) saturate(180%);
+          backdrop-filter: blur(24px) saturate(180%);
           color: var(--foreground);
           box-shadow: 0 24px 64px rgba(0, 0, 0, 0.28);
           font-size: 12.5px;
@@ -528,7 +534,7 @@
         .agy-skill-progress-track { height: 5px; border-radius: 999px; background: color-mix(in srgb, var(--primary, #0071ec) 18%, transparent); overflow: hidden; }
         .agy-skill-progress-fill { height: 100%; border-radius: 999px; background: var(--primary, #0071ec); transition: width 0.25s ease; }
         .agy-ssh-chip[data-state="different"] { color: color-mix(in srgb, var(--warning, #ff9500) 80%, var(--foreground)); background: color-mix(in srgb, var(--warning, #ff9500) 15%, transparent); }
-        .agy-srv-panel { width: min(580px, 94vw); max-height: calc(100vh - ${STRIP_H + 24}px); overflow-y: auto; box-sizing: border-box; padding: 16px; gap: 12px; }
+        .agy-srv-panel { width: min(${SRV_PANEL_W}px, 94vw); max-height: calc(100vh - ${STRIP_H + 24}px); overflow-y: auto; box-sizing: border-box; padding: 16px; gap: 12px; }
         .agy-srv-panel-head { display: flex; align-items: center; justify-content: space-between; font-size: 14.5px; }
         .agy-srv { display: flex; flex-direction: column; gap: 10px; font-size: 12.5px; color: var(--foreground); }
         .agy-srv-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -1746,7 +1752,7 @@
               role: 'dialog',
               'aria-label': uiText('服务器管理', 'Servers'),
               'data-testid': 'agy-srv-panel',
-              style: { top: `${STRIP_H + 6}px`, left: `${Math.min(Math.max(12, managerRect.left - 8), Math.max(12, (win?.innerWidth || 1280) - 576))}px` },
+              style: { top: `${STRIP_H + 6}px`, left: `${Math.min(Math.max(12, managerRect.left - 8), Math.max(12, (win?.innerWidth || 1280) - SRV_PANEL_W - 16))}px` },
               onKeyDown: ev => { if (ev.key === 'Escape') { managerRect = null; emit(); } }
             },
               h('div', { className: 'agy-srv-panel-head' },
