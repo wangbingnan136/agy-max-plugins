@@ -476,6 +476,40 @@ test('aux-file-tree edits text files inline, keeps CRLF, and asks before overwri
   assert.equal(findByTestId(tree, 'agy-ftree-preview-save').props.disabled, true);
 });
 
+test('aux-file-tree keeps the last opened file highlighted after returning to the tree', async () => {
+  const rootUri = 'file:///Users/test/demo';
+  const h = createAuxTreeHarness({
+    workspaceUri: rootUri,
+    requestHandler: async (method, payload) => {
+      if (method === 'workspace.listDir') return { ok: true, rootUri, rootName: 'demo', entries: ['main.py', 'index.js'].map(name => ({ name, relPath: name, uri: `${rootUri}/${name}`, isDirectory: false })) };
+      if (method === 'workspace.readFile') return payload.fileUri.endsWith('main.py') ? { ok: false } : { ok: true, kind: 'text', name: 'index.js', uri: payload.fileUri, size: 1, mtimeMs: 1, content: 'x' };
+      if (method === 'workspace.searchFiles') return { entries: ['index.js', 'src/index.js'].map(relPath => ({ name: 'index.js', relPath, uri: `${rootUri}/${relPath}`, isDirectory: false })) };
+      return { ok: true };
+    }
+  });
+  const selection = tree => Object.fromEntries(findAllByTestId(tree, 'agy-ftree-file-row').map(r => [r.props.title, r.props['data-selected']]));
+  h.auxTree.sync({ enabled: true });
+  let tree = await h.render();
+  assert.deepEqual(selection(tree), { 'main.py': undefined, 'index.js': undefined });
+  await findAllByTestId(tree, 'agy-ftree-file-row')[1].props.onClick();
+  tree = await h.render();
+  findByTestId(tree, 'agy-ftree-preview-back').props.onClick();
+  tree = await h.render();
+  assert.deepEqual(selection(tree), { 'main.py': undefined, 'index.js': 'true' });
+
+  // A failed read keeps the previous highlight.
+  await findAllByTestId(tree, 'agy-ftree-file-row')[0].props.onClick();
+  tree = await h.render();
+  assert.deepEqual(selection(tree), { 'main.py': undefined, 'index.js': 'true' });
+
+  // Search results mark the same file by URI, not a same-named file in another folder.
+  findByTestId(tree, 'agy-ftree-filter').props.onChange({ target: { value: 'index' } });
+  await h.render();
+  await new Promise(r => setTimeout(r, 140));
+  tree = await h.render();
+  assert.deepEqual(selection(tree), { 'index.js': 'true', 'src/index.js': undefined });
+});
+
 test('aux-file-tree swaps local-app buttons for download in SSH windows', async () => {
   const rootUri = 'file:///root/proj';
   const preview = async ssh => {
@@ -776,6 +810,8 @@ test('aux-file-tree ignores stale search and preview responses arriving out of o
   // 3. In-flight preview from repo-a must not open after switching to repo-b.
   findByTestId(tree, 'agy-ftree-preview-back').props.onClick();
   tree = await h.render();
+  // Back in the tree, only the file whose preview won is highlighted, not the stale slow.txt.
+  assert.deepEqual(findAllByTestId(tree, 'agy-ftree-file-row').map(r => r.props['data-selected']), [undefined, 'true']);
   findAllByTestId(tree, 'agy-ftree-file-row')[0].props.onClick();
   assert.equal(readWaiters.length, 3);
   h.setConversation('conv-b', repoB);
@@ -791,6 +827,8 @@ test('aux-file-tree ignores stale search and preview responses arriving out of o
   });
   tree = await h.render();
   assert.equal(findByTestId(tree, 'agy-ftree-preview'), null);
+  // repo-b has files with the same names; none of them inherits repo-a's highlight.
+  assert.deepEqual(findAllByTestId(tree, 'agy-ftree-file-row').map(r => r.props['data-selected']), [undefined, undefined]);
 });
 
 test('aux-file-tree re-reads the root and open folders on refresh and every 10 s while shown', async () => {

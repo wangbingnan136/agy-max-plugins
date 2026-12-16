@@ -1249,7 +1249,8 @@
           + `${on} :is([data-testid="agent-response"],[data-markdown-root]) pre{background:color-mix(in srgb,var(--sidebar) 70%,var(--card))!important;border:1px solid color-mix(in srgb,var(--primary) 16%,var(--border))!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.06)}`
           + `${on} ::selection{background:${mix('var(--primary)', 28)};color:var(--foreground)}`
           // Frosted menus and companion drawer (prevent nested menu double-borders inside bordered popups in light themes).
-          + `${on} [role="menu"]{background:${mix('var(--popover)', 88)}!important;backdrop-filter:blur(18px) saturate(1.3)}`
+          // The frosted menu is skipped under "reduce transparency" so menus keep their own opaque fallback.
+          + `@media (prefers-reduced-transparency:no-preference){${on} [role="menu"]{background:${mix('var(--popover)', 88)}!important;backdrop-filter:blur(18px) saturate(1.3)}}`
           + `${on}:not(.dark) :is([data-testid="model-selector-panel"],[data-testid="context-menu-popup"],[data-testid="context-menu-submenu-popup"])>[role="menu"]{border:0!important;box-shadow:none!important}`
           + `${on} .pt-companion-drawer{background:${mix('var(--card)', 86)}!important;backdrop-filter:blur(20px) saturate(1.25)}`
         );

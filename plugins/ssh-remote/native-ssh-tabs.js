@@ -92,7 +92,9 @@
           .agy-ssh-popover, .agy-ssh-dialog, .agy-ssh-ctx-menu {
             -webkit-backdrop-filter: none !important;
             backdrop-filter: none !important;
-            background: var(--card, var(--background)) !important;
+            background: var(--popover, var(--card, var(--background))) !important;
+            /* Theme surfaces can be translucent (Optics wallpapers), so force the same tone fully opaque. */
+            background: rgb(from var(--popover, var(--card, var(--background))) r g b / 1) !important;
           }
         }
         .agy-ssh-tab-pin { display: inline-flex; color: var(--muted-foreground); opacity: 0.7; }
@@ -352,7 +354,10 @@
           overflow-y: auto;
           border-radius: 22px;
           border: 0.5px solid var(--border);
-          background: var(--card, var(--background));
+          /* --card is ~70% opaque under Optics wallpapers; the near-opaque popover tone plus blur keeps chat text from bleeding through. */
+          background: var(--popover, var(--card, var(--background)));
+          -webkit-backdrop-filter: blur(24px) saturate(180%);
+          backdrop-filter: blur(24px) saturate(180%);
           color: var(--foreground);
           box-shadow: 0 24px 64px rgba(0, 0, 0, 0.28);
           font-size: 12.5px;
