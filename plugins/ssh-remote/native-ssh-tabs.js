@@ -1752,7 +1752,8 @@
               role: 'dialog',
               'aria-label': uiText('服务器管理', 'Servers'),
               'data-testid': 'agy-srv-panel',
-              style: { top: `${STRIP_H + 6}px`, left: `${Math.min(Math.max(12, managerRect.left - 8), Math.max(12, (win?.innerWidth || 1280) - SRV_PANEL_W - 16))}px` },
+              // Clamped in CSS against the panel's real width, so it stays on-screen when the window is resized while open.
+              style: { top: `${STRIP_H + 6}px`, left: `max(12px, min(${managerRect.left - 8}px, calc(100vw - min(${SRV_PANEL_W}px, 94vw) - 16px)))` },
               onKeyDown: ev => { if (ev.key === 'Escape') { managerRect = null; emit(); } }
             },
               h('div', { className: 'agy-srv-panel-head' },

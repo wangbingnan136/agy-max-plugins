@@ -165,8 +165,8 @@
       const [loadingTree, setLoadingTree] = R.useState(false);
       const [treeError, setTreeError] = R.useState('');
       const [preview, setPreview] = R.useState(null);
-      // Last opened file, kept after "back" so the tree can still highlight it (the preview pane replaces the tree while open).
-      const [selectedUri, setSelectedUri] = R.useState('');
+      // Last opened file and its workspace, kept after "back" so the tree can still highlight it (the preview pane replaces the tree while open).
+      const [selected, setSelected] = R.useState(null);
       const [loadingPreview, setLoadingPreview] = R.useState(false);
       const [draft, setDraft] = R.useState(null);
       const [saving, setSaving] = R.useState(false);
@@ -247,7 +247,7 @@
         previewSeqRef.current++;
         setLoadingPreview(false);
         setPreview(null);
-        setSelectedUri('');
+        setSelected(null);
         setDraft(null);
         setFilterQuery('');
         setSearchEntries(null);
@@ -339,7 +339,7 @@
           if (seq !== previewSeqRef.current || activeWsKeyRef.current !== reqWsKey) return;
           if (res?.ok) {
             setPreview(res);
-            setSelectedUri(res.uri || fileUri);
+            setSelected({ ws: reqWsKey, uri: res.uri || fileUri });
             setDraft(null);
             setChoosingFolder(false);
           }
@@ -411,6 +411,8 @@
         setExpandedDirs(next);
       };
 
+      const isSelected = uri => Boolean(uri && selected && selected.ws === activeWsKey && uriKey(selected.uri) === uriKey(uri));
+
       const renderLazyTree = (relPath = '', depth = 0) => {
         const cached = dirCache.get(dirKey(activeWsUri, relPath));
         const list = cached?.entries || [];
@@ -423,7 +425,7 @@
               role: 'treeitem',
               'aria-expanded': entry.isDirectory ? isOpen : undefined,
               'data-testid': entry.isDirectory ? 'agy-ftree-dir-row' : 'agy-ftree-file-row',
-              'data-selected': !entry.isDirectory && selectedUri && uriKey(selectedUri) === uriKey(entry.uri) ? 'true' : undefined,
+              'data-selected': !entry.isDirectory && isSelected(entry.uri) ? 'true' : undefined,
               className: 'agy-ftree-row',
               style: { paddingLeft: `${padLeft}px` },
               title: entry.relPath,
@@ -454,7 +456,7 @@
             type: 'button',
             role: 'treeitem',
             'data-testid': node.isDirectory ? 'agy-ftree-dir-row' : 'agy-ftree-file-row',
-            'data-selected': !node.isDirectory && selectedUri && node.uri && uriKey(selectedUri) === uriKey(node.uri) ? 'true' : undefined,
+            'data-selected': !node.isDirectory && isSelected(node.uri) ? 'true' : undefined,
             className: 'agy-ftree-row',
             style: { paddingLeft: `${padLeft}px` },
             title: node.relPath,
