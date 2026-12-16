@@ -9,7 +9,7 @@ const nativeUiSource = readFileSync(coreUrl('lib/native-ui.js'), 'utf8');
 const telemetryClientSource = readFileSync(new URL('../plugins/telemetry/telemetry-client.js', import.meta.url), 'utf8');
 
 // A tiny host: one composer card, one model selector, and RPC replies the client understands.
-function harness() {
+function harness({ requests = [], cacheDropRates } = {}) {
   const calls = [];
   const hookMarks = [];
   let observerCb = null;
@@ -44,7 +44,7 @@ function harness() {
     useSyncExternalStore: (_sub, get) => get()
   };
   const Simple = ({ children }) => h('div', null, children);
-  const settings = { enabled: true, language: 'en', contextRing: true, composerCachePill: false, speedStats: false, composerQuota: false, stallHintMinutes: 0, timing: false, progress: false, overviewQuota: false, subagentTelemetry: false };
+  const settings = { enabled: true, language: 'en', contextRing: true, composerCachePill: Boolean(cacheDropRates), speedStats: false, composerQuota: false, stallHintMinutes: 0, timing: false, progress: false, overviewQuota: false, subagentTelemetry: false };
   const context = vm.createContext({
     document, location: { pathname: '/c/conv-1', search: '' }, navigator: { userAgent: 'Antigravity/2.40.0' },
     MutationObserver: class { constructor(cb) { observerCb = cb; } observe() {} disconnect() {} },
@@ -82,7 +82,7 @@ function harness() {
       calls.push(req.method);
       let reply = {};
       if (req.method === 'settings.get') reply = { ...settings };
-      else if (req.method === 'state') reply = { conversationId: 'conv-1', contextWindow: { usedPercent: 42, usedTokens: 84000, maxTokens: 200000, categories: [] }, telemetry: {}, turns: [], requests: [] };
+      else if (req.method === 'state') reply = { conversationId: 'conv-1', contextWindow: { usedPercent: 42, usedTokens: 84000, maxTokens: 200000, categories: [] }, telemetry: {}, turns: [], requests, cacheDropRates };
       else if (req.method === 'quota.observe') reply = { estimates: [] };
       queueMicrotask(() => context.__agyPowertoolsReceive?.(req.id, reply));
     }
@@ -385,3 +385,84 @@ async function verifyPassiveQuotaSync(legacyCore) {
 
 test('telemetry merges live quota, stays idle-quiet, and holds transient Eligibility Check errors', () => verifyPassiveQuotaSync(false));
 test('telemetry retains the same behavior when the core lacks the new quota helpers', () => verifyPassiveQuotaSync(true));
+
+test('opening a conversation directly shows cache costs before loading the dashboard', async t => {
+  const now = Date.now();
+  const requests = [0, 1].map(i => ({
+    id: String(i), conversationId: 'conv-1', model: 'Gemini 4 Carbon', timestampMs: now - (i ? 3000 : 33000),
+    inputTokens: i ? 100000 : 5000, cacheReadTokens: i ? 0 : 95000
+  }));
+  const h = harness({ requests, cacheDropRates: [{ model: 'gemini-4-carbon', input: 4, cache: 0.2 }] });
+  Object.assign(h.context.__agyDashboard, await import('../plugins/telemetry/lib/cache.mjs'));
+  for (const source of [busSource, telemetryClientSource, nativeUiSource]) vm.runInContext(source, h.context);
+  t.after(() => h.context.__agyPowertools.dispose());
+  await new Promise(resolve => setImmediate(resolve));
+  const card = find(latestStrip(h.rendered), 'agy-cache-drop-attribution');
+  assert.ok(card);
+  assert.match(JSON.stringify(card), /0\.38/);
+  assert.equal(h.calls.includes('dashboard'), false);
+});
+
+test('telemetry hot update with the older chat route supplements zero-cost replies once per input stamp', async t => {
+  const h = harness();
+  Object.assign(h.context.__agyDashboard, await import('../plugins/telemetry/lib/cache.mjs'));
+  const settings = { ...h.context.__agyInitialSettings, speedStats: true };
+  const turn = { id: 'one', model: 'Gemini 4 Carbon', timestampMs: Date.now() - 1000, inputTokens: 100000 };
+  const data = { conversationId: 'conv-1', _inputStamp: 'one', contextWindow: { categories: [] }, telemetry: {}, requests: [turn], turns: [], costUsd: 0 };
+  h.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    h.calls.push(req.method);
+    let reply = {};
+    if (req.method === 'settings.get') reply = settings;
+    if (req.method === 'state') reply = { ...data };
+    if (req.method === 'telemetry.state') {
+      assert.equal(req.payload.metricsOnly, true);
+      reply = { conversationId: 'conv-1', costUsd: 0.40, modelCacheTtls: {}, cacheDropRates: [], _stamp: 'new' };
+    }
+    queueMicrotask(() => h.context.__agyPowertoolsReceive?.(req.id, reply));
+  };
+  for (const source of [busSource, telemetryClientSource, nativeUiSource]) vm.runInContext(source, h.context);
+  t.after(() => h.context.__agyPowertools.dispose());
+  await new Promise(resolve => setImmediate(resolve));
+  h.intervalFn();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.calls.filter(c => c === 'telemetry.state').length, 1);
+  const stats = find(latestStrip(h.rendered), 'agy-session-stats');
+  assert.match(JSON.stringify(stats), /0\.40/);
+});
+
+for (const switchAccount of [false, true]) {
+  test('late quota replies cannot overwrite a newer refresh' + (switchAccount ? ' after switching accounts' : ''), async t => {
+    const { context } = harness();
+    const pending = [], observed = [];
+    let email = 'a@example.test';
+    context.__agyNativeAdapter.capabilities = () => ({ email });
+    context.__agyNativeAdapter.retrieveUserQuotaSummary = () => new Promise(resolve => {
+      pending.push((fraction, fetchedAtMs) => resolve({ fetchedAtMs, response: { groups: [{
+        displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: fraction }]
+      }] } }));
+    });
+    const host = context.__agyPowertoolsHost;
+    context.__agyPowertoolsHost = raw => {
+      const { method, payload } = JSON.parse(raw);
+      if (method === 'quota.observe') observed.push([payload.accountKey, payload.groups[0].buckets[0].remainingFraction]);
+      host(raw);
+    };
+    for (const source of [busSource, telemetryClientSource, nativeUiSource]) vm.runInContext(source, context);
+    t.after(() => context.__agyPowertools.dispose());
+    const dashboard = context.__agyModuleBus.getService('dashboard');
+    const older = dashboard.refreshAccount(false);
+    await new Promise(resolve => setImmediate(resolve));
+    if (switchAccount) email = 'b@example.test';
+    const newer = dashboard.refreshAccount(true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(pending.length, 2);
+    pending[1](0.35, 2000);
+    await newer;
+    pending[0](0.9, 1000);
+    await older;
+    assert.equal(dashboard.account().groups[0].buckets[0].remainingFraction, 0.35);
+    assert.equal(dashboard.accountFetchedAt(), 2000);
+    assert.deepEqual(observed, [[email, 0.35]]);
+  });
+}

@@ -13,14 +13,16 @@ import {
   formatResetCountdown,
   formatCompactCountdown,
   accountInitials,
-  lowQuotaAlerts,
-  mergeQuotaGroupsByWindow,
-  shouldSyncQuotaSummary
+  lowQuotaAlerts
 } from '@agy-max/core-src/lib/account-helpers.mjs';
 import { createAccountsStore } from '@agy-max/core-src/lib/accounts.mjs';
 import { createQuotaTracker } from '../plugins/telemetry/lib/quota.mjs';
 
 import { coreUrl } from '../scripts/core-path.mjs';
+
+// v1.6.0 supports the same plugin API but predates the core's quota helpers and idle
+// write suppression. Its client fallback is exercised in telemetry-client.test.mjs.
+const legacyCore = JSON.parse(readFileSync(coreUrl('package.json'), 'utf8')).version === '1.6.0';
 function createFakeVault(initial = {}) {
   const slots = new Map(Object.entries(initial));
   const hashOf = v => `H_${String(v)}`;
@@ -1496,7 +1498,9 @@ test('low quota alerts fire once per window and reset cycle, skipping disabled b
   assert.deepEqual(lowQuotaAlerts(groups, 0, new Set(), now), [], '0 turns alerts off');
 });
 
-test('accounts.mjs and quota.mjs skip idle disk rewrites when material state is unchanged and flush on demand', () => {
+test('core accounts.mjs skips idle disk rewrites when material state is unchanged', {
+  skip: legacyCore && 'core account write suppression was added in v1.6.1'
+}, () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-idle-write-'));
   try {
     let clock = 1_700_000_000_000;
@@ -1523,8 +1527,15 @@ test('accounts.mjs and quota.mjs skip idle disk rewrites when material state is 
     clock += 5_000;
     store.syncActive({ email: 'idle@example.com', name: 'Idle User', groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.7, resetTimeMs: clock + 3600_000 }] }] });
     assert.notEqual(statSync(acctPath).mtimeMs, baselineMtime, 'material quota change writes accounts.json');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
-    // quota.mjs skips rewriting quota-samples.json when only lastAt advances, then persists on flush()
+test('quota.mjs defers idle heartbeats until flush', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-idle-quota-'));
+  try {
+    const clock = 1_700_000_015_000;
     const tracker = createQuotaTracker(dir);
     const qPath = join(dir, 'quota-samples.json');
     const reqs = [{ model: 'gemini-4-neon', timestampMs: clock - 60_000, inputTokens: 1000, cacheReadTokens: 0, outputTokens: 500 }];
@@ -1547,7 +1558,10 @@ test('accounts.mjs and quota.mjs skip idle disk rewrites when material state is 
   }
 });
 
-test('mergeQuotaGroupsByWindow preserves weekly while overlaying live 5h, and shouldSyncQuotaSummary enforces consumption-driven zero-idle gating', () => {
+test('mergeQuotaGroupsByWindow preserves weekly while overlaying live 5h, and shouldSyncQuotaSummary enforces consumption-driven zero-idle gating', {
+  skip: legacyCore && 'core quota helpers were added in v1.6.1'
+}, async () => {
+  const { mergeQuotaGroupsByWindow, shouldSyncQuotaSummary } = await import('@agy-max/core-src/lib/account-helpers.mjs');
   const now = 1_700_000_000_000;
   const baseGroups = [
     {

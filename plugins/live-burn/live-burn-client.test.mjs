@@ -669,6 +669,25 @@ test('layer 1 model fallback uses lastModelByCid (LRU 32) when generator metadat
 // 4. 1 + 2 + 4 dedup, degraded protection, stale cleanup & cache-drop crit + combo
 // ---------------------------------------------------------------------------
 
+test('a changed rate reprices an already settled request without counting it twice', t => {
+  const { createLiveBurn } = loadFactoryInVm();
+  const engine = createLiveBurn({ options: () => ({ enabled: true, liveBurnEnabled: true }), hasModule: () => true });
+  t.after(() => engine.dispose());
+  const now = Date.now();
+  const update = input => engine.ingestDashboard({ updatedAtMs: now - 1000, requests: [],
+    pricing: { rates: [{ model: 'gemini-4-neon', input, cache: 0.15, output: 15 }] } });
+  update(3);
+  engine.ingestState('meter', { requests: [{ id: 'one', model: 'gemini-4-neon', status: 'success',
+    timestampMs: now, inputTokens: 100000, costUsd: 0.3 }] });
+  const view = () => engine.getDebugState()._helpers.computeMergedView({ baseSummary: { requests: [], cost: 0 }, preset: 'today' }, now);
+  assert.equal(view().totalCost, 0.3);
+  update(7);
+  assert.equal(view().totalCost, 0.7);
+  assert.equal(view().reqCount, 1);
+  update(2);
+  assert.equal(view().totalCost, 0.2);
+});
+
 test('1+2+4 deduplicates on dashboard reconciliation, ignores _degraded snapshots, and detects cache-drop crits + combo', () => {
   const { createLiveBurn } = loadFactoryInVm();
   const now = Date.now();

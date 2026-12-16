@@ -99,6 +99,13 @@ test('agy-fast renders its own settings group with the moved toggle', () => {
   const bus = ctx.__agyModuleBus;
   const group = bus.listSettingsGroups().find(spec => spec.moduleId === 'agy-fast');
   assert.ok(group);
+  const warnings = [];
+  bus.runHookSync('host.ready', null, { kit: { notify: () => message => warnings.push(message), uiText: title => title } });
+  bus.runHookSync('agy-fast.cleanup', null, { message: 'original preserved' });
+  assert.equal(warnings[0].message, 'original preserved');
+  bus.runHookSync('host.dispose');
+  bus.runHookSync('agy-fast.cleanup', null, { message: 'obsolete' });
+  assert.equal(warnings.length, 1);
   const h = (type, props, ...children) => ({ type, props: props || {}, children });
   const kit = { h, text: value => value, env: { options: () => ({}) } };
   const ctxSettings = {

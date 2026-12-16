@@ -94,10 +94,9 @@ export async function registerModule(bus, ctx = {}) {
     importCoreLib('database.mjs'),
     importCoreLib('analytics.mjs')
   ]);
-  // Model prices belong to the stats plugin; without it the meter still runs but cannot price requests.
-  const pricingApi = ctx.use?.('pricing') || {};
-  const createPricingStore = pricingApi.createPricingStore || (() => ({ get: () => ({ rates: [] }) }));
-  const estimateCost = pricingApi.estimateCost || (() => 0);
+  // Providers can be installed, upgraded or removed while the meter stays loaded.
+  let pricingApi;
+  let pricingGeneration = 0;
 
   const dataDir = typeof ctx.dataDir === 'string' && ctx.dataDir ? ctx.dataDir : '';
   const pricingPath = dataDir ? join(dataDir, 'pricing.json') : '';
@@ -107,20 +106,19 @@ export async function registerModule(bus, ctx = {}) {
   let pricingCache = null;
   let timelineCache = null;
 
-  function getRates() {
-    const stamp = fileStamp(pricingPath);
+  function getRates(stamp) {
+    if (!pricingApi?.createPricingStore) return [];
     if (pricingCache && pricingCache.stamp === stamp) return pricingCache.rates;
     if (!pricingStore) {
       const storeDir = dataDir || join(ctx.pluginRoot || '.', '__live_burn_readonly_defaults__');
-      pricingStore = createPricingStore(storeDir, { fetcher: null });
+      pricingStore = pricingApi.createPricingStore(storeDir, { fetcher: null });
     }
     const rates = pricingStore.get()?.rates || [];
     pricingCache = { stamp, rates };
     return rates;
   }
 
-  function getTimeline() {
-    const stamp = fileStamp(timelinePath);
+  function getTimeline(stamp) {
     if (timelineCache && timelineCache.stamp === stamp) return timelineCache.entries;
     const entries = stamp === 'missing' ? [] : readAccountTimeline(timelinePath);
     timelineCache = { stamp, entries };
@@ -142,16 +140,27 @@ export async function registerModule(bus, ctx = {}) {
     const clientStamps = request?.stamps && typeof request.stamps === 'object' ? request.stamps : null;
     const sinceMs = typeof request?.sinceMs === 'number' && Number.isFinite(request.sinceMs) ? request.sinceMs : null;
 
+    const provider = ctx.use?.('pricing') || null;
+    if (provider !== pricingApi) {
+      if (pricingApi !== undefined) pricingGeneration++;
+      pricingApi = provider;
+      pricingStore = pricingCache = null;
+    }
+    const priceStamp = fileStamp(pricingPath);
+    const timelineStamp = fileStamp(timelinePath);
+    const metadata = pricingGeneration || priceStamp !== 'missing' || timelineStamp !== 'missing'
+      ? `|pricing:${pricingGeneration}:${priceStamp}|timeline:${timelineStamp}` : '';
     let rates = null;
     let timeline = null;
 
     for (const cid of ids) {
       const dbPath = join(ctx.appDir, 'conversations', `${cid}.db`);
-      const stamp = databaseStamp(dbPath);
-      if (stamp === '|') {
+      const dbStamp = databaseStamp(dbPath);
+      if (dbStamp === '|') {
         items[cid] = { unchanged: true, stamp: '' };
         continue;
       }
+      const stamp = dbStamp + metadata;
       if (clientStamps && typeof clientStamps[cid] === 'string' && clientStamps[cid] === stamp) {
         items[cid] = { unchanged: true, stamp };
         continue;
@@ -179,12 +188,12 @@ export async function registerModule(bus, ctx = {}) {
 
       let requests = [];
       if (latest.length) {
-        if (rates === null) rates = getRates();
-        if (timeline === null) timeline = getTimeline();
+        if (rates === null) rates = getRates(priceStamp);
+        if (timeline === null) timeline = getTimeline(timelineStamp);
         requests = latest.map(r => ({
           ...r,
           accountEmail: r?.accountEmail || lookupEmailAt(timeline, r?.timestampMs),
-          costUsd: estimateCost(r, rates)
+          costUsd: pricingApi?.estimateCost?.(r, rates) ?? null
         }));
       }
 

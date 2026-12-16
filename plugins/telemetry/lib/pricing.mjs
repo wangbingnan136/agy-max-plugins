@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createProxyFetcher } from '@agy-max/core/proxy.mjs';
+import { activeTelemetryRate } from './cache.mjs';
+export { modelKey, pricingKey } from './cache.mjs';
 const SOURCE = 'https://aistudio.google.com/docs/pricing';
 const verifiedAt = '2026-11-19';
 // Official Standard API prices, USD per million tokens. Output includes thinking.
@@ -81,45 +83,6 @@ const partnerBaseline=[
   { model: 'o3', input: 2, output: 8, cache: 0.5 },
   { model: 'gpt-oss-120b', input: 0.8, output: 2.4, cache: 0.1 }
 ].map(r=>({source:PARTNER_SOURCE,verifiedAt,...r}));
-export function modelKey(label) { return String(label||'').toLowerCase().replace(/\([^)]*\)/g,'').trim().replace(/\s+/g,'-').replace(/(claude-(?:opus|sonnet|haiku|fable)-\d+)\.(\d+)/,'$1-$2'); }
-export function pricingKey(request) {
-  const raw = String(request?.model || '').trim();
-  if (/^(?:gemini[\s-]*)?nano[\s-]*banana[\s-]*3(?:\b|[-_])/i.test(raw)) return 'gemini-nano-banana-3';
-  if (/^(?:gemini[\s-]*)?nano[\s-]*banana[\s-]*2[.-]1(?:\b|[-_])/i.test(raw)) return 'gemini-nano-banana-2.1';
-  if (/^(?:gemini[\s-]*)?nano[\s-]*banana[\s-]*2[\s-]*lite(?:\b|[-_])/i.test(raw)) return 'gemini-3.1-flash-lite-image';
-  if (/^(?:gemini[\s-]*)?nano[\s-]*banana[\s-]*2(?:\b|[-_])/i.test(raw)) return 'gemini-3.1-flash-image';
-  if (/^(?:gemini[\s-]*)?nano[\s-]*banana[\s-]*pro(?:\b|[-_])/i.test(raw)) return 'gemini-3-pro-image';
-  if (/^(?:gemini[\s-]*)?nano[\s-]*banana(?:\b|[-_])/i.test(raw)) return 'gemini-2.5-flash-image';
-  if (/^gemini-flash-worker-agy$/i.test(raw)) return 'gemini-4-hydrogen';
-  if (/^gemini-(?:4-)?neon-worker-agy$/i.test(raw)) return 'gemini-4-neon';
-  if (/^gemini-pro-(?:default|agent|b)$/i.test(raw)) return 'gemini-3.1-pro';
-  if (/^gemini-3-flash-(?:[abd]|agent)$/i.test(raw)) return 'gemini-3.5-flash';
-  if (/^gemini-3-flash-c$/i.test(raw)) return 'gemini-3-flash';
-  if (/^gemini-3\.8-flash-n$/i.test(raw)) return 'gemini-3.8-flash';
-  if (/^gemini-3\.7-flash-safety-le$/i.test(raw)) return 'gemini-3.7-flash';
-  if (/orchestrator/i.test(raw)) {
-    if (request?.role === 'execution' && /^orchestrator\b/i.test(raw)) return 'gemini-4-hydrogen';
-    const claude = raw.match(/(?:claude[\s-]*)?(opus|sonnet|haiku|fable)[\s-]*(\d+)(?:[.-](\d+))?/i);
-    if (claude) return `claude-${claude[1].toLowerCase()}-${claude[2]}${claude[3] ? `-${claude[3]}` : ''}`;
-    const gFlash = raw.match(/gemini[\s-]*(\d+(?:\.\d+)?)[\s-]*flash/i);
-    if (gFlash) return `gemini-${gFlash[1]}-flash`;
-    if (/helix/i.test(raw)) return 'gemini-4-helix';
-    if (/hydrogen/i.test(raw)) return 'gemini-4-hydrogen';
-    if (/neon/i.test(raw)) return 'gemini-4-neon';
-    if (/argon/i.test(raw)) return 'gemini-4-argon';
-    if (/carbon/i.test(raw)) return 'gemini-4-carbon';
-    if (request?.role === 'execution') return 'gemini-4-hydrogen';
-    return 'gemini-4-carbon';
-  }
-  const flashLow = raw.match(/^gemini[\s-]*(3\.[678])[\s-]*flash[\s-]*(?:\(\s*low\s*\)|-low)$/i);
-  if (flashLow) return `gemini-${flashLow[1]}-flash-low`;
-  if (/^gemini[\s-]*3\.5[\s-]*flash[\s-]*(?:\(\s*extra[\s-]*low\s*\)|-extra-low)$/i.test(raw)) return 'gemini-3.5-flash-extra-low';
-  const bareClaude = raw.match(/^(opus|sonnet|haiku|fable)[\s-]+(\d+)(?:[.-](\d+))?(?:\b|\s|\()/i);
-  if (bareClaude) return `claude-${bareClaude[1].toLowerCase()}-${bareClaude[2]}${bareClaude[3] ? `-${bareClaude[3]}` : ''}`;
-  const codename = raw.match(/^gemini-(hydrogen|neon|helix)(?=-|$)/i);
-  if (codename) return `gemini-4-${codename[1].toLowerCase()}`;
-  return modelKey(raw);
-}
 function normalizeImageResolution(value, modelRaw = '') {
   const probe = String(value || '').trim().toLowerCase() || (String(modelRaw || '').match(/(?:^|[-_\s(])(8k|4k|2k|1k|0\.5k|8192|4096|2048|1024|512)(?:px)?(?=$|[-_\s)])/i)?.[1]?.toLowerCase() || '');
   if (!probe) return '';
@@ -131,22 +94,7 @@ function normalizeImageResolution(value, modelRaw = '') {
   return '';
 }
 export function estimateCost(request, rates) {
-  if (!request || !Array.isArray(rates) || !rates.length) return null;
-  const key = pricingKey(request);
-  if (!key) return null;
-  let rate = rates.find(r => r && key === r.model);
-  if (!rate) {
-    let bestLen = -1;
-    for (const r of rates) {
-      if (r && typeof r.model === 'string' && key.startsWith(r.model + '-') && r.model.length > bestLen) {
-        rate = r;
-        bestLen = r.model.length;
-      }
-    }
-  }
-  if (!rate) return null;
-  const date = Number.isFinite(request.timestampMs) ? new Date(request.timestampMs).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
-  const active = rate.until && date >= rate.until ? rate.next : rate;
+  const active = activeTelemetryRate(request, rates);
   if (!active || ![active.input, active.output, active.cache].every(Number.isFinite)) return null;
   const inputTokens = Number(request.inputTokens) || 0;
   const cacheReadTokens = Number(request.cacheReadTokens) || 0;

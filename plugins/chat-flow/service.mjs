@@ -119,8 +119,9 @@ export async function registerModule(bus, ctx) {
     };
   });
 
-  // The conversation state the window polls belongs to this plugin: goals and enrichment live here.
-  bus.registerRpc('chat-flow', 'state', async (request, rpcCtx) => {
+  // The bus uses the first matching route. Check the dedicated provider at dispatch time:
+  // hot reload can move it behind us, and unloading it must restore standalone chat.
+  bus.registerRpc('chat-flow', method => method === 'state' && !bus.canHandleRpc('telemetry.state'), async (request, rpcCtx) => {
     const sshHost = await rpcCtx.resolveHost();
     if (rpcCtx.sshKind === 'ssh' && !sshHost) throw new Error('SSH 远端主机解析中，请稍候重试');
     return { ...await readConversationState(bus, ctx, request, sshHost), costUsd: 0 };

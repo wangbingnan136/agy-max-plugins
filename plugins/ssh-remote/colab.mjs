@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { homedir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
-import { ensureMaxKey } from './ssh-key.mjs';
+import { ensureMaxKey, markSshConfig } from './ssh-key.mjs';
 import { COLAB_IDLE_PROBE, createColabIdleClock } from './colab-idle.mjs';
 import { COLAB_RCLONE_CHECK, COLAB_RCLONE_FLUSH, COLAB_RCLONE_MOUNT, RCLONE_REMOTE, colabRcloneConfig } from './colab-rclone.mjs';
 import { COLAB_WORKSPACE_PREP } from './colab-workspace.mjs';
@@ -112,7 +112,7 @@ export function renderColabSshConfig({ hosts, configPath, storePath, colabPath, 
       ''
     );
   }
-  return lines.join('\n');
+  return markSshConfig(lines.join('\n'));
 }
 
 function readJson(file, fallback) {

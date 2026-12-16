@@ -619,3 +619,46 @@ test('liveBurn.sessionDelta filters sinceMs by billedAt (timestampMs + durationM
     s.clean();
   }
 });
+
+test('a running meter acquires and releases the pricing service even with unchanged SQLite data', async t => {
+  const s = makeSandbox();
+  const bus = createHookBus();
+  t.after(async () => { await bus.clear(); s.clean(); });
+  writeConversationDb(s.convDir, 'conv-hot', [{ requestId: 'r', timestampSec: 1797292800, inputTokens: 100000, cacheReadTokens: 0, outputTokens: 0 }]);
+  let provider = null;
+  await registerModule(bus.scope('live-burn'), { ...s, use: () => provider });
+  const read = async stamp => (await bus.dispatchRpc('liveBurn.sessionDelta', {
+    conversationIds: ['conv-hot'], stamps: { 'conv-hot': stamp }
+  }, {})).reply.items['conv-hot'];
+  const first = await read();
+  assert.equal(first.requests[0].costUsd, null);
+  provider = pricingApi;
+  const second = await read(first.stamp);
+  assert.equal(second.requests[0].costUsd, 0.3);
+  assert.equal((await read(second.stamp)).unchanged, true);
+  provider = null;
+  assert.equal((await read(second.stamp)).requests[0].costUsd, null);
+});
+
+test('pricing and timeline changes each invalidate a matching session stamp without a database write', async t => {
+  const sandbox = makeSandbox();
+  const bus = createHookBus();
+  t.after(async () => { await bus.clear(); sandbox.clean(); });
+  writeConversationDb(sandbox.convDir, 'meter', [{ requestId: 'one', timestampSec: 1797292800, inputTokens: 100000, cacheReadTokens: 0, outputTokens: 0 }]);
+  await registerModule(bus.scope('live-burn'), { ...sandbox, use: () => pricingApi });
+  const read = async stamp => (await bus.dispatchRpc('liveBurn.sessionDelta', {
+    conversationIds: ['meter'], stamps: { meter: stamp }
+  }, {})).reply.items.meter;
+  const initial = await read();
+  assert.equal(initial.requests[0].costUsd, 0.3);
+  const file = join(sandbox.dataDir, 'pricing.json');
+  writeFileSync(file, JSON.stringify({ rates: [{ model: 'gemini-4-neon', input: 7, cache: 0.15, output: 15 }] }));
+  const repriced = await read(initial.stamp);
+  assert.equal(repriced.requests[0].costUsd, 0.7);
+  writeFileSync(join(sandbox.dataDir, 'account-timeline.json'), JSON.stringify([{ email: 'new@example.test', sinceMs: 1 }]));
+  const attributed = await read(repriced.stamp);
+  assert.equal(attributed.requests[0].accountEmail, 'new@example.test');
+  assert.equal((await read(attributed.stamp)).unchanged, true);
+  rmSync(file);
+  assert.equal((await read(attributed.stamp)).requests[0].costUsd, 0.3);
+});

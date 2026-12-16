@@ -1,13 +1,13 @@
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createSshTabsStore, createWindowRelay, listLocalSshConfigHosts, readRecentAppSshHosts } from './window-relay.mjs';
 import { createServerStore, parseServerProbe, probeFailure } from './servers.mjs';
 import { createSkillSync } from './skills.mjs';
 import { createEgressTunnels, startEgressProxy } from './remote-egress.mjs';
-import { installSshKey, probeHostKey } from './ssh-key.mjs';
-import { createColab } from './colab.mjs';
-import { createWslHosts } from './wsl-hosts.mjs';
+import { installSshKey, markSshConfig, probeHostKey } from './ssh-key.mjs';
+import { createColab, findColabCli, renderColabSshConfig } from './colab.mjs';
+import { createWslHosts, renderWslSshConfig } from './wsl-hosts.mjs';
 
 export async function registerModule(bus, ctx) {
   const importCoreLib = name => import(`@agy-max/core/${name}`);
@@ -64,8 +64,9 @@ export async function registerModule(bus, ctx) {
   });
 
   // Settings that change what Max does on the server (prompt rules, hooks) on top of the exportable UI ones.
-  const remoteSettingKeys = [...portableSettingKeys(), 'enabled', 'stageUpdates', 'efficientIO', 'pragmaticCoding'];
   const localRemoteSettings = () => {
+    // The set changes as other plugins load and unload.
+    const remoteSettingKeys = [...portableSettingKeys(), 'enabled', 'stageUpdates', 'efficientIO', 'pragmaticCoding'];
     const current = ctx.settings?.get?.() || {};
     return Object.fromEntries(remoteSettingKeys.filter(key => Object.hasOwn(current, key)).map(key => [key, current[key]]));
   };
@@ -102,7 +103,11 @@ export async function registerModule(bus, ctx) {
     localPlugins: () => (typeof ctx.pluginBundles === 'function' ? ctx.pluginBundles() : [])
   });
   // shortcut: settings are pushed when a server window opens, not on every local change; push on settings change if users ask.
-  const syncRemote = (host, options = {}) => installRemoteMax(host, { ...options, settings: localRemoteSettings() });
+  const syncRemote = async (host, options = {}) => {
+    const status = await installRemoteMax(host, { ...options, settings: localRemoteSettings() });
+    for (const issue of status.settingsErrors || []) ctx.log?.(`已跳过远端插件 ${issue.id} 的设置。 ${issue.error}`);
+    return status;
+  };
 
   // Hosts that cannot reach Google directly borrow this desktop's network: the local Antigravity can, by definition.
   const sshTargetArgs = host => {
@@ -534,11 +539,27 @@ export async function registerModule(bus, ctx) {
   });
 }
 
-function readCredentialIndex(path) {
-  try { return JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')); }
-  catch (error) {
-    if (error?.code === 'ENOENT') return null;
-    throw new Error(`无法读取凭据索引 ${path}，请检查文件后重试`, { cause: error });
+function removeGeneratedConfig(ctx, kind, legacy, warnings) {
+  if (!ctx.home) return;
+  const dir = join(ctx.home, '.ssh');
+  const file = join(dir, 'agy-max-' + kind + '.conf');
+  try {
+    if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) return;
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return;
+    if (stat.isFile()) {
+      const content = readFileSync(file, 'utf8');
+      const header = kind === 'wsl' ? '# Managed by Antigravity Max for local Windows WSL hosts.' : '# Written by Antigravity Max for Google Colab runtimes; edits are overwritten.';
+      const unsigned = content.replace(/# agy-max sha256 [a-f0-9]{64}\n$/, '');
+      if (content.startsWith(header + '\n') && (markSshConfig(unsigned) === content ||
+        (content === unsigned && legacy(file, join(dir, 'agy-max_ed25519')) === markSshConfig(content)))) {
+        unlinkSync(file);
+        return;
+      }
+    }
+    warnings.push('已保留无法确认归属或已修改的文件 ' + file);
+  } catch (error) {
+    warnings.push('未能撤销 SSH 配置 ' + file + ' ' + error.message);
   }
 }
 
@@ -547,11 +568,69 @@ const removeSucceeded = (res, kind) => res?.ok === true || res?.status === 'miss
 
 // On purge, delete exactly the secrets whose ids live in the SSH indexes this plugin owns.
 export async function uninstallModule(ctx, { purgeData } = {}) {
-  if (!purgeData) return {};
   const failures = [];
+  const warnings = [];
+  const keep = new Set();
   let removed = 0;
-  const hosts = readCredentialIndex(join(ctx.dataDir, 'ssh-projects', 'hosts.json'))?.hosts;
-  const hostIds = hosts && typeof hosts === 'object' && !Array.isArray(hosts) ? Object.keys(hosts) : [];
+  const object = value => value && typeof value === 'object' && !Array.isArray(value);
+  const readIndex = (name, valid, fallback) => {
+    try {
+      const file = join(ctx.dataDir, name);
+      const stat = lstatSync(file, { throwIfNoEntry: false });
+      if (!stat) return fallback;
+      if (!stat.isFile()) throw Error('文件类型异常');
+      const value = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+      if (!valid(value)) throw Error('数据格式异常');
+      return value;
+    } catch {
+      const error = '无法读取 ' + name + '，已保留文件，请修复后重试';
+      keep.add(name.split('/')[0]);
+      warnings.push(error);
+      if (purgeData && (name === 'colab-hosts.json' || name === 'ssh-projects/hosts.json')) {
+        failures.push({ kind: 'credential-index', id: name, error });
+      }
+      return fallback;
+    }
+  };
+  const colab = readIndex('colab-hosts.json', value => Array.isArray(value?.hosts)
+    && value.hosts.every(item => typeof item?.alias === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(item.alias)), { hosts: [] });
+  const sessions = readIndex('colab-sessions.json', object, {});
+  const wslHosts = readIndex('wsl-hosts.json', value => object(value?.hosts), { hosts: {} }).hosts;
+  const active = Object.values(sessions).some(Boolean) || keep.has('colab-sessions.json') || colab.hosts.some(item => item.allocationPending);
+  if (active) {
+    for (const name of ['colab-hosts.json', 'colab-sessions.json', 'colab-ssh.log']) keep.add(name);
+    warnings.push('Colab 尚未确认关机，可能继续消耗配额。已保留会话和主机记录，请在 Colab 管理会话中确认或重装插件后安全关机。');
+  } else {
+    removeGeneratedConfig(ctx, 'colab', (configPath, keyPath) => renderColabSshConfig({
+      hosts: colab.hosts, configPath, keyPath, endpoints: sessions, colabPath: findColabCli({ home: ctx.home }),
+      storePath: join(ctx.dataDir, 'colab-sessions.json'), logPath: join(ctx.dataDir, 'colab-ssh.log')
+    }), warnings);
+  }
+  removeGeneratedConfig(ctx, 'wsl', (file, keyPath) => {
+    const hosts = Object.entries(wslHosts).map(([alias, value]) => ({ ...value, alias }));
+    const systemExe = (process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows') + '\\System32\\wsl.exe';
+    return renderWslSshConfig({ hosts, keyPath, dataDir: ctx.dataDir, wslExe: lstatSync(systemExe, { throwIfNoEntry: false }) ? systemExe : 'wsl.exe' });
+  }, warnings);
+  const report = async () => {
+    if (failures.length) {
+      keep.add('ssh-projects');
+      keep.add('colab-hosts.json');
+    }
+    const result = purgeData ? { credentialFailures: failures, keepDataFiles: [...keep], credentialRemoved: removed } : {};
+    if (warnings.length) {
+      result.warnings = warnings;
+      const message = warnings.join('\n');
+      ctx.log?.(message);
+      try {
+        const target = ctx.hubWindows?.list?.().find(win => !win.sshHost);
+        if (target) await ctx.hubWindows.evalIn(target.targetId, `globalThis.__agySshCleanupWarning?.(${JSON.stringify(message)})`, { timeout: 1500 });
+      } catch {}
+    }
+    return result;
+  };
+  if (!purgeData) return report();
+  const hosts = readIndex('ssh-projects/hosts.json', value => object(value?.hosts), { hosts: {} }).hosts;
+  const hostIds = Object.keys(hosts);
   if (hostIds.length) {
     try {
       const { createSshCredentialVault } = await import('./lib/ssh-vault.mjs');
@@ -569,8 +648,19 @@ export async function uninstallModule(ctx, { purgeData } = {}) {
       failures.push(...hostIds.map(id => ({ kind: 'ssh-host', id, error: String(error?.message || error) })));
     }
   }
-  const aliases = (readCredentialIndex(join(ctx.dataDir, 'colab-hosts.json'))?.hosts || [])
-    .map(host => host?.alias).filter(alias => typeof alias === 'string' && alias);
+  const aliases = colab.hosts.map(host => host.alias);
+  // Only remove per-host files for aliases this plugin actually recorded.
+  for (const [kind, names] of [['wsl', Object.keys(wslHosts)], ['colab', active ? [] : aliases]]) {
+    for (const name of names) {
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(name)) continue;
+      try { unlinkSync(join(ctx.dataDir, kind + '-known-' + name)); }
+      catch (err) {
+        if (err.code === 'ENOENT') continue;
+        keep.add(kind + '-hosts.json');
+        warnings.push('无法清理 ' + kind + '-known-' + name + '，已保留对应索引');
+      }
+    }
+  }
   if (aliases.length) {
     try {
       const vault = ctx.vault || (await import('@agy-max/core/credential-vault.mjs')).createCredentialVault({ home: ctx.home });
@@ -587,10 +677,5 @@ export async function uninstallModule(ctx, { purgeData } = {}) {
       failures.push(...aliases.map(alias => ({ kind: 'colab-signin', id: alias, error: String(error?.message || error) })));
     }
   }
-  return {
-    credentialFailures: failures,
-    // Index files are kept when a secret could not be deleted, so it is not orphaned.
-    keepDataFiles: failures.length ? ['ssh-projects', 'colab-hosts.json'] : [],
-    credentialRemoved: removed
-  };
+  return report();
 }

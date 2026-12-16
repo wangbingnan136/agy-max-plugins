@@ -255,22 +255,31 @@
       doc.head.appendChild(styleEl);
     }
 
+    async function saveAside(method, params) {
+      const result = await env.request?.(method, params);
+      if (result?.ok !== true) throw new Error(result?.error || ui('侧边对话保存失败', 'Side chat was not saved'));
+    }
+
+    async function persistArchive(sqId, archived) {
+      await saveAside('chatTree.setAsideArchived', { conversationId: sqId, archived: Boolean(archived) });
+      if (archived) archivedSet.add(sqId);
+      else archivedSet.delete(sqId);
+    }
+
+    async function persistDelete(sqId, parentId) {
+      await saveAside('chatTree.deleteAside', { conversationId: sqId, parentConversationId: parentId || '' });
+      deletedSet.add(sqId);
+      archivedSet.delete(sqId);
+      delete btwMetaMap[sqId];
+    }
+
     function pushAdapterState() {
       const prevSync = inStoreSync;
       inStoreSync = true;
       try {
         env.adapter?.setBtwPersistenceHooks?.({
-          onArchiveAside: (sqId, archived) => {
-            if (archived) archivedSet.add(sqId);
-            else archivedSet.delete(sqId);
-            return env.request?.('chatTree.setAsideArchived', { conversationId: sqId, archived: Boolean(archived) });
-          },
-          onDeleteAside: (sqId, parentId) => {
-            deletedSet.add(sqId);
-            archivedSet.delete(sqId);
-            delete btwMetaMap[sqId];
-            return env.request?.('chatTree.deleteAside', { conversationId: sqId, parentConversationId: parentId || '' });
-          }
+          onArchiveAside: persistArchive,
+          onDeleteAside: persistDelete
         });
         env.adapter?.setBtwTreeState?.({
           foldedIds: [...foldedSet],
@@ -782,12 +791,10 @@
       const parentId = snap.parentByChild?.[sqId] || btwMetaMap[sqId]?.parentId || '';
       const nextArch = Boolean(archived), wasArchived = archivedSet.has(sqId);
       try {
-        if (nextArch) archivedSet.add(sqId);
-        else archivedSet.delete(sqId);
         await env.adapter?.archiveBtwConversation?.(sqId, nextArch);
+        await persistArchive(sqId, nextArch);
         if (nextArch) closeRightSideQuestionTab(sqId, parentId);
         pushAdapterState();
-        await env.request?.('chatTree.setAsideArchived', { conversationId: sqId, archived: nextArch }).catch(() => {});
         scheduleDecorate();
         env.notify?.({
           title: nextArch
@@ -815,14 +822,14 @@
       if (!sqId) return false;
       const snap = env.adapter?.btwTreeSnapshot?.() || {};
       const parentId = snap.parentByChild?.[sqId] || btwMetaMap[sqId]?.parentId || '';
+      let saved = false;
       try {
+        // Persist first. A rejected write must leave the native conversation intact.
+        await persistDelete(sqId, parentId);
+        saved = true;
         closeRightSideQuestionTab(sqId, parentId);
-        deletedSet.add(sqId);
-        archivedSet.delete(sqId);
-        delete btwMetaMap[sqId];
         await env.adapter?.deleteBtwConversation?.(sqId, parentId);
         pushAdapterState();
-        await env.request?.('chatTree.deleteAside', { conversationId: sqId, parentConversationId: parentId }).catch(() => {});
         scheduleDecorate();
         env.notify?.({
           title: ui('已删除侧边对话', 'Deleted side chat'),
@@ -831,7 +838,9 @@
         return true;
       } catch (err) {
         env.notify?.({
-          title: ui('删除侧边对话失败', 'Failed to delete side chat'),
+          title: saved
+            ? ui('已保存删除记录，客户端同步失败，请刷新', 'Deletion saved, refresh to sync the client')
+            : ui('删除侧边对话失败', 'Failed to delete side chat'),
           message: err?.message || '',
           tag: 'agy-btw-delete-err'
         });

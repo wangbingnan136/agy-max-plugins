@@ -1069,7 +1069,7 @@
         return false;
       }
     };
-    let winBlurred = false;
+    let winBlurred = doc?.hasFocus?.() === false;
     const isWindowHidden = () => Boolean(doc?.hidden || winBlurred);
 
     const effectiveMotionLevel = () => {

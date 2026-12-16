@@ -1,6 +1,6 @@
 {
   "id": "i18n",
-  "version": "3.0.1",
+  "version": "3.0.2",
   "coreApi": 4,
   "order": 40,
   "defaultInstalled": true,
@@ -35,7 +35,8 @@
   "clientGlobals": [
     "__agyLocalization",
     "__agyI18n",
-    "__agyJaLocale"
+    "__agyJaLocale",
+    "__agyKoLocale"
   ],
   "clientTeardown": [
     "globalThis.__agyLocalization?.dispose()"

@@ -138,3 +138,27 @@ test('the README lists exactly the core files plugins may import, so the standar
   const listed = [...table.matchAll(/`([a-z0-9-]+\.mjs)`/g)].map(m => m[1]).sort();
   assert.deepEqual(listed, [...PUBLIC].sort());
 });
+
+test('plugins changed since the latest release have a higher version', t => {
+  const git = (...args) => spawnSync('git', args, { cwd: dirname(PLUGINS_DIR), encoding: 'utf8' });
+  const base = git('describe', '--tags', '--abbrev=0', '--match', 'plugins-*', 'HEAD').stdout?.trim();
+  if (!base) return t.skip('No release tag in this checkout');
+  const changed = git('diff', '--name-only', base, '--', 'plugins');
+  const added = git('ls-files', '--others', '--exclude-standard', '--', 'plugins');
+  assert.equal(changed.status, 0, changed.stderr);
+  assert.equal(added.status, 0, added.stderr);
+  const files = (changed.stdout + added.stdout).split('\n').filter(file => file && !file.endsWith('.test.mjs') && !/^plugins\/[^/]+\/tests\//.test(file));
+  const ids = new Set(files.map(file => file.split('/')[1]));
+  for (const id of ids) {
+    const path = join(PLUGINS_DIR, id, 'module.json');
+    if (!existsSync(path)) continue;
+    const old = git('show', base + ':plugins/' + id + '/module.json');
+    if (old.status !== 0) continue; // New plugin.
+    const prior = JSON.parse(old.stdout).version;
+    const next = JSON.parse(readFileSync(path, 'utf8')).version;
+    const current = next.split('.').map(Number);
+    const previous = prior.split('.').map(Number);
+    const index = current.findIndex((n, i) => n !== previous[i]);
+    assert.ok(index >= 0 && current[index] > previous[index], id + ' must advance past ' + prior + ' from ' + base);
+  }
+});

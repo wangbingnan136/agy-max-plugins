@@ -1,6 +1,6 @@
 {
   "id": "telemetry",
-  "version": "3.0.1",
+  "version": "3.0.2",
   "coreApi": 4,
   "order": 10,
   "defaultInstalled": true,
@@ -36,7 +36,12 @@
     "pricing.json",
     "fx-rate.json",
     "quota-samples.json",
-    "account-timeline.json"
+    "account-timeline.json",
+    "quota-prior-caps.json",
+    "remote-quota",
+    "safety-usage.json",
+    "usage-events-index-v2.json.gz",
+    "usage-events-index-v2-cli.json.gz"
   ],
   "clientStages": {
     "calendar-vendor.js": "early",

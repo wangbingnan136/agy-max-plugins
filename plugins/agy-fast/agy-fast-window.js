@@ -1,6 +1,12 @@
 (() => {
   const bus = globalThis.__agyModuleBus;
   if (!bus) return;
+  let host;
+  bus.onHook('host.ready', 'agy-fast', (_, { kit }) => { host = kit; });
+  bus.onHook('host.dispose', 'agy-fast', () => { host = null; });
+  bus.onHook('agy-fast.cleanup', 'agy-fast', (_, { message }) => {
+    host?.notify?.()?.({ title: host.uiText('agy-fast 卸载提示', 'Managed agy-fast cleanup'), message });
+  });
   bus.registerSettingsGroup('agy-fast', {
     id: 'agy-fast',
     order: 90,

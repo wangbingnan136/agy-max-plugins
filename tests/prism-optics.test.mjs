@@ -1430,3 +1430,14 @@ test('composerBeamGlow pauses CSS animation on window blur/hidden and cleans up 
   optics.dispose();
   assert.equal(root.getAttribute('data-agy-optics-paused'), null);
 });
+
+test('optics starts paused when injected into a visible window that is already blurred', () => {
+  const m = createMockEnv({ dark: true });
+  m.document.hasFocus = () => false;
+  const optics = m.context.__agyCreateOptics({ options: () => ({ enabled: true, motionLevel: 'standard', composerBeamGlow: true }) });
+  const paused = () => m.document.documentElement.getAttribute('data-agy-optics-paused');
+  assert.equal(paused(), '1');
+  m.window.dispatchEvent({ type: 'focus' });
+  assert.equal(paused(), null);
+  optics.dispose();
+});

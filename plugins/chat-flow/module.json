@@ -1,6 +1,6 @@
 {
   "id": "chat-flow",
-  "version": "3.0.1",
+  "version": "3.0.2",
   "coreApi": 4,
   "order": 20,
   "defaultInstalled": true,
@@ -41,7 +41,8 @@
     "ai-providers.json",
     "thinking-translate-cache.json",
     "hd-paste",
-    "doc-compact"
+    "doc-compact",
+    "pasted-text"
   ],
   "settingsKeys": [
     "compact",

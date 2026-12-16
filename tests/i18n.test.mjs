@@ -685,3 +685,28 @@ test('English pass-through disconnects MutationObserver and restores tracked tra
   assert.equal(proseNode.nodeValue, 'Settings');
   loc.dispose();
 });
+
+test('Swarm uses the same locale on first attach and subsequent sync, including language packs', async t => {
+  const { createHookBus } = await import('@agy-max/core-src/packages/core/hook-bus.mjs');
+  const { registerModule } = await import('../plugins/i18n/service.mjs');
+  const bus = createHookBus();
+  t.after(() => bus.clear());
+  let language = 'ja';
+  await registerModule(bus.scope('i18n'), { marketplaceTranslator: {}, settings: { get: () => ({ language }) } });
+  const [target] = bus.runSync('window.extraTargets', []);
+  for (language of ['ja', 'ko', 'yue', 'zh-CN', 'zh-TW', 'en']) {
+    const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+    const context = vm.createContext({ document, NodeFilter: { SHOW_TEXT: 4 }, MutationObserver: class { observe() {} disconnect() {} } });
+    const page = await target.attach({ send: async (method, params) => {
+      if (method === 'Runtime.evaluate') vm.runInContext(params.expression, context);
+      return {};
+    } });
+    assert.equal(context.__agyLocalization.language, language);
+    await page.sync({ enabled: false, language });
+    assert.equal(context.__agyLocalization.language, 'en');
+    await page.sync({ language });
+    assert.equal(context.__agyLocalization.language, language);
+    if (['ja', 'ko'].includes(language)) assert.notEqual(context.__agyI18n.t('Conversations', language), 'Conversations');
+    await page.dispose();
+  }
+});

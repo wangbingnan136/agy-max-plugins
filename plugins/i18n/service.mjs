@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { PLUGIN_SETTINGS } from './settings.mjs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -14,13 +15,16 @@ export async function registerModule(bus, ctx) {
   });
 
   // Antigravity's Swarm board is a separate iframe that no window script reaches: translate its DOM too.
-  const i18nScript = readFileSync(new URL('./native-i18n.js', import.meta.url), 'utf8');
+  const i18nScript = ['ja-locale.js', 'ko-locale.js', 'native-i18n.js']
+    .map(file => readFileSync(new URL(file, import.meta.url), 'utf8')).join('\n');
+  const swarmLanguage = settings => settings?.enabled !== false && PLUGIN_SETTINGS.validate('language', settings?.language)
+    ? settings.language : 'en';
   const zhTw = (ctx.coreClientHelper?.('zh-tw.mjs') || '').replaceAll('export function', 'function');
   const swarmSource = current => {
     const settings = current && typeof current === 'object' ? current : {};
     const initial = {
       enabled: settings.enabled !== false,
-      language: ['zh-CN', 'zh-TW', 'en'].includes(settings.language) ? settings.language : 'zh-CN'
+      language: swarmLanguage(settings)
     };
     const language = initial.enabled ? initial.language : 'en';
     const helper = zhTw ? `(()=>{${zhTw}\nglobalThis.__agyToZhTw=toZhTw;})();\n` : '';
@@ -46,7 +50,7 @@ export async function registerModule(bus, ctx) {
         if (result?.exceptionDetails) throw new Error(result.exceptionDetails.text);
         return {
           sync: current => {
-            const language = current?.enabled !== false && ['zh-CN', 'zh-TW', 'en'].includes(current?.language) ? current.language : 'en';
+            const language = swarmLanguage(current);
             return client.send('Runtime.evaluate', {
               expression: `globalThis.__agyLocalization?.apply(${JSON.stringify(language)},false)`
             }).catch(() => {});

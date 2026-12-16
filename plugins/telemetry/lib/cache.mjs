@@ -76,6 +76,10 @@ function cacheConversationId(r) {
   return String(r?.conversationId || r?.cascadeId || '').trim();
 }
 
+function compareCacheOrder(left, right) {
+  return left.timestampMs - right.timestampMs || String(left.id || '').localeCompare(String(right.id || ''));
+}
+
 export function defaultModelCacheWindowMs(model = '') {
   const key = normalizeCacheModelKey(model);
   if (!key || !/gemini|claude/i.test(key)) return null;
@@ -104,7 +108,7 @@ function collectModelCacheGaps(requests = [], targetKey = '') {
   const ordered = requests
     .filter(r => r && Number.isFinite(r.timestampMs) && r.timestampMs > 0 && r.timestampMs >= cutoffTs)
     .slice()
-    .sort((a, b) => a.timestampMs - b.timestampMs || String(a.id || '').localeCompare(String(b.id || '')));
+    .sort(compareCacheOrder);
 
   const lastByConv = new Map();
   const seenPairs = new Set();
@@ -264,15 +268,30 @@ function resolveEffectiveCacheTtlWindow(resolvedBase, modelKey, warmGaps, coldGa
 }
 
 export function buildModelCacheTtlMap(requests = []) {
-  if (!Array.isArray(requests) || requests.length < 2) return {};
-  if (CACHE_TTL_POOL_MEMO?.has(requests)) return CACHE_TTL_POOL_MEMO.get(requests);
+  if (!Array.isArray(requests) || !requests.length) return {};
+  const memo = CACHE_TTL_POOL_MEMO?.get(requests);
+  if (memo?.rows.length === requests.length && requests.every((row, index) => {
+    const saved = memo.rows[index];
+    return saved.timestampMs === row?.timestampMs && saved.id === row?.id && saved.model === row?.model
+      && saved.input === row?.inputTokens && saved.read === row?.cacheReadTokens && saved.retries === row?.retries
+      && saved.conversation === (row?.conversationId || row?.cascadeId) && saved.account === (row?.accountEmail || row?.accountKey)
+      && saved.kind === row?.kind && saved.role === row?.role && saved.auxiliary === row?.auxiliary
+      && saved.side === row?.sideDispatch && saved.error === Boolean(row?.error) && saved.status === row?.status;
+  })) return memo.map;
   const buckets = collectModelCacheGaps(requests);
   const out = {};
   for (const [modelKey, b] of buckets.entries()) {
     const baseMs = defaultModelCacheWindowMs(modelKey) ?? CACHE_WINDOW_MS;
     out[modelKey] = resolveEffectiveCacheTtlWindow(baseMs, modelKey, b.warmGaps, b.coldGaps);
   }
-  CACHE_TTL_POOL_MEMO?.set(requests, out);
+  const hits = firstCacheHits(requests);
+  if (hits.size) out.$firstHits = Object.fromEntries(hits);
+  const rows = requests.map(row => ({
+    timestampMs: row?.timestampMs, id: row?.id, model: row?.model, input: row?.inputTokens, read: row?.cacheReadTokens,
+    retries: row?.retries, conversation: row?.conversationId || row?.cascadeId, account: row?.accountEmail || row?.accountKey,
+    kind: row?.kind, role: row?.role, auxiliary: row?.auxiliary, side: row?.sideDispatch, error: Boolean(row?.error), status: row?.status
+  }));
+  CACHE_TTL_POOL_MEMO?.set(requests, { rows, map: out });
   return out;
 }
 
@@ -292,57 +311,102 @@ export function calibrateModelCacheTtl(requests = [], model = '', { baseWindowMs
       ? resolveEffectiveCacheTtlWindow(resolvedBase, targetKey, [], [], prior)
       : { windowMs: resolvedBase, baseWindowMs: resolvedBase, source: 'default', warmSamples: 0, coldSamples: 0, maxWarmGapMs: 0, minColdGapMs: 0 };
   }
-  if (!prior && resolvedBase === defaultModelCacheWindowMs(model) && CACHE_TTL_POOL_MEMO?.has(requests)) {
-    const cached = CACHE_TTL_POOL_MEMO.get(requests)[targetKey];
-    return cached || { windowMs: resolvedBase, baseWindowMs: resolvedBase, source: 'default', warmSamples: 0, coldSamples: 0, maxWarmGapMs: 0, minColdGapMs: 0 };
-  }
   const b = collectModelCacheGaps(requests, targetKey).get(targetKey) || { warmGaps: [], coldGaps: [] };
   return resolveEffectiveCacheTtlWindow(resolvedBase, targetKey, b.warmGaps, b.coldGaps, prior);
 }
 
-function resolveCacheDropPricingKey(model = '', role = '') {
-  const raw = String(model || '').trim();
-  if (!raw) return '';
+// This module is also inlined into the window. Keep model aliases and rate selection
+// here so the browser and the server use the same pure functions without filesystem imports.
+export function modelKey(label) { return String(label||'').toLowerCase().replace(/\([^)]*\)/g,'').trim().replace(/\s+/g,'-').replace(/(claude-(?:opus|sonnet|haiku|fable)-\d+)\.(\d+)/,'$1-$2'); }
+export function pricingKey(request) {
+  const raw = String(request?.model || '').trim();
+  if (/^(?:gemini[\s-]*)?nano[\s-]*banana[\s-]*3(?:\b|[-_])/i.test(raw)) return 'gemini-nano-banana-3';
+  if (/^(?:gemini[\s-]*)?nano[\s-]*banana[\s-]*2[.-]1(?:\b|[-_])/i.test(raw)) return 'gemini-nano-banana-2.1';
+  if (/^(?:gemini[\s-]*)?nano[\s-]*banana[\s-]*2[\s-]*lite(?:\b|[-_])/i.test(raw)) return 'gemini-3.1-flash-lite-image';
+  if (/^(?:gemini[\s-]*)?nano[\s-]*banana[\s-]*2(?:\b|[-_])/i.test(raw)) return 'gemini-3.1-flash-image';
+  if (/^(?:gemini[\s-]*)?nano[\s-]*banana[\s-]*pro(?:\b|[-_])/i.test(raw)) return 'gemini-3-pro-image';
+  if (/^(?:gemini[\s-]*)?nano[\s-]*banana(?:\b|[-_])/i.test(raw)) return 'gemini-2.5-flash-image';
+  if (/^gemini-flash-worker-agy$/i.test(raw)) return 'gemini-4-hydrogen';
+  if (/^gemini-(?:4-)?neon-worker-agy$/i.test(raw)) return 'gemini-4-neon';
+  if (/^gemini-pro-(?:default|agent|b)$/i.test(raw)) return 'gemini-3.1-pro';
+  if (/^gemini-3-flash-(?:[abd]|agent)$/i.test(raw)) return 'gemini-3.5-flash';
+  if (/^gemini-3-flash-c$/i.test(raw)) return 'gemini-3-flash';
+  if (/^gemini-3\.8-flash-n$/i.test(raw)) return 'gemini-3.8-flash';
+  if (/^gemini-3\.7-flash-safety-le$/i.test(raw)) return 'gemini-3.7-flash';
   if (/orchestrator/i.test(raw)) {
-    if (role === 'execution' && /^orchestrator\b/i.test(raw)) return 'gemini-4-hydrogen';
+    if (request?.role === 'execution' && /^orchestrator\b/i.test(raw)) return 'gemini-4-hydrogen';
     const claude = raw.match(/(?:claude[\s-]*)?(opus|sonnet|haiku|fable)[\s-]*(\d+)(?:[.-](\d+))?/i);
     if (claude) return `claude-${claude[1].toLowerCase()}-${claude[2]}${claude[3] ? `-${claude[3]}` : ''}`;
+    const gFlash = raw.match(/gemini[\s-]*(\d+(?:\.\d+)?)[\s-]*flash/i);
+    if (gFlash) return `gemini-${gFlash[1]}-flash`;
     if (/helix/i.test(raw)) return 'gemini-4-helix';
     if (/hydrogen/i.test(raw)) return 'gemini-4-hydrogen';
     if (/neon/i.test(raw)) return 'gemini-4-neon';
     if (/argon/i.test(raw)) return 'gemini-4-argon';
     if (/carbon/i.test(raw)) return 'gemini-4-carbon';
-    return role === 'execution' ? 'gemini-4-hydrogen' : 'gemini-4-carbon';
+    if (request?.role === 'execution') return 'gemini-4-hydrogen';
+    return 'gemini-4-carbon';
   }
   const flashLow = raw.match(/^gemini[\s-]*(3\.[678])[\s-]*flash[\s-]*(?:\(\s*low\s*\)|-low)$/i);
   if (flashLow) return `gemini-${flashLow[1]}-flash-low`;
   if (/^gemini[\s-]*3\.5[\s-]*flash[\s-]*(?:\(\s*extra[\s-]*low\s*\)|-extra-low)$/i.test(raw)) return 'gemini-3.5-flash-extra-low';
-  return normalizeCacheModelKey(raw);
+  const bareClaude = raw.match(/^(opus|sonnet|haiku|fable)[\s-]+(\d+)(?:[.-](\d+))?(?:\b|\s|\()/i);
+  if (bareClaude) return `claude-${bareClaude[1].toLowerCase()}-${bareClaude[2]}${bareClaude[3] ? `-${bareClaude[3]}` : ''}`;
+  const codename = raw.match(/^gemini-(hydrogen|neon|helix)(?=-|$)/i);
+  if (codename) return `gemini-4-${codename[1].toLowerCase()}`;
+  return modelKey(raw);
 }
 
-function estimateDropExtraCost(model, missedTokens, rates, timestampMs = null, role = '') {
-  if (!(missedTokens > 0) || !Array.isArray(rates) || !rates.length) return null;
-  const key = resolveCacheDropPricingKey(model, role);
+function findTelemetryRate(request, rates) {
+  if (!request || !Array.isArray(rates) || !rates.length) return null;
+  const key = pricingKey(request);
   if (!key) return null;
-  let rate = rates.find(r => r && r.model === key);
+  let rate = rates.find(r => r && key === r.model);
   if (!rate) {
     let bestLen = -1;
     for (const r of rates) {
-      if (r && typeof r.model === 'string' && key.startsWith(`${r.model}-`) && r.model.length > bestLen) {
+      if (r && typeof r.model === 'string' && key.startsWith(r.model + '-') && r.model.length > bestLen) {
         rate = r;
         bestLen = r.model.length;
       }
     }
   }
+  return rate || null;
+}
+
+export function activeTelemetryRate(request, rates) {
+  const rate = findTelemetryRate(request, rates);
   if (!rate) return null;
-  const date = Number.isFinite(timestampMs) ? new Date(timestampMs).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
-  const active = rate.until && date >= rate.until ? rate.next : rate;
+  const date = Number.isFinite(request.timestampMs) ? new Date(request.timestampMs).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
+  return rate.until && date >= rate.until ? rate.next : rate;
+}
+
+export function cacheRatesForLatest(requests, rates) {
+  const latest = Array.isArray(requests) ? latestCacheRequest(requests) : null;
+  const rate = findTelemetryRate(latest, rates);
+  return rate ? [rate] : [];
+}
+
+function estimateDropExtraCost(request, missedTokens, rates) {
+  if (!(missedTokens > 0)) return null;
+  const active = activeTelemetryRate(request, rates);
   if (!active || !Number.isFinite(active.input) || !Number.isFinite(active.cache) || active.input <= active.cache) return null;
   const extra = (missedTokens * (active.input - active.cache)) / 1e6;
   return Number.isFinite(extra) && extra > 0 ? extra : null;
 }
 
-export function attributeCacheDrop(requests = [], { conversationId = '', windowMs = CACHE_WINDOW_MS, rates = null } = {}) {
+function firstCacheHits(requests, calibration = null) {
+  const hits = new Map(Object.entries(calibration?.$firstHits || {}));
+  for (const row of requests) {
+    if (!(Number(row?.cacheReadTokens) > 0) || !isUsableCacheRequest(row) || isCacheAuxiliaryEvent(row) || isCacheCompactionEvent(row)) continue;
+    const key = normalizeCacheModelKey(row.model);
+    if (!key || (hits.has(key) && compareCacheOrder(hits.get(key), row) <= 0)) continue;
+    hits.set(key, { timestampMs: row.timestampMs, id: String(row.id || '') });
+  }
+  return hits;
+}
+
+export function attributeCacheDrop(requests = [], { conversationId = '', windowMs = CACHE_WINDOW_MS, rates = null, calibrationRequests = null } = {}) {
   if (!Array.isArray(requests) || requests.length < 2) return null;
   const cid = typeof conversationId === 'string' ? conversationId.trim() : '';
   const scoped = cid ? requests.filter(r => cacheConversationId(r) === cid) : requests;
@@ -351,7 +415,7 @@ export function attributeCacheDrop(requests = [], { conversationId = '', windowM
   const ordered = scoped
     .filter(r => r && Number.isFinite(r.timestampMs) && r.timestampMs > 0 && (isCacheCompactionEvent(r) || (isUsableCacheRequest(r) && !isCacheAuxiliaryEvent(r))))
     .slice()
-    .sort((a, b) => a.timestampMs - b.timestampMs || String(a.id || '').localeCompare(String(b.id || '')));
+    .sort(compareCacheOrder);
 
   let cur = null;
   let prev = null;
@@ -369,6 +433,11 @@ export function attributeCacheDrop(requests = [], { conversationId = '', windowM
     }
   }
   if (!cur || !prev) return null;
+  const calibration = Array.isArray(calibrationRequests) ? buildModelCacheTtlMap(calibrationRequests) : calibrationRequests;
+  return compareCachePair(prev, cur, sawCompaction, windowMs, rates, firstCacheHits(requests, calibration));
+}
+
+function compareCachePair(prev, cur, sawCompaction, windowMs, rates, cachedModels) {
 
   const curIn = Number(cur.inputTokens) || 0;
   const curCache = Number(cur.cacheReadTokens) || 0;
@@ -395,6 +464,8 @@ export function attributeCacheDrop(requests = [], { conversationId = '', windowM
 
   const prevModelKey = normalizeCacheModelKey(prev.model);
   const curModelKey = normalizeCacheModelKey(cur.model);
+  const firstHit = cachedModels.get(curModelKey);
+  if (!prevCache && (!firstHit || compareCacheOrder(firstHit, cur) > 0)) return null;
   const prevAccount = cacheRequestAccount(prev);
   const curAccount = cacheRequestAccount(cur);
   const effWindow = Number.isFinite(windowMs) && windowMs > 0 ? windowMs : CACHE_WINDOW_MS;
@@ -409,13 +480,17 @@ export function attributeCacheDrop(requests = [], { conversationId = '', windowM
     cause = 'model_switch';
   } else if (gapMs >= ttlThresholdMs) {
     cause = 'ttl_expired';
+  } else if (!prevCache && !curCache) {
+    cause = 'missed';
   }
 
   const missedTokens = cause === 'compacted' ? 0 : Math.max(0, Math.min(curTotal, prevTotal) - curCache);
-  const extraCostUsd = cause === 'compacted' ? null : estimateDropExtraCost(cur.model, missedTokens, rates, cur.timestampMs, cur.role);
+  const extraCostUsd = cause === 'compacted' ? null : estimateDropExtraCost(cur, missedTokens, rates);
 
   return {
     cause,
+    kind: cause,
+    effWindowMs: effWindow,
     gapMs,
     prevHit,
     curHit,
@@ -436,12 +511,9 @@ export function attributeCacheDrop(requests = [], { conversationId = '', windowM
 export function annotateCacheDrops(requests = [], calibrationRequests = null, rates = null) {
   const drops = new Map();
   if (!Array.isArray(requests) || requests.length < 2) return drops;
-  const calPool = Array.isArray(calibrationRequests) && calibrationRequests.length ? calibrationRequests : requests;
-  const ttlMap = buildModelCacheTtlMap(calPool);
-  const cachedModels = new Set();
-  for (const r of calPool) {
-    if ((Number(r?.cacheReadTokens) || 0) > 0) cachedModels.add(normalizeCacheModelKey(r.model));
-  }
+  const ttlMap = calibrationRequests && !Array.isArray(calibrationRequests)
+    ? calibrationRequests : buildModelCacheTtlMap(calibrationRequests?.length ? calibrationRequests : requests);
+  const cachedModels = firstCacheHits(requests, ttlMap);
   const byConv = new Map();
   for (const r of requests) {
     if (!r || !Number.isFinite(r.timestampMs) || r.timestampMs <= 0) continue;
@@ -454,7 +526,7 @@ export function annotateCacheDrops(requests = [], calibrationRequests = null, ra
   }
   for (const list of byConv.values()) {
     if (list.length < 2) continue;
-    list.sort((a, b) => a.timestampMs - b.timestampMs || String(a.id || '').localeCompare(String(b.id || '')));
+    list.sort(compareCacheOrder);
     let prev = null;
     let sawCompaction = false;
     for (const cur of list) {
@@ -467,62 +539,21 @@ export function annotateCacheDrops(requests = [], calibrationRequests = null, ra
         sawCompaction = false;
         continue;
       }
-      const curIn = Number(cur.inputTokens) || 0;
-      const curCache = Number(cur.cacheReadTokens) || 0;
-      const curTotal = curIn + curCache;
-      const curHit = curTotal > 0 ? Math.round((curCache / curTotal) * 1000) / 10 : 0;
-      const prevIn = Number(prev.inputTokens) || 0;
-      const prevCache = Number(prev.cacheReadTokens) || 0;
-      const prevTotal = prevIn + prevCache;
-      const prevHit = prevTotal > 0 ? Math.round((prevCache / prevTotal) * 1000) / 10 : 0;
-      const gapMs = Math.max(0, cur.timestampMs - prev.timestampMs);
-      const curModelKey = normalizeCacheModelKey(cur.model);
-      const prevModelKey = normalizeCacheModelKey(prev.model);
-      const diluted = !sawCompaction && prevCache >= 4_000 && curCache >= prevCache * 0.5;
-      const isDrop = curHit < 50
-        && (sawCompaction || (curTotal >= 4_000 && !diluted))
-        && (prevCache > 0 || cachedModels.has(curModelKey))
-        && (
-          (sawCompaction && curHit < 50)
-          || (prevTotal >= 8_000 && prevHit >= 50 && curHit < 35 && curCache < prevCache * 0.5)
-          || (prevCache >= 4_000 && curCache === 0)
-          || (prevTotal >= 16_000 && curCache === 0 && curTotal >= 4_000)
-        );
-      if (isDrop && cur.id) {
-        const effWindow = ttlMap[curModelKey]?.windowMs ?? defaultModelCacheWindowMs(cur.model) ?? CACHE_WINDOW_MS;
-        const ttlThresholdMs = Math.max(90_000, Math.round(effWindow * 0.85));
-        const prevAccount = cacheRequestAccount(prev);
-        const curAccount = cacheRequestAccount(cur);
-        let cause = 'prefix_changed';
-        if (sawCompaction || (prevTotal >= 8_000 && curTotal < prevTotal * 0.65)) cause = 'compacted';
-        else if (prevAccount && curAccount && prevAccount !== curAccount) cause = 'account_switch';
-        else if (prevModelKey && curModelKey && prevModelKey !== curModelKey) cause = 'model_switch';
-        else if (gapMs >= ttlThresholdMs) cause = 'ttl_expired';
-        else if (prevCache === 0 && curCache === 0) cause = 'missed';
-        const missedTokens = cause === 'compacted' ? 0 : Math.max(0, Math.min(curTotal, prevTotal) - curCache);
-        const extraCostUsd = cause === 'compacted' ? null : estimateDropExtraCost(cur.model, missedTokens, rates, cur.timestampMs, cur.role);
-        drops.set(cur.id, {
-          cause,
-          kind: cause,
-          gapMs,
-          prevHit,
-          curHit,
-          prevCache,
-          curCache,
-          prevTotalIn: prevTotal,
-          curTotalIn: curTotal,
-          missedTokens,
-          extraCostUsd,
-          prevModel: prev.model || '',
-          curModel: cur.model || '',
-          effWindowMs: effWindow
-        });
-      }
+      const key = normalizeCacheModelKey(cur.model);
+      const windowMs = ttlMap[key]?.windowMs ?? defaultModelCacheWindowMs(cur.model) ?? CACHE_WINDOW_MS;
+      const drop = compareCachePair(prev, cur, sawCompaction, windowMs, rates, cachedModels);
+      if (drop && cur.id) drops.set(cur.id, drop);
       prev = cur;
       sawCompaction = false;
     }
   }
   return drops;
+}
+
+function latestCacheRequest(pool) {
+  return pool
+    .filter(r => isUsableCacheRequest(r) && !isCacheCompactionEvent(r) && !isCacheAuxiliaryEvent(r))
+    .reduce((last, row) => !last || compareCacheOrder(row, last) >= 0 ? row : last, null);
 }
 
 export function cacheObservation(requests = [], now = Date.now(), conversationId = '', calibrationRequests = null, rates = null) {
@@ -531,27 +562,16 @@ export function cacheObservation(requests = [], now = Date.now(), conversationId
     ? requests.filter(r => cacheConversationId(r) === cid)
     : requests;
   const pool = cid && !scoped.length ? [] : (cid ? scoped : requests);
-  const latest = pool
-    .filter(r => isUsableCacheRequest(r) && !isCacheCompactionEvent(r) && !isCacheAuxiliaryEvent(r))
-    .reduce((last, r) => !last || r.timestampMs > last.timestampMs ? r : last, null)
-    || pool.filter(isUsableCacheRequest).reduce((last, r) => !last || r.timestampMs > last.timestampMs ? r : last, null);
+  const latest = latestCacheRequest(pool);
   if (!latest) return null;
   const ageMs = now - latest.timestampMs;
   if (ageMs < 0) return null;
   const total = (Number(latest.inputTokens) || 0) + (Number(latest.cacheReadTokens) || 0);
-  let ttl;
-  if (Array.isArray(calibrationRequests) && calibrationRequests.length) {
-    const map = buildModelCacheTtlMap(calibrationRequests);
-    const prior = map[normalizeCacheModelKey(latest.model)] || null;
-    ttl = calibrateModelCacheTtl(pool, latest.model, { prior });
-  } else if (calibrationRequests && typeof calibrationRequests === 'object' && !Array.isArray(calibrationRequests)) {
-    const prior = calibrationRequests[normalizeCacheModelKey(latest.model)] || null;
-    ttl = calibrateModelCacheTtl(pool, latest.model, { prior });
-  } else {
-    ttl = calibrateModelCacheTtl(requests, latest.model);
-  }
+  const calibration = Array.isArray(calibrationRequests) ? buildModelCacheTtlMap(calibrationRequests) : calibrationRequests;
+  const prior = calibration?.[normalizeCacheModelKey(latest.model)] || null;
+  const ttl = calibrateModelCacheTtl(pool, latest.model, { prior });
   const windowMs = ttl.windowMs;
-  const dropAttribution = windowMs == null ? null : attributeCacheDrop(pool, { conversationId: cid, windowMs, rates });
+  const dropAttribution = windowMs == null ? null : attributeCacheDrop(requests, { conversationId: cid, windowMs, rates, calibrationRequests: calibration });
   return {
     model: latest.model,
     lastRequestAtMs: latest.timestampMs,

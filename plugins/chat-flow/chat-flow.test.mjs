@@ -735,6 +735,12 @@ test('sidebar /btw child conversation tree nests under parent, preserves active 
   await new Promise(r => setImmediate(r));
   assert.equal(nativeDeleteCalled, false);
   assert.ok(rpcCalls.some(c => c.method === 'chatTree.deleteAside' && c.payload.conversationId === 'btw-2'));
+  const originalDelete = mockService.deleteCascadeTrajectory;
+  mockService.deleteCascadeTrajectory = async () => { throw new Error('sync failed'); };
+  await assert.rejects(adapter.deleteBtwConversation('btw-2', 'main-1'), /sync failed/);
+  mockService.deleteCascadeTrajectory = async () => { throw Object.assign(new Error('already gone'), { code: 5 }); };
+  await assert.doesNotReject(adapter.deleteBtwConversation('btw-2', 'main-1'));
+  mockService.deleteCascadeTrajectory = originalDelete;
   adapter.hydrateBtwSummaries();
   const flatAfterDelete = sandbox.VWc({ groupBy: 'project', groups, onlyShowFirstFewConvos: {} });
   assert.equal(flatAfterDelete.some(x => x.cascadeId === 'btw-2'), false, 'deleted /btw never resurrects after hydrate');
@@ -1527,4 +1533,32 @@ test('side-chat merge injects controls in Side Question pane (even with btwSubtr
 
   ctrl.dispose();
   assert.equal(fakeDoc.querySelectorAll('[data-agy-sq-merge-btn="1"]').length, 0, 'dispose removes all injected merge buttons');
+});
+
+test('failed side chat persistence restores the archive state and never deletes the native chat', async () => {
+  const ctx = vm.createContext({});
+  vm.runInContext(chatTreeSource, ctx);
+  const notes = [];
+  let removed = 0, state, hooks;
+  const ctrl = ctx.__agyCreateChatTree({
+    request: async method => {
+      if (method === 'chatTree.deleteAside') return { ok: false, error: 'failed' };
+      throw new Error('disk full');
+    },
+    adapter: {
+      setBtwTreeState: next => { state = next; },
+      setBtwPersistenceHooks: value => { hooks = value; },
+      deleteBtwConversation: async () => removed++
+    },
+    notify: note => notes.push(note.tag)
+  });
+  assert.equal(await ctrl.archiveSideConversation('aside'), false);
+  assert.equal(state.archivedIds.length, 0);
+  assert.equal(await ctrl.deleteSideConversation('aside'), false);
+  assert.equal(state.deletedIds.length, 0);
+  await assert.rejects(hooks.onArchiveAside('aside', true), /disk full/);
+  await assert.rejects(hooks.onDeleteAside('aside', 'parent'), /failed/);
+  assert.equal(removed, 0);
+  assert.deepEqual(notes, ['agy-btw-archive-err', 'agy-btw-delete-err']);
+  ctrl.dispose();
 });

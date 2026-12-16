@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import {
   cacheObservation,
+  cacheRatesForLatest,
   buildModelCacheTtlMap,
   calibrateModelCacheTtl,
   attributeCacheDrop,
@@ -934,4 +935,67 @@ test('attributeCacheDrop, annotateCacheDrops, and cacheObservation estimate miss
   const unpriced = attributeCacheDrop(reqs.slice(0, 2), { conversationId: 'conv-cost', windowMs: 120_000, rates: [] });
   assert.equal(unpriced?.missedTokens, 80_000);
   assert.equal(unpriced?.extraCostUsd, null);
+});
+
+test('cache drops use the same alias, role and dated rates as request pricing', async t => {
+  const { createPricingStore, estimateCost } = await import('../plugins/telemetry/lib/pricing.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'cache-prices-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const rates = createPricingStore(dir, { fetcher: null }).get().rates;
+  for (const [model, role, expected] of [
+    ['gemini-3-flash-agent', '', 0.135], ['Orchestrator Gemini 3.8 Flash', 'planner', 0.0675],
+    ['Orchestrator Gemini 3.8 Flash', 'execution', 0.1425], ['Claude Fable 5.2 (High)', '', 0.78],
+    ['gemini-flash-worker-agy', '', 0.1425], ['GPT-6.3 Astra', '', 0.76], ['Gemini 4 Carbon', '', 0.38]
+  ]) {
+    const prev = { id: 'a', conversationId: 'c', model, role, timestampMs: Date.parse('2026-12-15T00:00Z'), inputTokens: 0, cacheReadTokens: 100_000 };
+    const cur = { ...prev, id: 'b', timestampMs: prev.timestampMs + 30_000, inputTokens: 100_000, cacheReadTokens: 0 };
+    const drop = annotateCacheDrops([prev, cur], null, rates).get('b');
+    assert.ok(Math.abs(estimateCost(cur, rates) - estimateCost(prev, rates) - expected) < 1e-8, model);
+    assert.ok(Math.abs(drop.extraCostUsd - expected) < 1e-8, model);
+  }
+});
+
+test('the composer and dashboard require cache evidence and agree on repeated misses', () => {
+  const pair = [1, 2].map(i => ({ id: String(i), conversationId: 'a', model: 'Gemini 4 Carbon', timestampMs: i * 30000, inputTokens: 100000, cacheReadTokens: 0 }));
+  assert.equal(cacheObservation(pair, 70000, 'a').dropAttribution, null);
+  assert.equal(annotateCacheDrops(pair).size, 0);
+  const history = [{ ...pair[0], id: 'hit', conversationId: 'b', cacheReadTokens: 90000 }, ...pair];
+  assert.equal(cacheObservation(pair, 70000, 'a', history).dropAttribution.cause, 'missed');
+  assert.equal(annotateCacheDrops(pair, history).get('2').cause, 'missed');
+});
+
+test('cache evidence follows the observation time, survives serialization and invalidates on edits', () => {
+  const pair = [1, 2].map(index => ({ id: String(index), conversationId: 'main', model: 'Gemini 4 Carbon',
+    timestampMs: index * 30000, inputTokens: 100000, cacheReadTokens: 0 }));
+  const history = [...pair];
+  const hit = { ...pair[0], id: 'hit', conversationId: 'other', cacheReadTokens: 90000, timestampMs: 10000 };
+  const verify = expected => {
+    const compact = JSON.parse(JSON.stringify(buildModelCacheTtlMap(history)));
+    for (const calibration of [history, [...history], compact]) {
+      assert.equal(cacheObservation(pair, 70000, 'main', calibration).dropAttribution?.cause, expected);
+      assert.equal(annotateCacheDrops(pair, calibration).get('2')?.cause, expected);
+    }
+  };
+  verify(undefined);
+  history.push(hit);
+  verify('missed');
+  for (const invalid of [{ timestampMs: 62000 }, { auxiliary: true }, { kind: 'title' }, { status: 'error' }, { error: 'failed' }]) {
+    history[2] = { ...hit, ...invalid };
+    verify(undefined);
+  }
+  history[2].error = '';
+  verify('missed');
+});
+
+test('composer, rate selection and dashboard consistently break cache timestamp ties by request id', () => {
+  const first = { id: '1', conversationId: 'c', model: 'Gemini 4 Carbon', timestampMs: 10000, inputTokens: 5000, cacheReadTokens: 95000 };
+  const last = { ...first, id: '2', model: 'Gemini 4 Neon', inputTokens: 100000, cacheReadTokens: 0 };
+  const rates = [{ model: 'gemini-4-neon', input: 3, cache: 0.15, output: 15 }];
+  for (const history of [[first, last], [last, first]]) {
+    const obs = cacheObservation(history, 11000, 'c', history, cacheRatesForLatest(history, rates));
+    assert.equal(obs.model, last.model);
+    assert.equal(obs.hitPercent, 0);
+    assert.equal(obs.dropAttribution.extraCostUsd, 0.285);
+    assert.deepEqual(obs.dropAttribution, annotateCacheDrops(history, history, rates).get('2'));
+  }
 });

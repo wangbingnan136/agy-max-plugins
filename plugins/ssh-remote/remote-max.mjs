@@ -36,30 +36,63 @@ async function remoteRuntime(mode, expectedVersion, payloadB64) {
     const store = (await pluginLib('lib/settings.mjs')).createSettingsStore(dataDir);
     const registry = (await pluginLib('packages/core/module-registry.mjs')).createModuleRegistry({
       home, pluginRoot: installedDir, installedPluginDir: installedDir, dataDir, settingsStore: store, defaultSettings: store.get(),
-      version: plugin.version, fetcher: null, syncIntegrations: true
+      version: plugin.version, fetcher: null, syncIntegrations: false
     });
     return typeof registry.importOffline === 'function' ? registry : null;
+  };
+  // Each SSH command runs in its own Node process. Load settings schemas just as the host
+  // does, without starting background services or rewriting hooks during status probes.
+  let remoteStore;
+  const settingsErrors = [];
+  const settingsFor = async registry => {
+    if (remoteStore) return remoteStore;
+    const api = await pluginLib('lib/settings.mjs');
+    if (registry && typeof api.registerPluginSettings === 'function') {
+      (await pluginLib('packages/core/plugin-resolver.mjs')).registerPluginResolver();
+      for (const id of registry.activeIds()) {
+        try {
+          const schema = registry.moduleManifest(id)?.settingsSchema;
+          if (typeof schema !== 'string') continue;
+          const dir = registry.moduleDir(id);
+          const file = path.resolve(dir, schema);
+          if (!dir || !file.startsWith(path.resolve(dir) + path.sep)) throw Error('无效的插件设置路径 ' + id);
+          const { PLUGIN_SETTINGS } = await import(pathToFileURL(file).href);
+          if (!PLUGIN_SETTINGS) throw Error('无法加载插件设置 ' + id);
+          api.registerPluginSettings(PLUGIN_SETTINGS);
+        } catch (error) {
+          settingsErrors.push({ id, error: String(error?.message || error).split('\n')[0] });
+        }
+      }
+    }
+    remoteStore = api.createSettingsStore(dataDir);
+    return remoteStore;
+  };
+  const syncIntegrations = async (plugin, store) => {
+    (await pluginLib('packages/core/module-registry.mjs')).createModuleRegistry({
+      home, pluginRoot: installedDir, installedPluginDir: installedDir, dataDir, settingsStore: store,
+      defaultSettings: store.get(), version: plugin.version, syncIntegrations: true
+    }).ensureInitialized();
   };
   const readStatus = async () => {
     const plugin = read(manifest, {});
     const config = read(path.join(home, '.gemini', 'config', 'config.json'), {});
     const version = plugin.name === 'agy-max' ? plugin.version : '';
     const status = { version, enabled: config.plugins?.['agy-max']?.enabled === true, serverVersions: serverVersions() };
+    let registry;
     if (version) {
       try {
-        const registry = await openRegistry(plugin);
+        registry = await openRegistry(plugin);
         if (registry) {
           status.pluginApi = 2;
-          status.plugins = Object.fromEntries(registry.listModules().filter(m => m.active).map(m => [m.id, m.installedVersion]));
+          status.plugins = Object.fromEntries(registry.listModules().filter(m => m.installed || m.active).map(m => [m.id, m.installedVersion]));
         }
       } catch {}
     }
     if (version && Array.isArray(payload.keys)) {
-      try {
-        const current = (await pluginLib('lib/settings.mjs')).createSettingsStore(dataDir).get();
-        status.settings = Object.fromEntries(payload.keys.filter(key => Object.hasOwn(current, key)).map(key => [key, current[key]]));
-      } catch {}
+      const current = (await settingsFor(registry)).get();
+      status.settings = Object.fromEntries(payload.keys.filter(key => Object.hasOwn(current, key)).map(key => [key, current[key]]));
     }
+    if (settingsErrors.length) status.settingsErrors = settingsErrors;
     return status;
   };
   const report = async () => console.log('AGY_MAX_REMOTE=' + JSON.stringify(await readStatus()));
@@ -67,16 +100,14 @@ async function remoteRuntime(mode, expectedVersion, payloadB64) {
   if (mode === 'settings') {
     const plugin = read(manifest, {});
     if (plugin.name !== 'agy-max') throw Error('Antigravity Max is not installed');
-    const store = (await pluginLib('lib/settings.mjs')).createSettingsStore(dataDir);
+    const store = await settingsFor(await openRegistry(plugin));
     const current = store.get();
     const patch = Object.fromEntries(Object.entries(payload.settings || {}).filter(([key]) => Object.hasOwn(current, key)));
-    let value = current;
-    try { value = store.set(patch); }
-    catch { for (const [key, item] of Object.entries(patch)) try { value = store.set({ [key]: item }); } catch {} }
-    // Same call the installer makes, so prompt rules and hooks follow the new settings.
-    (await pluginLib('packages/core/module-registry.mjs')).createModuleRegistry({
-      home, pluginRoot: installedDir, installedPluginDir: installedDir, dataDir, defaultSettings: value, version: plugin.version, syncIntegrations: true
-    }).ensureInitialized();
+    store.set(patch);
+    const saved = store.get();
+    const failed = Object.keys(patch).filter(key => JSON.stringify(saved[key]) !== JSON.stringify(patch[key]));
+    if (failed.length) throw Error('远端设置未保存 ' + failed.join(', '));
+    await syncIntegrations(plugin, store);
     return report();
   }
   const { gunzipSync } = require('node:zlib');
@@ -87,11 +118,17 @@ async function remoteRuntime(mode, expectedVersion, payloadB64) {
     if (!registry) throw Error('远端 Antigravity Max 版本过旧，插件安装失败');
     const input = JSON.parse(gunzipSync(fs.readFileSync(0), { maxOutputLength: 160 * 1024 * 1024 }));
     const failed = [];
-    for (const data of Array.isArray(input.bundles) ? input.bundles : []) {
+    const { compareVersions } = await pluginLib('lib/updates.mjs');
+    for (const item of Array.isArray(input.bundles) ? input.bundles : []) {
       // The remote core verifies each package's signature itself before installing it.
-      try { await registry.importOffline(Buffer.from(String(data), 'base64')); }
+      try {
+        const installed = registry.moduleManifest(item.id)?.version;
+        if (installed && !(compareVersions(item.version, installed) > 0)) continue;
+        await registry.importOffline(Buffer.from(item.data, 'base64'));
+      }
       catch (error) { failed.push(String(error?.message || error)); }
     }
+    await syncIntegrations(plugin, await settingsFor(registry));
     if (failed.length) throw Error('远端插件安装失败: ' + failed[0]);
     return report();
   }
@@ -252,7 +289,7 @@ export function createRemoteMaxInstaller({
         if (down) throw down;
       }
       const lines = String(error.stderr || '').trim().split('\n');
-      const stderr = lines.find(line => /permission denied|host key|node: not found|安装失败|插件暂时无法停止|checksum|校验/i.test(line));
+      const stderr = lines.find(line => /permission denied|host key|node: not found|安装失败|远端设置|插件设置|设置选项无效|插件暂时无法停止|checksum|校验/i.test(line));
       throw Object.assign(Error(stderr || (error.killed ? '等待远端 Antigravity Max 安装结果超时' : '无法通过 SSH 同步 Antigravity Max，请检查免交互登录及远端 Node.js 22.13+')),
         { detail: error.killed ? 'SSH 超时' : lines.at(-1) || '' });
     }
@@ -305,12 +342,14 @@ export function createRemoteMaxInstaller({
         throw error;
       }
     };
-    // A remote core that takes plugin packages gets every plugin active here that it lacks or has at another version.
     const syncPlugins = async status => {
-      if (status.pluginApi !== 2 || typeof localPlugins !== 'function') return status;
-      const missing = localPlugins().filter(p => p?.bytes && status.plugins?.[p.id] !== p.version);
+      if (status.pluginApi !== 2 || !status.plugins || typeof localPlugins !== 'function') return status;
+      const missing = localPlugins().filter(plugin => plugin?.bytes && (!Object.hasOwn(status.plugins, plugin.id)
+        || compareVersions(plugin.version, status.plugins[plugin.id]) > 0));
       if (!missing.length) return status;
-      const bytes = gzipSync(JSON.stringify({ bundles: missing.map(p => Buffer.from(p.bytes).toString('base64')) }));
+      const bytes = gzipSync(JSON.stringify({ bundles: missing.map(({ id, version, bytes }) => ({
+        id, version, data: Buffer.from(bytes).toString('base64')
+      })) }));
       return run(host, 'plugins', { version: status.version, bytes }, payload);
     };
     const task = (async () => {

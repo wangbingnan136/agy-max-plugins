@@ -419,6 +419,7 @@
       seenHistoricalIds: new Set(),
       baseUpdatedAtMs: 0,
       pricingRates: [],
+      pricingSignature: '',
       settledById: new Map(),
       streamsByCid: new Map(),
       activePhasesByCid: new Map(),
@@ -862,6 +863,9 @@
         cacheReadTokens,
         outputTokens,
         cacheHitPercent,
+        imageOutputTokens: raw.imageOutputTokens,
+        imageResolution: raw.imageResolution ?? raw.resolution ?? raw.imageSize,
+        imageCount: raw.imageCount,
         costUsd: typeof costUsd === 'number' && Number.isFinite(costUsd) ? costUsd : null,
         accountEmail: typeof raw.accountEmail === 'string' ? raw.accountEmail : '',
         settledAtMs: nowMs,
@@ -1796,8 +1800,10 @@
       state.baseUpdatedAtMs = Number.isFinite(dash.updatedAtMs) ? dash.updatedAtMs : Date.now();
       let ratesUpdated = false;
       if (Array.isArray(dash.pricing?.rates) && dash.pricing.rates.length > 0) {
+        const signature = JSON.stringify(dash.pricing.rates);
+        ratesUpdated = state.pricingSignature !== signature;
+        state.pricingSignature = signature;
         state.pricingRates = dash.pricing.rates;
-        ratesUpdated = true;
       }
 
       const staleCutoff = state.baseUpdatedAtMs - STALE_SETTLED_MS;
@@ -1805,9 +1811,9 @@
         if (nextBaseIds.has(id) || (entry && entry.settledAtMs < staleCutoff)) {
           state.settledById.delete(id);
           changed = true;
-        } else if (ratesUpdated && entry && entry.costUsd == null) {
+        } else if (ratesUpdated && entry) {
           const repriced = estimateCostClient(entry, state.pricingRates);
-          if (typeof repriced === 'number' && Number.isFinite(repriced)) {
+          if (Number.isFinite(repriced) && repriced !== entry.costUsd) {
             entry.costUsd = repriced;
             changed = true;
           }
@@ -4283,6 +4289,7 @@
       state.seenHistoricalIds.clear();
       state.baseUpdatedAtMs = 0;
       state.pricingRates = [];
+      state.pricingSignature = '';
       state.settledById.clear();
       state.streamsByCid.clear();
       state.activePhasesByCid.clear();

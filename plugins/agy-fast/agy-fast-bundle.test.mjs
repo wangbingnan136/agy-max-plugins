@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, lstatSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, lstatSync, rmSync, symlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { installationPaths, atomicJson } from '@agy-max/core-src/lib/lifecycle.mjs';
@@ -184,6 +184,8 @@ test('uninstall asks the host to keep a parked user-owned agy-fast when restore 
     symlinkSync(externalDir, join(parkedDir, 'linked-dir'), dirLinkType());
 
     const result = await uninstall(s);
+    assert.equal(result.ok, false);
+    assert.match(result.failures[0].error, /清理未完成/);
     assert.ok(result.keepDataFiles.includes('parked-plugins/agy-fast'));
     assert.equal(existsSync(parkedDir), true);
     assert.equal(readFileSync(join(parkedDir, 'USER_CUSTOM.txt'), 'utf8'), 'precious-data');
@@ -363,4 +365,94 @@ test('skipExternal leaves the managed state alone and tells the host to keep it'
     assert.equal(existsSync(join(s.paths.data, 'agy-fast-managed.json')), true);
     assert.equal(existsSync(fastDir), false);
   } finally { s.clean(); }
+});
+
+test('uninstall preserves personal rules and restores only managed updater changes', async t => {
+  const s = createSandbox();
+  t.after(s.clean);
+  const config = join(s.paths.root, 'cache', 'agy-fast', 'config.json');
+  const rule = join(s.paths.root, 'config', 'plugins', 'agy-fast', 'rules', 'AGENTS.local.md');
+  mkdirSync(dirname(config), { recursive: true });
+  atomicJson(config, { autoUpdate: 'notify', channel: 'main' });
+  sync({ home: s.home });
+  writeFileSync(rule, 'personal note');
+  sync({ home: s.home });
+  await uninstall(s, { purgeData: false });
+  assert.deepEqual(JSON.parse(readFileSync(config)), { autoUpdate: 'notify', channel: 'main' });
+  sync({ home: s.home });
+  assert.equal(readFileSync(rule, 'utf8'), 'personal note');
+  atomicJson(config, { autoUpdate: 'manual', channel: 'user' });
+  await uninstall(s);
+  assert.deepEqual(JSON.parse(readFileSync(config)), { autoUpdate: 'manual', channel: 'user' });
+  sync({ home: s.home });
+  sync({ home: s.home, enabled: false });
+  await uninstall(s);
+  assert.equal(JSON.parse(readFileSync(config)).autoUpdate, 'manual');
+  sync({ home: s.home });
+  assert.equal(readFileSync(rule, 'utf8'), 'personal note');
+});
+
+test('uninstall restores an absent update preference without resetting other options', async t => {
+  const s = createSandbox();
+  t.after(s.clean);
+  const config = join(s.paths.root, 'cache', 'agy-fast', 'config.json');
+  sync({ home: s.home });
+  atomicJson(config, { autoUpdate: 'off', later: true });
+  await uninstall(s);
+  assert.deepEqual(JSON.parse(readFileSync(config)), { later: true });
+});
+
+test('oversized personal rules are retained outside the active plugins directory on uninstall', async t => {
+  const sandbox = createSandbox();
+  t.after(sandbox.clean);
+  const target = join(sandbox.paths.root, 'config', 'plugins', 'agy-fast');
+  sync({ home: sandbox.home });
+  const original = 'x'.repeat(256 * 1024 + 1);
+  writeFileSync(join(target, 'rules', 'team.local.md'), original);
+  const result = await uninstall(sandbox, { purgeData: true });
+  assert.ok(result.keepDataFiles.includes('agy-fast-recovery'));
+  assert.equal(existsSync(target), false);
+  assert.equal(JSON.parse(readFileSync(sandbox.paths.config)).plugins['agy-fast'], undefined);
+  const recovery = join(sandbox.paths.data, 'agy-fast-recovery');
+  assert.equal(readFileSync(join(recovery, readdirSync(recovery)[0], 'rules', 'team.local.md'), 'utf8'), original);
+});
+
+test('damaged state survives repair while the managed marker restores the updater on disable and uninstall', async t => {
+  const sandbox = createSandbox();
+  t.after(sandbox.clean);
+  const { home, paths } = sandbox;
+  const config = join(paths.root, 'cache', 'agy-fast', 'config.json');
+  mkdirSync(dirname(config), { recursive: true });
+  atomicJson(config, { autoUpdate: 'notify' });
+  sync({ home });
+  for (const enabled of [true, false, true]) {
+    writeFileSync(join(paths.data, 'agy-fast-managed.json'), '{broken');
+    assert.equal(sync({ home, enabled }).enabled, enabled);
+    assert.equal(JSON.parse(readFileSync(config)).autoUpdate, enabled ? 'off' : 'notify');
+  }
+  writeFileSync(join(paths.data, 'agy-fast-managed.json'), '{broken');
+  await uninstall(sandbox);
+  assert.equal(JSON.parse(readFileSync(config)).autoUpdate, 'notify');
+  assert.equal(readdirSync(join(paths.data, 'agy-fast-recovery')).length, 4);
+});
+
+test('a damaged installation marker is recovered from independent state, but ambiguous ownership is reported', async t => {
+  const sandbox = createSandbox();
+  t.after(sandbox.clean);
+  const { home, paths } = sandbox;
+  const target = join(paths.root, 'config', 'plugins', 'agy-fast');
+  sync({ home });
+  writeFileSync(join(target, MANAGED_MARKER), '{broken');
+  await uninstall(sandbox);
+  assert.equal(existsSync(target), false);
+  sync({ home });
+  writeFileSync(join(target, MANAGED_MARKER), '{broken');
+  writeFileSync(join(paths.data, 'agy-fast-managed.json'), '{broken');
+  const notices = [];
+  const report = await uninstallModule({ home, dataDir: paths.data, hubWindows: {
+    list: () => [{ targetId: 'window' }], evalIn: (id, expression) => notices.push([id, expression])
+  } });
+  assert.equal(report.ok, false);
+  assert.match(notices[0][1], /无法确认 agy-fast 目录归属/);
+  assert.ok(existsSync(join(target, 'plugin.json')));
 });

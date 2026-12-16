@@ -9,6 +9,7 @@ import {
   unlinkSync,
   writeFileSync
 } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -546,6 +547,107 @@ function buildMcpConfig({ mcpServerPath, bridgeInfoPath, workspaceDir }) {
   };
 }
 
+const WIRING_INDEX = 'pet-wiring.json';
+const HOOKS_FILE = '.agents/hooks.json';
+const PET_MANIFEST = '.agents/plugins/pet/plugin.json';
+const PET_MCP = '.agents/plugins/pet/mcp_config.json';
+
+function readWiring(path) {
+  assertNotSymlink(path);
+  if (!existsSync(path)) return null;
+  const value = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('Invalid pet configuration: ' + path);
+  return value;
+}
+
+function wiringFor(workspaceDir, moduleDir, bridgeInfoPath) {
+  return {
+    hooks: buildHooksConfig({ workspaceDir, bridgeInfoPath, hookRunnerPath: join(moduleDir, 'hook-runner.mjs') })['pet-bot'],
+    mcp: buildMcpConfig({ workspaceDir, bridgeInfoPath, mcpServerPath: join(moduleDir, 'mcp-server.mjs') })
+  };
+}
+
+function checkWiringDirs(ws) {
+  for (const rel of ['.agents', '.agents/plugins', '.agents/plugins/pet']) assertNotSymlink(join(ws, rel));
+}
+
+function wiringCandidates(ws, prior, mcp, moduleDir, bridge) {
+  const candidates = [wiringFor(ws, moduleDir, bridge)];
+  if (prior?.moduleDir && prior?.bridge) candidates.push(wiringFor(ws, prior.moduleDir, prior.bridge));
+  const server = mcp?.mcpServers?.bridge?.args?.[0];
+  if (typeof server === 'string') candidates.push(wiringFor(ws, dirname(server), bridge));
+  return candidates;
+}
+
+// One workspace may have been used by several plugin versions. Only replace an entry
+// that matches our generated configuration, including the workspace and bridge.
+function prepareWiring(ws, dataDir, moduleDir, bridge) {
+  checkWiringDirs(ws);
+  const indexFile = dataDir && join(dataDir, WIRING_INDEX);
+  const index = (indexFile && readWiring(indexFile)) || {};
+  const prior = index[ws];
+  const hooks = readWiring(join(ws, HOOKS_FILE));
+  const manifest = readWiring(join(ws, PET_MANIFEST));
+  const mcp = readWiring(join(ws, PET_MCP));
+  const candidates = wiringCandidates(ws, prior, mcp, moduleDir, bridge);
+  const servers = mcp?.mcpServers;
+  if ((hooks && Object.hasOwn(hooks, 'pet-bot') && !candidates.some(item => isDeepStrictEqual(hooks['pet-bot'], item.hooks)))
+    || (manifest && !isDeepStrictEqual(manifest, buildPluginManifest()))
+    || (mcp && Object.hasOwn(mcp, 'mcpServers') && (!servers || typeof servers !== 'object' || Array.isArray(servers)))
+    || (servers && Object.hasOwn(servers, 'bridge') && !candidates.some(item => isDeepStrictEqual(servers.bridge, item.mcp.mcpServers.bridge)))) {
+    throw Error('Pet workspace already contains a different configuration: ' + ws);
+  }
+  const entry = {
+    moduleDir, bridge,
+    hadHooksFile: prior?.hadHooksFile ?? Boolean(hooks && !Object.hasOwn(hooks, 'pet-bot')),
+    hadMcpFile: prior?.hadMcpFile ?? Boolean(mcp && !Object.hasOwn(servers || {}, 'bridge')),
+    hadServers: prior?.hadServers ?? Boolean(servers && !Object.hasOwn(servers, 'bridge'))
+  };
+  const next = candidates[0];
+  return {
+    hooks: { ...hooks, 'pet-bot': next.hooks },
+    mcp: { ...mcp, mcpServers: { ...servers, ...next.mcp.mcpServers } },
+    commit() {
+      if (!indexFile || isDeepStrictEqual(entry, prior)) return;
+      index[ws] = entry;
+      writeAtomicText(indexFile, JSON.stringify(index) + '\n', 0o600);
+    }
+  };
+}
+
+export function removePetWiring(dataDir, fallbackDir) {
+  const indexFile = join(dataDir, WIRING_INDEX);
+  const recorded = readWiring(indexFile);
+  const workspaces = { [resolvePetWorkspaceDir(dataDir, fallbackDir)]: {}, ...recorded };
+  const removed = [];
+  for (const [ws, entry] of Object.entries(workspaces)) {
+    checkWiringDirs(ws);
+    let mcp;
+    try { mcp = readWiring(join(ws, PET_MCP)); } catch {}
+    const candidates = wiringCandidates(ws, entry, mcp, SELF_DIR, resolve(dataDir, 'pet-bridge.json'));
+    for (const rel of [HOOKS_FILE, PET_MANIFEST, PET_MCP]) {
+      const file = join(ws, rel);
+      let current;
+      try { current = readWiring(file); } catch { continue; }
+      if (!current) continue;
+      if (rel === HOOKS_FILE) {
+        if (!candidates.some(item => isDeepStrictEqual(current['pet-bot'], item.hooks))) continue;
+        delete current['pet-bot'];
+      } else if (rel === PET_MCP) {
+        if (!candidates.some(item => isDeepStrictEqual(current.mcpServers?.bridge, item.mcp.mcpServers.bridge))) continue;
+        delete current.mcpServers.bridge;
+        if (!entry.hadServers && !Object.keys(current.mcpServers).length) delete current.mcpServers;
+      } else if (!isDeepStrictEqual(current, buildPluginManifest())) continue;
+      if (rel !== PET_MANIFEST && (Object.keys(current).length || (rel === HOOKS_FILE ? entry.hadHooksFile : entry.hadMcpFile))) {
+        writeAtomicText(file, JSON.stringify(current, null, 2) + '\n', 0o600);
+      } else unlinkSync(file);
+      removed.push(rel);
+    }
+  }
+  if (recorded) unlinkSync(indexFile);
+  return { removed };
+}
+
 export function ensurePetWorkspace({ workspaceDir, pluginRoot, dataDir, bridgeInfoPath, petName, moduleDir } = {}) {
   const wsDir = workspaceDir
     ? resolvePetWorkspaceDir(dataDir, workspaceDir)
@@ -557,6 +659,7 @@ export function ensurePetWorkspace({ workspaceDir, pluginRoot, dataDir, bridgeIn
   const hookRunnerPath = resolve(resolvedModDir, 'hook-runner.mjs');
   const mcpServerPath = resolve(resolvedModDir, 'mcp-server.mjs');
 
+  const wiring = prepareWiring(wsDir, dataDir, resolvedModDir, resolvedBridgeInfo);
   const createdFiles = [];
   const refreshedFiles = [];
 
@@ -601,20 +704,13 @@ export function ensurePetWorkspace({ workspaceDir, pluginRoot, dataDir, bridgeIn
     '.agents/skills/pet-emote/SKILL.md'
   );
 
-  // Runtime wiring files: ALWAYS refresh with current absolute forward-slash paths.
-  const hooksPath = join(wsDir, '.agents', 'hooks.json');
-  const hooksConfig = buildHooksConfig({ hookRunnerPath, bridgeInfoPath: resolvedBridgeInfo, workspaceDir: wsDir });
-  writeAtomicText(hooksPath, JSON.stringify(hooksConfig, null, 2) + '\n');
-  refreshedFiles.push('.agents/hooks.json');
-
-  const pluginJsonPath = join(wsDir, '.agents', 'plugins', 'pet', 'plugin.json');
-  writeAtomicText(pluginJsonPath, JSON.stringify(buildPluginManifest(), null, 2) + '\n');
-  refreshedFiles.push('.agents/plugins/pet/plugin.json');
-
-  const mcpConfigPath = join(wsDir, '.agents', 'plugins', 'pet', 'mcp_config.json');
-  const mcpConfig = buildMcpConfig({ mcpServerPath, bridgeInfoPath: resolvedBridgeInfo, workspaceDir: wsDir });
-  writeAtomicText(mcpConfigPath, JSON.stringify(mcpConfig, null, 2) + '\n');
-  refreshedFiles.push('.agents/plugins/pet/mcp_config.json');
+  const hooksPath = join(wsDir, HOOKS_FILE);
+  const mcpConfigPath = join(wsDir, PET_MCP);
+  for (const [rel, value] of [[HOOKS_FILE, wiring.hooks], [PET_MANIFEST, buildPluginManifest()], [PET_MCP, wiring.mcp]]) {
+    writeAtomicText(join(wsDir, rel), JSON.stringify(value, null, 2) + '\n', 0o600);
+    refreshedFiles.push(rel);
+  }
+  wiring.commit();
 
   return {
     workspaceDir: wsDir,

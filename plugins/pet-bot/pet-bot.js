@@ -1003,6 +1003,9 @@
             style: { fontSize: 11, padding: '2px 8px' }
           }, text(moodPair[0], moodPair[1]))
         ),
+        !running && opts.petBotEnabled && status?.startupError && h('div', {
+          role: 'alert', className: 'pt-acct-warn-box'
+        }, text('启动失败，请检查工作区后重试。', 'Startup failed. Check the workspace and retry. ') + status.startupError),
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
           renderBtn(
             text('打开对话', 'Open chat'),

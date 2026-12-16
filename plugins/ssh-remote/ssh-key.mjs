@@ -1,10 +1,15 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
+
+export function markSshConfig(content) {
+  return content + '# agy-max sha256 ' + createHash('sha256').update(content).digest('hex') + '\n';
+}
 
 // Antigravity Max's own key, created on first use and shared by password-installed servers and Colab runtimes.
 export async function ensureMaxKey({ home = homedir(), platform = process.platform, execute = execFileAsync,

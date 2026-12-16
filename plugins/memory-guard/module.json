@@ -1,6 +1,6 @@
 {
   "id": "memory-guard",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "coreApi": 4,
   "order": 45,
   "defaultInstalled": true,
@@ -25,7 +25,9 @@
   ],
   "clientStage": "late",
   "clientOrder": 60,
-  "dataFiles": [],
+  "dataFiles": [
+    "memory-guard-ls-restart.txt"
+  ],
   "settingsKeys": [
     "memoryOrb",
     "memoryOrbUnit",

@@ -367,6 +367,7 @@ export async function createPetBotController({ bus, ctx = {}, deps = null, pollI
   }
 
   let bridge = null;
+  let startupError = '';
   let startingPromise = null;
   let pollTimer = null;
   let emoteResetTimer = null;
@@ -1779,8 +1780,13 @@ export async function createPetBotController({ bus, ctx = {}, deps = null, pollI
       }
       void refreshWindows({ emitChanges: false }).catch(() => {});
       scheduleDesktopShellLaunch();
+      startupError = '';
       return bridge;
-    })().finally(() => {
+    })().catch(error => {
+      startupError = String(error?.message || error);
+      ctx.log?.('桌宠启动失败，请检查工作区后重试。' + startupError);
+      throw error;
+    }).finally(() => {
       startingPromise = null;
     });
     return startingPromise;
@@ -1819,6 +1825,7 @@ export async function createPetBotController({ bus, ctx = {}, deps = null, pollI
       ok: true,
       enabled: Boolean(s.petBotEnabled),
       running: Boolean(bridge),
+      startupError,
       port: bridge?.port || 0,
       url: bridge?.url || '',
       token: bridge?.token || '',
@@ -1991,7 +1998,7 @@ export async function createPetBotController({ bus, ctx = {}, deps = null, pollI
   }
 
   if (initialSettings.petBotEnabled) {
-    await start();
+    await start().catch(() => {});
   }
 
   return {
@@ -2029,22 +2036,13 @@ export async function registerModule(bus, ctx = {}) {
   });
 }
 
-// Files the pet regenerates in its workspace on every start; they point into this plugin's directory,
-// which uninstall removes. The pet's own notes, memory and chat history stay.
-const WORKSPACE_WIRING_FILES = Object.freeze(['.agents/hooks.json', '.agents/plugins/pet/plugin.json', '.agents/plugins/pet/mcp_config.json']);
-
+// The host unregisters plugin settings before uninstall. The wiring index records
+// every workspace actually configured. Fall back to saved settings for older installs.
 export async function uninstallModule(ctx = {}) {
   if (typeof ctx.dataDir !== 'string' || !ctx.dataDir) return { removed: [] };
-  const { resolvePetWorkspaceDir } = await import('./workspace-init.mjs');
-  const wsDir = resolvePetWorkspaceDir(ctx.dataDir, ctx.settings?.get?.()?.petWorkspaceDir || '');
-  const removed = [];
-  for (const rel of WORKSPACE_WIRING_FILES) {
-    const file = join(wsDir, ...rel.split('/'));
-    if (!existsSync(file)) continue;
-    // A hooks.json that no longer calls the pet's hook runner belongs to someone else.
-    if (rel === '.agents/hooks.json' && !readFileSync(file, 'utf8').includes('hook-runner.mjs')) continue;
-    unlinkSync(file);
-    removed.push(rel);
-  }
-  return { removed };
+  const { removePetWiring } = await import('./workspace-init.mjs');
+  const fallback = ctx.settings?.get?.()?.petWorkspaceDir
+    || readJsonSafe(join(ctx.dataDir, 'settings.json'), {})?.petWorkspaceDir
+    || readJsonSafe(join(ctx.dataDir, 'pet-state.json'), {})?.workspaceDir;
+  return removePetWiring(ctx.dataDir, fallback);
 }

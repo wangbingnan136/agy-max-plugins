@@ -2,19 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { assertSignedBundle, bundleSigningPayload, parseSignedCatalog } from '@agy-max/core-src/packages/core/plugin-trust.mjs';
+import { createModuleRegistry } from '@agy-max/core-src/packages/core/module-registry.mjs';
 import { decodeModuleBundle } from '@agy-max/core-src/packages/core/module-bundle.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const BUILD_SCRIPT = fileURLToPath(new URL('../scripts/build.mjs', import.meta.url));
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
-test('build signs bundles and the catalog with a throwaway key the core trusts', () => {
+test('build signs bundles the core installs offline and purges only on request', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-plugins-build-'));
   try {
     const { privateKey, publicKey } = generateKeyPairSync('ed25519', {
@@ -62,6 +63,31 @@ test('build signs bundles and the catalog with a throwaway key the core trusts',
     assert.deepEqual(collection.signature, JSON.parse(readFileSync(join(outDir, 'catalog.json.sig'), 'utf8')));
     for (const entry of catalog.plugins) {
       assert.deepEqual(Buffer.from(collection.bundles[entry.asset], 'base64'), readFileSync(join(outDir, entry.asset)));
+    }
+
+    const dataDir = join(dir, 'data');
+    const registry = createModuleRegistry({ home: dir, dataDir, trustedKeys: keys, fetcher: null });
+    const owned = {
+      'chat-flow': ['pasted-text/conv-test/original.txt'],
+      'workspace-nav': ['client-version.json', 'index-snapshots/test/conversation_summaries.db'],
+      'memory-guard': ['memory-guard-ls-restart.txt'],
+      telemetry: ['quota-prior-caps.json', 'remote-quota/test/quota-samples.json', 'safety-usage.json', 'usage-events-index-v2.json.gz']
+    };
+    const imported = await registry.importOffline(collectionBytes, { install: catalog.plugins.map(p => p.id) });
+    assert.deepEqual(imported.failed, []);
+    assert.equal(imported.installed.length, catalog.plugins.length);
+    for (const [id, names] of Object.entries(owned)) {
+      const files = names.map(name => join(dataDir, name));
+      for (const file of files) {
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, 'example');
+      }
+      await registry.uninstallModule(id);
+      for (const file of files) assert.equal(readFileSync(file, 'utf8'), 'example');
+      await registry.installModule(id);
+      const result = await registry.uninstallModule(id, { purgeData: true });
+      assert.equal(result.purged, true);
+      for (const file of files) assert.equal(existsSync(file), false, file);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

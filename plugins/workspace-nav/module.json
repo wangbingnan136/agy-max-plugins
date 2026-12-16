@@ -1,6 +1,6 @@
 {
   "id": "workspace-nav",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "coreApi": 4,
   "order": 30,
   "defaultInstalled": true,
@@ -38,7 +38,9 @@
   "clientOrder": 40,
   "dataFiles": [
     "priority.json",
-    "recent-workspaces.json"
+    "recent-workspaces.json",
+    "index-snapshots",
+    "client-version.json"
   ],
   "settingsKeys": [
     "auxFileTree",

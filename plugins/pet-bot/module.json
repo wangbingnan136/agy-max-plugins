@@ -1,6 +1,6 @@
 {
   "id": "pet-bot",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "coreApi": 4,
   "order": 58,
   "defaultInstalled": false,
@@ -23,7 +23,8 @@
   "dataFiles": [
     "pet-bridge.json",
     "pet-state.json",
-    "pet-workspace"
+    "pet-workspace",
+    "pet-wiring.json"
   ],
   "clientStage": "late",
   "clientOrder": 75,

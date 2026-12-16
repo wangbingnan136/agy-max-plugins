@@ -1023,6 +1023,12 @@
     const summaries=st?.getState?.()?.trajectorySummaries?.summaries||{};
     const snap=btwTreeSnapshot();
     const ownerId=parentId||snap.parentByChild[sqId]||btwDiskMeta[sqId]?.parentId||'';
+    // The local store may already have removed this chat. Missing is idempotent,
+    // but a different native error must not become a success notification.
+    let syncError;
+    const noteFailure = err => {
+      if (err?.code !== 5 && !/not[\s_-]*found/i.test(String(err?.message || err))) syncError ||= err;
+    };
     btwDeletedSet.add(sqId);
     btwArchivedSet.delete(sqId);
     delete btwDiskMeta[sqId];
@@ -1040,24 +1046,25 @@
           const ann=typeof YF==='object'&&YF?.ConversationAnnotationsSchema&&typeof Wb==='function'
             ?Wb(YF.ConversationAnnotationsSchema,{sideQuestionCascadeIds:remaining})
             :{sideQuestionCascadeIds:remaining};
-          await svc.updateConversationAnnotations([ownerId],ann,true).catch(()=>{});
+          await svc.updateConversationAnnotations([ownerId],ann,true);
         }
-      }catch{}
+      }catch(err){noteFailure(err);}
     }
     try{
       const svc=kit.service();
       if(typeof svc?.deleteCascadeTrajectory==='function'){
-        await svc.deleteCascadeTrajectory(sqId).catch(()=>{});
+        await svc.deleteCascadeTrajectory(sqId);
       }else if(typeof svc?.deleteSummary==='function'){
-        await svc.deleteSummary({cascadeId:sqId}).catch(()=>{});
+        await svc.deleteSummary({cascadeId:sqId});
       }
-    }catch{}
+    }catch(err){noteFailure(err);}
     if(activeRouteCascadeId()===sqId){
       const r=kit.router();
       if(ownerId)adapter.activateConversationPane?.(ownerId);
       else if(typeof r?.navigate==='function')await r.navigate({to:'/'}).catch(()=>{});
     }
     refreshSidebarList();
+    if (syncError) throw syncError;
     return {ok:true,conversationId:sqId,parentId:ownerId};
   }
   async function detachBtwConversation(sqId,parentId='') {
@@ -1289,13 +1296,13 @@
     isArchived:id=>btwArchivedSet.has(id),
     isDetached:id=>btwDetachedSet.has(id),
     async archive(id,archived){
+      await btwPersistenceHooks?.onArchiveAside?.(id,Boolean(archived));
       await archiveBtwConversation(id,archived);
-      await Promise.resolve(btwPersistenceHooks?.onArchiveAside?.(id,Boolean(archived))).catch(()=>{});
       return true;
     },
     async delete(id,parentId){
+      await btwPersistenceHooks?.onDeleteAside?.(id,parentId);
       await deleteBtwConversation(id,parentId);
-      await Promise.resolve(btwPersistenceHooks?.onDeleteAside?.(id,parentId)).catch(()=>{});
       return true;
     }
   });

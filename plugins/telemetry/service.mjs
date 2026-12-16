@@ -72,7 +72,7 @@ export async function registerModule(bus, ctx) {
   const importCoreLib = name => import(`@agy-max/core/${name}`);
   const [
     { usageDashboard },
-    { buildModelCacheTtlMap },
+    { buildModelCacheTtlMap, cacheRatesForLatest },
     pricingApi,
     { createQuotaTracker },
     { createSafetyLogScanner },
@@ -182,7 +182,11 @@ export async function registerModule(bus, ctx) {
   const resolveLocalModelCacheTtls = () => {
     try {
       const dash = usageDashboard(ctx.appDir, { force: false, cacheDir: ctx.dataDir });
-      if (!dash || dash._degraded || !Array.isArray(dash.requests) || dash.requests.length < 2) {
+      if (!dash || dash._degraded || !Array.isArray(dash.requests)) {
+        return lastTtlMapCache.map;
+      }
+      if (!dash.requests.length) {
+        lastTtlMapCache = { stamp: '', map: {} };
         return lastTtlMapCache.map;
       }
       const timeline = quota.timeline();
@@ -214,7 +218,7 @@ export async function registerModule(bus, ctx) {
     return true;
   });
 
-  bus.registerRpc('telemetry', 'state', async (request, rpcCtx) => {
+  bus.registerRpc('telemetry', ['state', 'telemetry.state'], async (request, rpcCtx) => {
     const sshHost = await ensureResolvedHost(rpcCtx);
     const parsed = await readConversationState(bus, ctx, request, sshHost);
     const { goal, settings: curSettings } = parsed;
@@ -238,14 +242,22 @@ export async function registerModule(bus, ctx) {
     const annotatedRequests = !sshHost && Array.isArray(cleanParsed.requests) && accountTimeline?.length
       ? cleanParsed.requests.map(r => (r?.accountEmail ? r : { ...r, accountEmail: quota.emailAt(r.timestampMs) }))
       : cleanParsed.requests;
-    return {
-      ...cleanParsed,
-      requests: annotatedRequests,
+    const metrics = {
+      // The composer can be the first view opened. Send only the applicable rate.
+      cacheDropRates: cacheRatesForLatest(annotatedRequests, rates),
       modelCacheTtls,
-      ...(request.compactWire ? { turns: compactTurnsForWire(cleanParsed.turns), _wireCompact: true } : {}),
       costUsd: estimateRequestsCost(parsed.requests, rates),
       ...(parsed?._degraded ? { _degraded: true } : {}),
       ...(stateStamp ? { _stamp: stateStamp } : {})
+    };
+    if (request.method === 'telemetry.state' && request.metricsOnly) {
+      return { conversationId: parsed.conversationId, ...metrics };
+    }
+    return {
+      ...cleanParsed,
+      requests: annotatedRequests,
+      ...(request.compactWire ? { turns: compactTurnsForWire(cleanParsed.turns), _wireCompact: true } : {}),
+      ...metrics
     };
   });
 

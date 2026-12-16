@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { gunzipSync } from 'node:zlib';
+import { fileURLToPath } from 'node:url';
+import { createModuleRegistry } from '@agy-max/core-src/packages/core/module-registry.mjs';
+import { CORE_DIR } from '../scripts/core-path.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateSshDestination } from '../plugins/ssh-remote/lib/ssh-remote.mjs';
@@ -513,4 +518,75 @@ test('remote Max upgrade falls back to local bundle when GitHub check fails and 
 
   // Once remote already matches local 1.4.10 and is enabled, a failing GitHub check surfaces its error.
   await assert.rejects(() => install('tencent-vps', { upgrade: true }), /更新服务暂时不可用/);
+});
+
+test('remote settings use active plugin schemas in a fresh process and persist without a core change', { skip: process.platform === 'win32' }, async t => {
+  const s = makeTempFixture();
+  t.after(s.clean);
+  const config = join(s.home, '.gemini', 'config');
+  const installed = join(config, 'plugins', 'agy-max');
+  const dataDir = join(s.home, '.gemini', 'antigravity', 'plugin_data', 'agy-max');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(installed, { recursive: true });
+  for (const name of ['lib', 'packages', 'plugin.json', 'package.json']) {
+    cpSync(join(CORE_DIR, name), join(installed, name), { recursive: true });
+  }
+  writeFileSync(join(config, 'config.json'), JSON.stringify({ plugins: { 'agy-max': { enabled: true } } }));
+  const registry = createModuleRegistry({ home: s.home, pluginRoot: installed, installedPluginDir: installed, dataDir });
+  const localI18n = join(s.root, 'i18n');
+  cpSync(fileURLToPath(new URL('../plugins/i18n', import.meta.url)), localI18n, { recursive: true });
+  await registry.mountDev('i18n', localI18n);
+  await registry.mountDev('telemetry', fileURLToPath(new URL('../plugins/telemetry', import.meta.url)));
+  const file = join(dataDir, 'settings.json');
+  writeFileSync(file, JSON.stringify({ language: 'en', cacheKeepAlive: false, unrelated: 42 }));
+  const calls = [];
+  const sync = createRemoteMaxInstaller({
+    targetOf: () => ({ host: 'mock' }), configOf: () => ({}),
+    async execute(_, args) {
+      const command = args.at(-1);
+      if (command.startsWith('sh -s --')) return { stdout: 'AGY_MAX_PREP={"node":"system"}' };
+      const mode = command.split(' ').at(-3);
+      assert.ok(['status', 'settings'].includes(mode));
+      calls.push(mode);
+      return { stdout: execFileSync('/bin/sh', ['-c', command], {
+        encoding: 'utf8', env: { HOME: s.home, PATH: process.env.PATH }
+      }) };
+    }
+  });
+  const settings = { language: 'zh-CN', cacheKeepAlive: true };
+  assert.deepEqual((await sync('mock', { settings })).settings, settings);
+  assert.deepEqual(calls, ['status', 'settings']);
+  const saved = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(saved.unrelated, 42);
+  assert.equal(saved.language, 'zh-CN');
+  assert.equal(saved.cacheKeepAlive, true);
+  calls.length = 0;
+  await sync('mock', { settings });
+  assert.deepEqual(calls, ['status']);
+  rmSync(join(localI18n, 'settings.mjs'));
+  calls.length = 0;
+  const partial = await sync('mock', { settings: { cacheKeepAlive: false } });
+  assert.equal(partial.settingsErrors[0].id, 'i18n');
+  assert.match(partial.settingsErrors[0].error, /settings.mjs/);
+  assert.equal(partial.settings.cacheKeepAlive, false);
+  assert.deepEqual(calls, ['status', 'settings']);
+});
+
+test('SSH plugin sync uploads only missing or strictly older plugins', async () => {
+  const sent = [];
+  const plugins = { old: '3.0.1', same: '3.0.2', ahead: '3.0.10', unknown: 'unknown' };
+  const sync = createRemoteMaxInstaller({
+    targetOf: () => ({ host: 'mock' }), configOf: () => ({}), compareVersions,
+    localPlugins: () => [...Object.keys(plugins), 'missing'].map(id => ({ id, version: '3.0.2', bytes: Buffer.from(id) })),
+    execute(_exe, args) {
+      if (args.at(-1).startsWith('sh -s --')) return Promise.resolve({ stdout: 'AGY_MAX_PREP={"node":"system"}' });
+      const result = Promise.resolve({ stdout: 'AGY_MAX_REMOTE=' + JSON.stringify({ version: '1.6.1', pluginApi: 2, plugins }) });
+      result.child = { stdin: { on() {}, end(bytes) {
+        if (bytes) sent.push(...JSON.parse(gunzipSync(bytes)).bundles.map(item => item.id));
+      } } };
+      return result;
+    }
+  });
+  await sync('mock');
+  assert.deepEqual(sent, ['old', 'missing']);
 });

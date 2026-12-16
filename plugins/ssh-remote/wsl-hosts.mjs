@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { ensureMaxKey } from './ssh-key.mjs';
+import { ensureMaxKey, markSshConfig } from './ssh-key.mjs';
 import { readJsonSafe, writeJsonAtomic } from './window-relay.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -214,7 +214,7 @@ export function renderWslSshConfig({ hosts, keyPath, dataDir, wslExe = 'wsl.exe'
       ''
     );
   }
-  return `${lines.join('\n').trimEnd()}\n`;
+  return markSshConfig(`${lines.join('\n').trimEnd()}\n`);
 }
 
 function writePrivateText(filePath, content) {

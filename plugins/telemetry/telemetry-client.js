@@ -1368,8 +1368,8 @@
       if (!cid || !dataObj || dataObj._degraded) return;
       const calReqs = dashboard?.requests || dataObj?.modelCacheTtls || null;
       const rawObs = globalThis.__agyDashboard?.cacheObservation
-        ? (globalThis.__agyDashboard.cacheObservation(dataObj?.requests || [], now, cid, calReqs, dashboard?.pricing?.rates)
-          || globalThis.__agyDashboard.cacheObservation(dataObj?.requests || [], now, '', calReqs, dashboard?.pricing?.rates))
+        ? (globalThis.__agyDashboard.cacheObservation(dataObj?.requests || [], now, cid, calReqs, dataObj?.cacheDropRates ?? dashboard?.pricing?.rates)
+          || globalThis.__agyDashboard.cacheObservation(dataObj?.requests || [], now, '', calReqs, dataObj?.cacheDropRates ?? dashboard?.pricing?.rates))
         : null;
       const overPayload = payloadOverLimit(dataObj?.contextWindow);
       if (!rawObs && !overPayload && !cacheKeepAliveSessions.has(cid)) return;
@@ -1840,6 +1840,13 @@
           tone: 'warning'
         };
       }
+      if (attr.cause === 'missed') {
+        return {
+          title: uiText('连续未命中缓存', 'Repeated cache miss'),
+          detail: uiText('连续两轮都没有读取缓存。', 'Both requests read zero cached tokens.') + extraSuffix,
+          tone: 'warning'
+        };
+      }
       if (attr.cause === 'ttl_expired') {
         return {
           title: uiText('闲置超时自然冷却', 'Expired after idle gap'),
@@ -1869,8 +1876,8 @@
       const isTurnActiveNow = Boolean(isExecActive(execNow));
       const calReqs = dashboard?.requests || data?.modelCacheTtls || null;
       const rawObs = globalThis.__agyDashboard?.cacheObservation
-        ? (globalThis.__agyDashboard.cacheObservation(data?.requests || [], now, cid, calReqs, dashboard?.pricing?.rates)
-          || globalThis.__agyDashboard.cacheObservation(data?.requests || [], now, '', calReqs, dashboard?.pricing?.rates))
+        ? (globalThis.__agyDashboard.cacheObservation(data?.requests || [], now, cid, calReqs, data?.cacheDropRates ?? dashboard?.pricing?.rates)
+          || globalThis.__agyDashboard.cacheObservation(data?.requests || [], now, '', calReqs, data?.cacheDropRates ?? dashboard?.pricing?.rates))
         : null;
       const cwTokens = Number(data?.contextWindow?.usedTokens) || Number(rawObs?.totalInputTokens) || 0;
       const payloadWarning = payloadOverLimit(data?.contextWindow);
@@ -2414,17 +2421,26 @@
         : mergeLegacyLive5h(resp.groups, liveGroups, accounts);
       return mergedGroups === resp.groups ? resp : { ...resp, groups: mergedGroups };
     }
-    function syncPassiveQuotaState(now = Date.now()) {
-      const cap = adapter.capabilities?.() || {};
-      const curEmail = String(cap.email || '').trim().toLowerCase();
-      if (curEmail && accountEmailKey && curEmail !== accountEmailKey) {
+    function quotaEmail() {
+      return String(adapter.capabilities?.()?.email || '').trim().toLowerCase();
+    }
+    function selectQuotaAccount(curEmail) {
+      if (curEmail !== accountEmailKey) {
         account = null;
         accountFetchedAt = 0;
+        estimates = [];
+        lowQuotaAlerted.clear();
+        loadingAccount = null;
+        loadingAccountForced = false;
         lastAccountAt = 0;
         lastQuota5hSig = '';
         lastQuotaActivitySig = '';
         accountEmailKey = curEmail;
       }
+    }
+    function syncPassiveQuotaState(now = Date.now()) {
+      const curEmail = quotaEmail();
+      selectQuotaAccount(curEmail);
       const signals = readLiveQuotaSignals();
       let changed = false;
       if (signals.reduxSnap && signals.reduxSnap.at > accountFetchedAt) {
@@ -2475,29 +2491,34 @@
     }
     function refreshAccount(force = false) {
       if (disposed || kit.isSwitchingAccount?.() === true || !canRetrieveQuota()) return Promise.resolve();
+      const email = quotaEmail();
+      selectQuotaAccount(email);
       if (loadingAccount && (!force || loadingAccountForced)) return loadingAccount;
       const nowTs = Date.now();
       lastAccountAt = nowTs;
       loadingAccountForced = Boolean(force);
-      const pending = Promise.resolve().then(() => fetchUserQuotaSummary(force)).then(async reply => {
-        if (kit.isSwitchingAccount?.() === true) return { estimates };
+      const current = () => !disposed && loadingAccount === pending && kit.isSwitchingAccount?.() !== true && quotaEmail() === email;
+      const pending = Promise.resolve().then(() => current() ? fetchUserQuotaSummary(force) : null).then(async reply => {
+        if (!current()) return;
         const response = reply?.response ?? (Array.isArray(reply?.groups) ? reply : null);
         if (!response) throw new Error('Antigravity quota response is unavailable');
         const signals = readLiveQuotaSignals();
         const cap = adapter.capabilities?.() || {};
-        const curEmail = String(cap.email || '').trim().toLowerCase();
-        if (curEmail) accountEmailKey = curEmail;
+        const replyAt = Number.isFinite(reply?.fetchedAtMs) && reply.fetchedAtMs > 0 ? reply.fetchedAtMs : Date.now();
+        if (replyAt < accountFetchedAt) return;
         if (signals.sig5h) lastQuota5hSig = signals.sig5h;
         if (signals.activitySig) lastQuotaActivitySig = signals.activitySig;
-        const replyAt = Number.isFinite(reply?.fetchedAtMs) && reply.fetchedAtMs > 0 ? reply.fetchedAtMs : Date.now();
         account = applyLive5hOverlay(response, signals.liveGroups);
-        accountFetchedAt = Math.max(accountFetchedAt, replyAt);
+        accountFetchedAt = replyAt;
         emit(); kit.remount?.();
+        if (!current()) return;
         const groups = (account?.groups || []).map(g => ({ displayName: g.displayName, buckets: (g.buckets || []).map(b => ({ bucketId: b.bucketId, window: b.window, disabled: b.disabled === true, remainingFraction: b.remaining?.case === 'remainingFraction' ? b.remaining.value : (typeof b.remainingFraction === 'number' ? b.remainingFraction : null), resetTimeMs: toResetMs(b.resetTime) ?? (Number.isFinite(b.resetTimeMs) ? b.resetTimeMs : null) })) }));
         alertLowQuota(groups);
         return request('quota.observe', { groups, accountKey: cap.email || '', planKey: cap.planId || cap.plan || '' });
       }).then(reply => {
-        if (reply?.estimates) { estimates = reply.estimates; emit(); }
+        if (current() && reply?.estimates) { estimates = reply.estimates; emit(); }
+      }).catch(error => {
+        if (current()) throw error;
       }).finally(() => {
         if (loadingAccount === pending) { loadingAccount = null; loadingAccountForced = false; }
       });
@@ -2551,9 +2572,40 @@
       if (patch?.composerQuota && !account) void refreshAccount(true).catch(() => {});
       if (patch && 'autoCompactTokens' in patch) checkAllAutoCompacts();
     }
+    // During a rolling update, chat-flow <= 3.0.1 may still own the host's state route.
+    // Request only missing telemetry, never a second transcript. New hosts need no extra RPC.
+    const legacyMetrics = new Map();
+    function needsMetrics(data) {
+      return data?.costUsd === 0 && !data.modelCacheTtls && data.requests?.length > 0;
+    }
+    function requestMissingMetrics(cid, data) {
+      if (!needsMetrics(data)) { legacyMetrics.delete(cid); return; }
+      const prev = legacyMetrics.get(cid);
+      const sameInput = prev && prev.input === data._inputStamp;
+      if (sameInput && (prev.pending || data._inputStamp)) return;
+      const entry = { pending: true, input: data._inputStamp, value: sameInput ? prev.value : null };
+      legacyMetrics.set(cid, entry);
+      if (legacyMetrics.size > 8) legacyMetrics.delete(legacyMetrics.keys().next().value);
+      request('telemetry.state', { conversationId: cid, compactWire: true, metricsOnly: true, ifStamp: prev?.value?._stamp })
+        .then(reply => {
+          if (disposed || legacyMetrics.get(cid) !== entry) return;
+          const value = reply?.unchanged ? prev?.value : reply;
+          if (value?.conversationId !== cid || !value.modelCacheTtls || value._degraded) { legacyMetrics.delete(cid); return; }
+          entry.pending = false;
+          entry.value = value;
+          if (!reply.unchanged) { emit(); kit.remount?.(); }
+        }).catch(() => { if (legacyMetrics.get(cid) === entry) legacyMetrics.delete(cid); });
+    }
+    function withMetrics(data) {
+      if (!needsMetrics(data)) return data;
+      const entry = legacyMetrics.get(data.conversationId);
+      const value = entry?.input === data._inputStamp && entry?.value;
+      return value ? { ...data, ...value } : { ...data, costUsd: null };
+    }
     function onStateIngested(cid, data) {
       if (disposed || !cid || !data) return;
-      ingestStateForKeepAlive(cid, data);
+      requestMissingMetrics(cid, data);
+      ingestStateForKeepAlive(cid, withMetrics(data));
       maybeTriggerAutoCompact(cid, data);
     }
     function onConversationRefreshed(id, execution) {
@@ -2611,8 +2663,9 @@
 
     function renderComposer(ctx = {}) {
       // No hooks here: the strip's NativeEntry already subscribes to the host revision.
-      const { data, source = null, modelLabel = '', quotaInfo = null } = ctx;
-      const v = composerVisibility(ctx);
+      const { source = null, modelLabel = '', quotaInfo = null } = ctx;
+      const data = withMetrics(ctx.data);
+      const v = composerVisibility({ ...ctx, data });
       const { cid, hasConversation, effectiveData, showContext, showCachePill, showSpeed, showQuota, liveQuotaInfo, stallLimit, stall, stallMinutes, showStall, hasTelemetry } = v;
       if (!hasTelemetry) return hasConversation
         ? h(ComposerCachePill, { data, cid, source, quotaInfo, mutedIndicators: false, compactIndicators: false, visible: false })
@@ -2840,6 +2893,7 @@
       clearTimeout(keepAliveRetryTimer);
       keepAliveQueueBusy = false;
       cacheKeepAliveSessions.clear();
+      legacyMetrics.clear();
       autoCompactLedger.clear();
       subagentStats.clear();
       subagentList = [];
@@ -2848,6 +2902,8 @@
       fullTurnDetailsCache.clear();
       eligibilityPending.clear();
       accountEmailKey = '';
+      loadingAccount = null;
+      loadingAccountForced = false;
       lastQuota5hSig = '';
       lastQuotaActivitySig = '';
     }

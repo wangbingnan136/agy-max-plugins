@@ -1,6 +1,6 @@
 {
   "id": "agy-fast",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "coreApi": 4,
   "order": 90,
   "defaultInstalled": false,

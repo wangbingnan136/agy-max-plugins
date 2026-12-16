@@ -353,21 +353,23 @@ export function pruneSideQuestionFromPbtxtText(text, sqId) {
 export function removeAsideFromAppDir(appDir, sqId, parentId = '') {
   if (!appDir || !VALID_ID_RE.test(sqId)) return false;
   let touched = false;
+  const failures = [];
+  const record = err => { if (err.code !== 'ENOENT') failures.push(err); };
   const convDir = join(appDir, 'conversations');
   for (const suffix of ['.db', '.db-wal', '.db-shm']) {
     const p = join(convDir, `${sqId}${suffix}`);
     if (existsSync(p)) {
-      try { unlinkSync(p); touched = true; } catch {}
+      try { unlinkSync(p); touched = true; } catch (err) { record(err); }
     }
   }
   const annDir = join(appDir, 'annotations');
   if (existsSync(annDir)) {
     const ownAnn = join(annDir, `${sqId}.pbtxt`);
     if (existsSync(ownAnn)) {
-      try { unlinkSync(ownAnn); touched = true; } catch {}
+      try { unlinkSync(ownAnn); touched = true; } catch (err) { record(err); }
     }
     let files = [];
-    try { files = readdirSync(annDir).filter(f => f.endsWith('.pbtxt')); } catch {}
+    try { files = readdirSync(annDir).filter(f => f.endsWith('.pbtxt')); } catch (err) { record(err); }
     const ordered = parentId && VALID_ID_RE.test(parentId)
       ? [`${parentId}.pbtxt`, ...files.filter(f => f !== `${parentId}.pbtxt`)]
       : files;
@@ -382,9 +384,12 @@ export function removeAsideFromAppDir(appDir, sqId, parentId = '') {
           writeAtomic(fullPath, next);
           touched = true;
         }
-      } catch {}
+      } catch (err) { record(err); }
     }
     annotationCache.delete(annDir);
+  }
+  if (failures.length) {
+    throw new Error('删除记录已保存，但部分文件未清理，请重试。' + failures[0].message);
   }
   return touched;
 }

@@ -13,18 +13,63 @@ export const MANAGED_STATE_FILE = 'agy-fast-managed.json';
 const MAX_LOCAL_RULE_BYTES = 256 * 1024;
 const LOCAL_RULE_NAME_RE = /^[^\\/:*?"<>|]+\.local\.md$/;
 
-// Bundled agy-fast is updated with agy-max; its own updater must stay off.
-function disableBundledAgyFastUpdater(home) {
-  const cacheDir = assertSafeOwned(home, join(home, '.gemini', 'cache', 'agy-fast'));
-  const configPath = join(cacheDir, 'config.json');
-  let cfg = {};
-  if (existsSync(configPath)) {
-    // Leave a config we can't read alone rather than failing the enable.
-    try { cfg = JSON.parse(readFileSync(configPath, 'utf8').replace(/^\uFEFF/, '')); } catch { return; }
-    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return;
+function recoveryDir(home, dataDir) {
+  const dir = assertSafeOwned(home, join(dataDir, 'agy-fast-recovery'));
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
+function readMarker(file) {
+  if (!existsSync(file)) return null;
+  const raw = readFileSync(file, 'utf8');
+  try {
+    const value = JSON.parse(raw.replace(/^\uFEFF/, ''));
+    if (value?.managedBy === 'agy-max') return value;
+  } catch {}
+  return null;
+}
+
+function managedState(home, file, targetDir) {
+  assertSafeOwned(home, file);
+  const state = readMarker(file);
+  const marker = assertSafeOwned(home, join(targetDir, MANAGED_MARKER));
+  const copy = readMarker(marker);
+  if (existsSync(marker) && !copy && (!state || state.disabled)) throw Error('无法确认 agy-fast 目录归属，请检查托管状态文件');
+  for (const [path, valid, other] of [[file, state, copy], [marker, copy, state]]) {
+    if (valid || !existsSync(path)) continue;
+    const saved = join(recoveryDir(home, dirname(file)), `state-${randomUUID()}.json`);
+    copyFileSync(path, saved, fsConstants.COPYFILE_EXCL);
+    console.warn('[agy-fast] 已保留损坏的托管状态文件', saved);
+    if (other) writeAtomicJson(path, other);
+    else unlinkSync(path);
   }
-  if (cfg.autoUpdate === 'off') return;
-  writeAtomicJson(configPath, { ...cfg, autoUpdate: 'off' });
+  return state || copy || {};
+}
+
+function managedUpdater(home, statePath, targetDir, restore = false) {
+  const path = assertSafeOwned(home, join(home, '.gemini', 'cache', 'agy-fast', 'config.json'));
+  const state = assertSafeOwned(home, statePath);
+  const marker = managedState(home, state, targetDir);
+  let cfg = {};
+  try {
+    if (existsSync(path)) cfg = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
+    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return;
+  } catch { return; }
+  if (restore) {
+    if (cfg.autoUpdate !== 'off') return;
+    const prior = marker.previousUpdater;
+    if (!prior) return;
+    if (prior.present) cfg.autoUpdate = prior.value;
+    else delete cfg.autoUpdate;
+    if (!prior.file && !Object.keys(cfg).length) unlinkSync(path);
+    else writeAtomicJson(path, cfg);
+  } else if (cfg.autoUpdate !== 'off') {
+    if (marker.previousUpdater) return;
+    const previousUpdater = { file: existsSync(path), present: Object.hasOwn(cfg, 'autoUpdate'), value: cfg.autoUpdate };
+    writeAtomicJson(state, { ...marker, previousUpdater });
+    writeAtomicJson(assertSafeOwned(home, join(targetDir, MANAGED_MARKER)), { ...marker, previousUpdater });
+    writeAtomicJson(path, { ...cfg, autoUpdate: 'off' });
+  }
 }
 
 function assertSafeOwned(root, target) {
@@ -200,7 +245,31 @@ function readLocalRulesFromDir(dir) {
 }
 
 function snapshotLocalRules(pluginDir) {
-  return readLocalRulesFromDir(join(pluginDir, 'rules'));
+  const dir = join(pluginDir, 'rules');
+  const entries = readLocalRulesFromDir(dir);
+  // Do not discard a rule we could not read or safely restore.
+  if (existsSync(dir) && readdirSync(dir).filter(name => LOCAL_RULE_NAME_RE.test(name)).length !== entries.length) {
+    throw new Error('无法完整备份 agy-fast 个人规则，已保留原目录');
+  }
+  return entries;
+}
+
+function backupLocalRules(home, target, backup) {
+  assertSafeOwned(home, backup);
+  assertCleanTree(backup);
+  const rules = snapshotLocalRules(target);
+  if (!rules.length) return removePathSafe(backup);
+  mkdirSync(dirname(backup), { recursive: true });
+  const stage = mkdtempSync(join(dirname(backup), '.agy-fast-rules-'));
+  try {
+    for (const { name, bytes } of rules) {
+      const file = join(stage, name);
+      writeFileSync(file, bytes, { mode: 0o600 });
+      if (!readFileSync(file).equals(bytes)) throw new Error('agy-fast 个人规则备份校验失败');
+    }
+    removePathSafe(backup);
+    renameWithRetry(stage, backup);
+  } finally { removePathSafe(stage); }
 }
 
 function snapshotDisabledMcpServers(pluginDir) {
@@ -358,7 +427,8 @@ export function syncBundledAgyFast({ home = homedir(), enabled = true, vendorDir
       if (!existsSync(join(sourceDir, 'plugin.json'))) return { ok: false, enabled: true, reason: 'missing-vendor' };
       if (replace) assertCleanTree(targetDir);
       const vendorVer = JSON.parse(readFileSync(join(sourceDir, 'plugin.json'), 'utf8')).version || '0.3.5';
-      const marker = { managedBy: 'agy-max', version: vendorVer };
+      const { previousUpdater } = managedState(resolvedHome, managedStateFile, targetDir);
+      const marker = { managedBy: 'agy-max', version: vendorVer, previousUpdater };
       const localRules = replace ? snapshotLocalRules(targetDir) : readLocalRulesFromDir(localRulesBackupDir);
       const disabledMcpServers = replace ? snapshotDisabledMcpServers(targetDir) : readSavedDisabledMcpServers(managedStateFile);
       stagePlugin(sourceDir, targetDir, stage => {
@@ -372,7 +442,7 @@ export function syncBundledAgyFast({ home = homedir(), enabled = true, vendorDir
       try { unlinkSync(managedStateFile); } catch {}
     }
     // A user's own agy-fast install keeps its own update setting.
-    if (existsSync(join(targetDir, MANAGED_MARKER))) disableBundledAgyFastUpdater(resolvedHome);
+    if (existsSync(join(targetDir, MANAGED_MARKER))) managedUpdater(resolvedHome, managedStateFile, targetDir);
     updateConfigPluginState(root, configPath, true, changeConfig);
     tryAgyCliToggle(resolvedHome, true, { runCli });
     return { ok: true, enabled: true, installed: existsSync(targetDir) };
@@ -385,16 +455,8 @@ export function syncBundledAgyFast({ home = homedir(), enabled = true, vendorDir
     assertCleanTree(targetDir);
     const managed = existsSync(join(targetDir, MANAGED_MARKER));
     if (managed) {
-      const localRules = snapshotLocalRules(targetDir);
-      const backupStat = lstatSync(localRulesBackupDir, { throwIfNoEntry: false });
-      if (backupStat) {
-        assertCleanTree(localRulesBackupDir);
-        removePathSafe(localRulesBackupDir);
-      }
-      if (localRules.length) {
-        mkdirSync(localRulesBackupDir, { recursive: true });
-        for (const { name, bytes } of localRules) writeFileSync(join(localRulesBackupDir, name), bytes, { mode: 0o644 });
-      }
+      backupLocalRules(resolvedHome, targetDir, localRulesBackupDir);
+      managedUpdater(resolvedHome, managedStateFile, targetDir, true);
       writeAtomicJson(managedStateFile, { managedBy: 'agy-max', disabled: true, disabledMcpServers: snapshotDisabledMcpServers(targetDir) });
       removePathSafe(targetDir);
     } else {
@@ -472,28 +534,35 @@ export function cleanupBundledAgyFast({ home = homedir(), runCli, changeConfig }
     const targetStat = lstatSync(targetDir, { throwIfNoEntry: false });
     if (targetStat && !targetStat.isSymbolicLink() && existsSync(join(targetDir, MANAGED_MARKER))) {
       assertSafeOwned(resolvedHome, targetDir);
-      assertCleanTree(targetDir);
+      managedState(resolvedHome, managedStateFile, targetDir);
+      let recovery;
+      try {
+        assertCleanTree(targetDir);
+        backupLocalRules(resolvedHome, targetDir, localRulesBackupDir);
+      } catch {
+        recovery = join(recoveryDir(resolvedHome, dataDir), `managed-${randomUUID()}`);
+      }
+      managedUpdater(resolvedHome, managedStateFile, targetDir, true);
       updateConfigPluginState(root, configPath, false, changeConfig);
       tryAgyCliToggle(resolvedHome, false, { runCli });
-      removePathSafe(targetDir);
+      if (recovery) renameWithRetry(targetDir, recovery);
+      else removePathSafe(targetDir);
       updateConfigPluginState(root, configPath, undefined, changeConfig);
       try { unlinkSync(managedStateFile); } catch {}
-      const backupStat = lstatSync(localRulesBackupDir, { throwIfNoEntry: false });
-      if (backupStat && !backupStat.isSymbolicLink()) {
-        try { assertSafeOwned(resolvedHome, localRulesBackupDir); assertCleanTree(localRulesBackupDir); removePathSafe(localRulesBackupDir); } catch {}
-      }
-      return { ok: true, restored: false, retained: [] };
+      return { ok: true, restored: false, retained: [localRulesBackupDir].filter(existsSync), recovery };
     }
     if (!targetStat) {
       const hasManagedMarker = Boolean(lstatSync(managedStateFile, { throwIfNoEntry: false }));
       const hasRulesBackup = Boolean(lstatSync(localRulesBackupDir, { throwIfNoEntry: false }));
+      if (hasManagedMarker) managedUpdater(resolvedHome, managedStateFile, targetDir, true);
       if (hasManagedMarker || hasRulesBackup || isDanglingDisabledConfigEntry(root, configPath)) {
         updateConfigPluginState(root, configPath, undefined, changeConfig);
       }
       try { unlinkSync(managedStateFile); } catch {}
+      if (hasRulesBackup) return { ok: true, restored: false, retained: [localRulesBackupDir] };
     }
     return { ok: true, restored: false, retained: [] };
-  } catch {
-    return { ok: false, restored: false, retained: [] };
+  } catch (error) {
+    return { ok: false, restored: false, error: String(error?.message || error), retained: [managedStateFile, localRulesBackupDir].filter(existsSync) };
   }
 }

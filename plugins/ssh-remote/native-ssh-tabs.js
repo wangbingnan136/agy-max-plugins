@@ -2671,6 +2671,9 @@
       emit();
     };
     globalThis.__agySshTabsProgress = update => setProgress(String(update?.host || ''), String(update?.stage || ''));
+    globalThis.__agySshCleanupWarning = message => env.notify?.({
+      title: env.uiText('SSH 卸载保留了部分数据', 'Some SSH data was kept during uninstall'), message
+    });
     globalThis.__agySshTabsUpgradeResult = result => {
       const scope = result?.scope || 'all';
       if (result?.error) {
@@ -2733,6 +2736,7 @@
       if (globalThis.__agySshTabsRefresh) delete globalThis.__agySshTabsRefresh;
       delete globalThis.__agyColabExpired;
       delete globalThis.__agySshTabsUpgradeResult;
+      delete globalThis.__agySshCleanupWarning;
       delete globalThis.__agyOpenSkillSync;
       delete globalThis.__agySkillPrompt;
       delete globalThis.__agySkillSyncProgress;
