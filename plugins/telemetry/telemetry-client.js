@@ -4,7 +4,8 @@
 
   // Client state owned by the telemetry module. The host only reaches it through the module bus.
   let account = null, accountFetchedAt = 0, estimates = [], lastAccountAt = 0, loadingAccount = null, loadingAccountForced = false;
-  let accountEmailKey = '', lastQuota5hSig = '', lastQuotaActivitySig = '';
+  let accountEmailKey = null, lastQuota5hSig = '', lastQuotaActivitySig = '';
+  let quotaChangedAt = 0, needsFreshQuota = false, previousLiveSig = '', ignoredLiveSig = '';
   const QUOTA_PASSIVE_COOLDOWN_MS = 300000;
   let dashboard = null, loadingDashboard = null, loadingDashboardForced = false;
   let fxRate = null, fxLoading = false;
@@ -2317,6 +2318,7 @@
       const state = adapter.store?.()?.getState?.() || null;
       const rawConfigs = state?.userStatus?.cascadeModelConfigData?.clientModelConfigs;
       const byPool = new Map();
+      const liveNow = Date.now();
       if (Array.isArray(rawConfigs)) {
         const resolver = globalThis.__agyAccounts?.resolveModelQuotaGroup;
         for (const cfg of rawConfigs) {
@@ -2330,11 +2332,19 @@
               : /carbon/i.test(label) ? 'carbon'
               : /argon/i.test(label) ? 'argon' : 'gemini');
           const resetMs = toResetMs(cfg?.quotaInfo?.resetTime) ?? (Number.isFinite(cfg?.quotaInfo?.resetTimeMs) ? cfg.quotaInfo.resetTimeMs : null);
+          if (resetMs != null && liveNow >= resetMs) continue;
           const prev = byPool.get(poolKey);
-          if (!prev || frac < prev.remainingFraction) {
+          const newerWindow = resetMs != null && (prev?.resetTimeMs == null || resetMs > prev.resetTimeMs);
+          if (!prev || newerWindow || (resetMs === prev.resetTimeMs && frac < prev.remainingFraction)) {
             byPool.set(poolKey, { remainingFraction: frac, resetTimeMs: resetMs, resetTime: cfg?.quotaInfo?.resetTime ?? null });
           }
         }
+      }
+      const liveSig = [...byPool].map(([key, item]) => `${key}:${item.remainingFraction}:${item.resetTimeMs}`).sort().join('|');
+      if (liveSig) {
+        previousLiveSig = liveSig;
+        if (liveSig === ignoredLiveSig) byPool.clear();
+        else ignoredLiveSig = '';
       }
       const liveGroups = [...byPool.entries()].map(([key, item]) => ({
         key,
@@ -2351,6 +2361,7 @@
         for (const q of Object.values(queries)) {
           if (!Array.isArray(q?.data?.groups)) continue;
           const at = Number(q?.fulfilledTimeStamp) || 0;
+          if (needsFreshQuota || at <= quotaChangedAt || (q.startedTimeStamp && q.startedTimeStamp < quotaChangedAt)) continue;
           if (!reduxSnap || at > reduxSnap.at) reduxSnap = { data: q.data, at };
         }
       }
@@ -2379,31 +2390,66 @@
       }
       return earliest;
     }
-    function mergeLegacyLive5h(groups, liveGroups, accounts) {
-      if (!groups.length) return liveGroups;
-      const liveByPool = new Map(liveGroups.map(group => [group.key, group.buckets[0]]));
+    function applyLive5hOverlay(resp, liveGroups) {
+      if (!resp || !Array.isArray(resp.groups) || !liveGroups?.length) return resp;
+      const accounts = globalThis.__agyAccounts;
+      const now = Date.now();
+      const fractionOf = bucket => {
+        const value = bucket?.remaining?.case === 'remainingFraction' ? bucket.remaining.value : bucket?.remainingFraction;
+        return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : null;
+      };
+      const resetOf = bucket => {
+        if (Number.isFinite(bucket?.resetTimeMs)) return bucket.resetTimeMs;
+        const seconds = Number(bucket?.resetTime?.seconds);
+        return Number.isFinite(seconds) ? seconds * 1000 + Math.floor((Number(bucket?.resetTime?.nanos) || 0) / 1e6) : null;
+      };
+      const weekly = bucket => bucket?.window === 'weekly' || /weekly/i.test(String(bucket?.bucketId || ''));
+      const expired = bucket => {
+        const resetMs = resetOf(bucket);
+        return resetMs != null && now >= resetMs;
+      };
+      // The registry can supply an empty summary on the first poll. The
+      // live groups have already been filtered by readLiveQuotaSignals.
+      if (!resp.groups.length) return { ...resp, groups: liveGroups };
+      const liveByPool = new Map();
+      for (const [index, group] of liveGroups.entries()) {
+        const pool = (typeof group?.key === 'string' && group.key) ? group.key : accounts?.quotaGroupMeta?.(group, index)?.key;
+        for (const bucket of Array.isArray(group?.buckets) ? group.buckets : []) {
+          if (!bucket || bucket.disabled === true || weekly(bucket) || expired(bucket)) continue;
+          const fraction = fractionOf(bucket);
+          if (fraction == null) continue;
+          const resetMs = resetOf(bucket), prev = liveByPool.get(pool);
+          const newerWindow = resetMs != null && (prev?.resetTimeMs == null || resetMs > prev.resetTimeMs);
+          if (!prev || newerWindow || (resetMs === prev.resetTimeMs && fraction < prev.fraction)) {
+            liveByPool.set(pool, { fraction, resetTimeMs: resetMs, resetTime: bucket.resetTime ?? null });
+          }
+        }
+      }
       let changed = false;
-      const merged = groups.map((group, index) => {
+      const mergedGroups = resp.groups.map((group, index) => {
         if (!group || !Array.isArray(group.buckets)) return group;
-        const pool = group.key || accounts?.quotaGroupMeta?.(group, index)?.key;
+        const pool = (typeof group.key === 'string' && group.key) ? group.key : accounts?.quotaGroupMeta?.(group, index)?.key;
         const live = liveByPool.get(pool);
-        if (!Number.isFinite(live?.remainingFraction)) return group;
+        if (!live) return group;
         let groupChanged = false;
         const buckets = group.buckets.map(bucket => {
-          if (!bucket || bucket.disabled === true || bucket.window === 'weekly' || /weekly/i.test(bucket.bucketId || '')) return bucket;
-          const current = bucket.remaining?.case === 'remainingFraction' ? bucket.remaining.value : bucket.remainingFraction;
-          const updateFraction = !Number.isFinite(current) || Math.abs(current - live.remainingFraction) > 1e-6;
-          const updateReset = Number.isFinite(live.resetTimeMs) && (!Number.isFinite(bucket.resetTimeMs) || live.resetTimeMs > bucket.resetTimeMs);
+          if (!bucket || bucket.disabled === true || weekly(bucket)) return bucket;
+          const current = fractionOf(bucket), resetMs = resetOf(bucket);
+          if (resetMs != null && (resetMs <= now ? live.resetTimeMs == null
+            : live.resetTimeMs != null && resetMs !== live.resetTimeMs)) return bucket;
+          const updateFraction = current == null || Math.abs(current - live.fraction) > 1e-6;
+          const updateReset = live.resetTimeMs != null && live.resetTimeMs !== resetMs;
           if (!updateFraction && !updateReset) return bucket;
           groupChanged = true;
           const next = { ...bucket };
           if (updateFraction) {
-            next.remainingFraction = live.remainingFraction;
-            if (bucket.remaining && typeof bucket.remaining === 'object') next.remaining = { ...bucket.remaining, case: 'remainingFraction', value: live.remainingFraction };
+            next.remainingFraction = live.fraction;
+            if (bucket.remaining && typeof bucket.remaining === 'object') next.remaining = { ...bucket.remaining, case: 'remainingFraction', value: live.fraction };
           }
           if (updateReset) {
             next.resetTimeMs = live.resetTimeMs;
             if (live.resetTime) next.resetTime = live.resetTime;
+            else delete next.resetTime;
           }
           return next;
         });
@@ -2411,42 +2457,38 @@
         changed = true;
         return { ...group, buckets };
       });
-      return changed ? merged : groups;
+      if (!changed) return resp;
+      return { ...resp, groups: mergedGroups };
     }
-    function applyLive5hOverlay(resp, liveGroups) {
-      if (!resp || !Array.isArray(resp.groups) || !liveGroups?.length) return resp;
-      const accounts = globalThis.__agyAccounts;
-      const mergedGroups = typeof accounts?.mergeQuotaGroupsByWindow === 'function'
-        ? accounts.mergeQuotaGroupsByWindow(resp.groups, liveGroups)
-        : mergeLegacyLive5h(resp.groups, liveGroups, accounts);
-      return mergedGroups === resp.groups ? resp : { ...resp, groups: mergedGroups };
-    }
-    function quotaEmail() {
-      return String(adapter.capabilities?.()?.email || '').trim().toLowerCase();
-    }
-    function selectQuotaAccount(curEmail) {
-      if (curEmail !== accountEmailKey) {
+    const quotaEmail = () => String(adapter.capabilities?.()?.email || '').trim().toLowerCase();
+    function syncQuotaIdentity() {
+      const curEmail = quotaEmail();
+      const changed = accountEmailKey !== null && curEmail !== accountEmailKey;
+      accountEmailKey = curEmail;
+      if (changed) {
         account = null;
-        accountFetchedAt = 0;
         estimates = [];
-        lowQuotaAlerted.clear();
+        accountFetchedAt = 0;
+        lastAccountAt = 0;
         loadingAccount = null;
         loadingAccountForced = false;
-        lastAccountAt = 0;
+        lowQuotaAlerted.clear();
+        quotaChangedAt = Date.now();
+        needsFreshQuota = true;
+        ignoredLiveSig = previousLiveSig;
         lastQuota5hSig = '';
         lastQuotaActivitySig = '';
-        accountEmailKey = curEmail;
+        emit(); kit.remount?.();
       }
+      return curEmail;
     }
     function syncPassiveQuotaState(now = Date.now()) {
-      const curEmail = quotaEmail();
-      selectQuotaAccount(curEmail);
+      const curEmail = syncQuotaIdentity();
       const signals = readLiveQuotaSignals();
       let changed = false;
       if (signals.reduxSnap && signals.reduxSnap.at > accountFetchedAt) {
         account = applyLive5hOverlay(signals.reduxSnap.data, signals.liveGroups);
         accountFetchedAt = signals.reduxSnap.at;
-        if (curEmail) accountEmailKey = curEmail;
         changed = true;
       } else if (account && signals.liveGroups.length) {
         const overlaid = applyLive5hOverlay(account, signals.liveGroups);
@@ -2490,9 +2532,10 @@
       );
     }
     function refreshAccount(force = false) {
-      if (disposed || kit.isSwitchingAccount?.() === true || !canRetrieveQuota()) return Promise.resolve();
-      const email = quotaEmail();
-      selectQuotaAccount(email);
+      if (disposed) return Promise.resolve();
+      const email = syncQuotaIdentity();
+      if (kit.isSwitchingAccount?.() === true || !canRetrieveQuota()) return Promise.resolve();
+      force = force || needsFreshQuota;
       if (loadingAccount && (!force || loadingAccountForced)) return loadingAccount;
       const nowTs = Date.now();
       lastAccountAt = nowTs;
@@ -2505,7 +2548,8 @@
         const signals = readLiveQuotaSignals();
         const cap = adapter.capabilities?.() || {};
         const replyAt = Number.isFinite(reply?.fetchedAtMs) && reply.fetchedAtMs > 0 ? reply.fetchedAtMs : Date.now();
-        if (replyAt < accountFetchedAt) return;
+        if (replyAt < Math.max(accountFetchedAt, quotaChangedAt)) return;
+        needsFreshQuota = false;
         if (signals.sig5h) lastQuota5hSig = signals.sig5h;
         if (signals.activitySig) lastQuotaActivitySig = signals.activitySig;
         account = applyLive5hOverlay(response, signals.liveGroups);
@@ -2901,7 +2945,12 @@
       changedLabels.clear();
       fullTurnDetailsCache.clear();
       eligibilityPending.clear();
-      accountEmailKey = '';
+      accountEmailKey = null;
+      account = null;
+      accountFetchedAt = lastAccountAt = quotaChangedAt = 0;
+      estimates = [];
+      needsFreshQuota = false;
+      previousLiveSig = ignoredLiveSig = '';
       loadingAccount = null;
       loadingAccountForced = false;
       lastQuota5hSig = '';

@@ -19,7 +19,10 @@ function uiHarness({ rowCount = 3 } = {}) {
   const styles = [];
   const head = { append: el => styles.push(el) };
   const bodyChildren = [];
-  const makeEl = () => ({ style: {}, className: '', remove() { this.removed = true; }, append() {}, setAttribute() {}, removeAttribute() {} });
+  const makeEl = () => ({ style: {}, dataset: {}, className: '', children: [],
+    remove() { this.removed = true; },
+    append(...items) { this.children.push(...items); }, setAttribute() {}, removeAttribute() {},
+    addEventListener(type, fn) { (this.listeners ||= {})[type] = fn; } });
   const card = { nodeType: 1, isConnected: true, rows: [], getBoundingClientRect: () => ({ left: 0, right: 400, top: 0, bottom: rowCount * 30 }), querySelectorAll() { return this.rows; } };
   const rows = Array.from({ length: rowCount }, (_, index) => {
     const attrs = new Map();
@@ -192,6 +195,25 @@ test('adapter failures are reported to the user with the reason and lost text', 
   assert.match(h.notes[1].message, /queue changed/);
 });
 
+test('failed reorders keep a preview and an explicit restore action that never resends automatically', async () => {
+  const h = uiHarness();
+  h.enable(true);
+  h.adapter.reorderQueuedMessages = async () => ({ ok: false, reason: 'send_failed', lost: 1, lostText: ['keep me'], recoveryId: 'recovery-1' });
+  h.adapter.queueRecoveryCount = () => 1;
+  h.adapter.recoverQueuedMessage = id => ({ ok: false, reason: 'draft', recoveryId: id });
+  h.fire('keydown', { key: 'ArrowUp', altKey: true, target: h.button });
+  await settle();
+  assert.equal(h.notes.length, 1);
+  assert.match(h.notes[0].message, /Preview of messages not queued: keep me/);
+  const recoveryCard = h.bodyChildren.find(element => element.dataset.testid === 'agy-queue-recovery' && !element.removed);
+  assert.ok(recoveryCard, 'a persistent recovery card must expose the restore button');
+  assert.equal(recoveryCard._button.textContent, 'Restore to composer');
+  recoveryCard._button.listeners.click();
+  assert.equal(h.notes.at(-1).tag, 'agy-queue-reorder-recovery-error');
+  assert.match(h.notes.at(-1).message, /already has unsent text or attachments/);
+  assert.match(recoveryCard._status.textContent, /already has unsent text or attachments/);
+});
+
 // ---------- Adapter (fake React fibers) ----------
 
 function adapterHarness({ ids = ['m0', 'm1', 'm2', 'm3'], failDelete = new Set(), failSend = new Map(), unsent = new Set() } = {}) {
@@ -233,10 +255,45 @@ function adapterHarness({ ids = ['m0', 'm1', 'm2', 'm3'], failDelete = new Set()
       }
     }
   };
-  const context = vm.createContext({ document: { querySelector: () => null, querySelectorAll: () => [] }, setTimeout, clearTimeout });
+  let draft = { root: { children: [] } };
+  let draftMedia = [];
+  const editor = {
+    getEditorState: () => ({ toJSON: () => draft }),
+    setEditorState(value) { draft = value; },
+    getRootElement: () => ({ scrollIntoView() {} }),
+    focus() {}
+  };
+  const box = { lexicalRef: { current: editor }, getMediaAttachments: () => draftMedia, setMediaAttachments(value) { draftMedia = value; } };
+  const composer = {
+    '__reactFiber$composer': {
+      ...provider(chat),
+      return: { ...provider({ inputBoxRef: { current: box }, getLexicalEditor: () => editor }), return: null }
+    }
+  };
+  const comments = [];
+  chat.restoreReviewComments = value => comments.push(value);
+  chat.inputBoxRef = { current: box };
+  const context = vm.createContext({
+    document: {
+      querySelector: () => null,
+      querySelectorAll: selector => selector.includes('agent-input-box') ? [composer] : []
+    },
+    LN: items => JSON.stringify({ root: { items } }),
+    IJ: (_, value) => JSON.parse(value),
+    setTimeout, clearTimeout
+  });
   vm.runInContext(CLIENT, context);
   vm.runInContext(readFileSync(new URL('../plugins/chat-flow/native-chat-flow-core.js', import.meta.url), 'utf8'), context);
-  return { adapter: context.__agyNativeAdapter, card, log, entries, hides, chat, context };
+  const exposedChat = new Proxy(chat, { get(target, key, receiver) {
+    if (key === 'sendMessage' && context.__agyMissingChat) return undefined;
+    return Reflect.get(target, key, receiver);
+  } });
+  composer['__reactFiber$composer'].memoizedProps.value = exposedChat;
+  return { adapter: context.__agyNativeAdapter, card, log, entries, hides, chat, context, editor, box, comments,
+    get draft() { return draft; }, set draft(value) { draft = value; },
+    get draftMedia() { return draftMedia; }, set draftMedia(value) { draftMedia = value; },
+    get sendCount() { return sendCount; },
+    hideComposerChat() { context.__agyMissingChat = true; } };
 }
 
 const sends = log => log.filter(item => item[0] === 'send').map(item => item[1]);
@@ -253,6 +310,25 @@ test('reorder removes the affected tail from the end and re-enqueues it in the n
   assert.equal(first[3], 1);
   assert.equal(h.log.findIndex(item => item[0] === 'send') > h.log.findLastIndex(item => item[0] === 'delete'), true);
   assert.equal(h.context.__agyNativeAdapter.keepAliveInFlight, '');
+});
+
+test('reorder retries an explicit rejection without a status and keeps the full message for recovery', async () => {
+  const fixture = adapterHarness({ ids: ['m0', 'm1'] });
+  const original = 'long draft '.repeat(40);
+  fixture.entries[1].step.items[0].chunk.value = original;
+  let attempts = 0;
+  fixture.chat.sendMessage = async payload => {
+    if (!payload.media.length) return { status: 'sent' };
+    attempts++;
+    return { ok: false, error: 'offline' };
+  };
+  const result = await fixture.adapter.reorderQueuedMessages(fixture.card, { from: 1, to: 0 });
+  assert.equal(result.ok, false);
+  assert.equal(attempts, 2);
+  assert.equal(result.lost, 1);
+  assert.equal(fixture.adapter.recoverQueuedMessage(result.recoveryId).ok, true);
+  assert.equal(fixture.draft.root.items[0].chunk.value, original);
+  assert.equal(fixture.draftMedia[0].uri, 'a.png');
 });
 
 test('reorder keeps media and comments of every re-enqueued message', async () => {
@@ -297,6 +373,46 @@ test('a transient enqueue failure is retried once and a permanent one is reporte
   assert.equal(sends(permanent.log).includes('text-m3'), true);
 });
 
+test('a lost message is recoverable with complete text, media and comments without structuredClone or an automatic send', async () => {
+  const longText = `BEGIN-${'x'.repeat(300)}-END`;
+  const h = adapterHarness({ ids: ['m0', 'm1'], failSend: new Map([[longText, 2]]) });
+  h.entries[0].step.items = [{ chunk: { case: 'text', value: longText } }];
+  h.entries[0].step.media = [{ uri: 'original.png', payload: { case: 'inlineData', value: new Uint8Array([1, 2, 3]) } }];
+  h.entries[0].step.artifactComments = [{ comment: 'original artifact comment' }];
+  h.entries[0].step.fileDiffComments = [{ comment: 'original diff comment' }];
+  h.entries[0].step.fileComments = [{ comment: 'original file comment' }];
+  h.draft = { root: { children: [{ type: 'text', text: 'existing draft' }] } };
+  h.draftMedia = [{ uri: 'existing-draft.png' }];
+  const beforeDraft = h.draft;
+  const beforeMedia = h.draftMedia;
+  const result = await h.adapter.reorderQueuedMessages(h.card, { from: 0, to: 1, ids: ['m0', 'm1'] });
+  assert.equal(result.ok, false);
+  assert.equal(result.recoveryId, 'queue-recovery-1');
+  assert.equal(h.sendCount.get(longText), 2);
+  assert.deepEqual(Array.from(result.lostText), [longText]);
+  assert.equal(result.lostEntries[0].step.media[0].uri, 'original.png');
+  assert.equal(result.recovery.entries[0].step.fileComments[0].comment, 'original file comment');
+  assert.notEqual(result.recovery.entries[0].step.items[0], h.entries[0].step.items[0], 'the queue snapshot must not share mutable objects');
+  assert.equal(h.adapter.recoverQueuedMessage(result.recoveryId).reason, 'draft');
+  assert.equal(h.draft, beforeDraft);
+  assert.equal(h.draftMedia, beforeMedia);
+  assert.equal(h.comments.length, 0);
+  h.draft = { root: { children: [] } };
+  h.draftMedia = [];
+  const recovered = h.adapter.recoverQueuedMessage(result.recoveryId);
+  assert.equal(recovered.ok, true);
+  assert.equal(recovered.remaining, 0);
+  assert.equal(h.draft.root.items[0].chunk.value, longText);
+  assert.equal(h.draftMedia[0].uri, 'original.png');
+  assert.deepEqual(Array.from(h.draftMedia[0].payload.value), [1, 2, 3]);
+  assert.equal(h.comments.length, 1);
+  assert.equal(h.comments[0].comments.artifactComments[0].comment, 'original artifact comment');
+  assert.equal(h.comments[0].comments.fileDiffComments[0].comment, 'original diff comment');
+  assert.equal(h.comments[0].comments.fileComments[0].comment, 'original file comment');
+  assert.equal(h.sendCount.get(longText), 2, 'restoring must not call sendMessage');
+  assert.equal(h.adapter.recoverQueuedMessage(result.recoveryId).reason, 'stale');
+});
+
 test('unsent optimistic messages are cancelled locally without a server delete', async () => {
   const h = adapterHarness({ unsent: new Set(['m3']) });
   const res = await h.adapter.reorderQueuedMessages(h.card, { from: 3, to: 2, ids: ['m0', 'm1', 'm2', 'm3'] });
@@ -318,6 +434,32 @@ test('stale ids, bad indexes, missing contexts and concurrent runs never touch t
   assert.equal((await first).ok, true);
   const noChat = adapterHarness();
   noChat.card['__reactFiber$x'].return.return.return.return = null;
+  noChat.hideComposerChat();
   assert.equal((await noChat.adapter.reorderQueuedMessages(noChat.card, { from: 3, to: 2 })).reason, 'unsupported');
   assert.equal(noChat.log.length, 0);
+});
+
+test('two failed batches retain independent restore actions through a temporary disable', async () => {
+  const h = uiHarness();
+  h.enable(true);
+  const restored = [];
+  let count = 0;
+  h.adapter.reorderQueuedMessages = async () => ({
+    ok: false, reason: 'send_failed', lost: 1, lostText: ['entry-' + ++count], recoveryId: 'batch-' + count
+  });
+  h.adapter.queueRecoveryCount = id => restored.includes(id) ? 0 : 1;
+  h.adapter.recoverQueuedMessage = id => { restored.push(id); return { ok:true, remaining:0 }; };
+  for (let i = 0; i < 2; i++) {
+    h.fire('keydown', { key:'ArrowUp', altKey:true, target:h.button });
+    await settle();
+  }
+  h.enable(false);
+  h.enable(true);
+  const card = () => h.bodyChildren.find(node => node.dataset.testid === 'agy-queue-recovery' && !node.removed);
+  assert.equal(card()._preview.textContent, 'entry-1');
+  card()._button.listeners.click();
+  assert.equal(card()._preview.textContent, 'entry-2');
+  card()._button.listeners.click();
+  assert.deepEqual(restored, ['batch-1', 'batch-2']);
+  assert.equal(card(), undefined);
 });

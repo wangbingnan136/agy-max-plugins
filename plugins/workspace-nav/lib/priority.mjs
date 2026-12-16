@@ -1,5 +1,5 @@
 import { readJsonFile, writeAtomicFile } from '@agy-max/core/settings.mjs';
-import { existsSync, mkdirSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -42,22 +42,21 @@ function sanitizeEntries(entries) {
 export function createPriorityStore(directory = join(homedir(), '.gemini', 'antigravity', 'plugin_data', 'agy-max')) {
   const filePath = join(directory, 'priority.json');
 
-  function readAll() {
+  function readScopes() {
     try {
-      if (!existsSync(filePath)) return { scopes: {} };
-      const parsed = readJsonFile(filePath);
-      const scopes = parsed?.scopes && typeof parsed.scopes === 'object' && !Array.isArray(parsed.scopes) ? parsed.scopes : {};
-      return { scopes };
-    } catch {
-      return { scopes: {} };
+      const scopes = readJsonFile(filePath)?.scopes;
+      if (!scopes || typeof scopes !== 'object' || Array.isArray(scopes)) throw new Error('优先事项文件格式无效');
+      return scopes;
+    } catch (error) {
+      if (error.code === 'ENOENT') return {};
+      throw error;
     }
   }
 
   function writeAll(scopes) {
     mkdirSync(directory, { recursive: true });
-    const keys = Object.keys(scopes).slice(-24);
     const cleanScopes = {};
-    for (const key of keys) {
+    for (const key of Object.keys(scopes)) {
       const item = scopes[key];
       if (!item || typeof item !== 'object') continue;
       cleanScopes[key] = {
@@ -73,7 +72,8 @@ export function createPriorityStore(directory = join(homedir(), '.gemini', 'anti
   return {
     get(scope = 'local') {
       const key = normalizeScope(scope);
-      const raw = readAll().scopes[key];
+      let raw;
+      try { raw = readScopes()[key]; } catch { return { open: false, entries: [] }; }
       if (!raw || typeof raw !== 'object') return { open: false, entries: [] };
       return {
         open: Boolean(raw.open),
@@ -82,7 +82,7 @@ export function createPriorityStore(directory = join(homedir(), '.gemini', 'anti
     },
     save(scope = 'local', payload = {}) {
       const key = normalizeScope(scope);
-      const all = readAll().scopes;
+      const all = readScopes();
       const prev = all[key] || { open: false, entries: [] };
       const next = {
         open: typeof payload?.open === 'boolean' ? payload.open : Boolean(prev.open),

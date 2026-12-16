@@ -743,7 +743,7 @@ test('inline edit submits directly on the configured send key when the composer 
     const service = { forkConversation() {}, async cancelCascadeInvocation() {}, async sendUserCascadeMessage() { events.push(['rpcSend']); } };
     const chatCtx = {
       stepHandler: { async revertToIndex(id, idx, opts) { events.push(['revert', id, idx, opts]); if(failRevert)throw new Error('revert failed'); if(holdRevert)await new Promise(resolve=>{resolveRevert=resolve;}); } },
-      async sendMessage(payload) { events.push(['ctxSend', payload]); if(failSend)throw new Error('send failed'); }
+      async sendMessage(payload) { events.push(['ctxSend', payload]); if(failSend==='status')return {status:'failed',error:new Error('send failed')};if(failSend)throw new Error('send failed'); }
     };
     const message = { cascadeId: 'conv-cold', metadata: { index: 4 }, step: { items: [{ chunk: { case: 'text', value: 'old' } }, { chunk: { case: 'item', value: 'mention' } }], media: [] } };
     const element = {
@@ -828,6 +828,75 @@ test('inline edit submits directly on the configured send key when the composer 
   assert.deepEqual(failedSend.events.map(e => e[0]), ['revert', 'ctxSend']);
   assert.ok(JSON.stringify(failedSend.recoveredEditor).includes('edited text'));
 
+  // A resolved failure status follows the same recovery path as a rejected send.
+  const failedStatus = await run({ keys: [{}], failSend: 'status' });
+  assert.deepEqual(failedStatus.events.map(e => e[0]), ['revert', 'ctxSend']);
+  assert.ok(JSON.stringify(failedStatus.recoveredEditor).includes('edited text'));
+
+});
+
+test('switching to another message in the same conversation cannot overwrite an unfinished edit or its attachments', async () => {
+  const state = { text: 'bottom-draft', media: [{ uri: 'bottom-draft.png' }] };
+  let focusCount = 0;
+  const editor = {
+    getEditorState: () => ({ toJSON: () => ({ root: state.text }) }),
+    setEditorState: value => { state.text = value; },
+    focus: () => { focusCount++; }
+  };
+  const box = {
+    lexicalRef: { current: editor },
+    getMediaAttachments: () => state.media,
+    setMediaAttachments: value => { state.media = value; },
+    floatingContentRef: { current: {} }
+  };
+  const makeNode = () => ({
+    dataset: {}, className: '', textContent: '', children: [],
+    append(...items) { for (const item of items) { item.parentNode = this; this.children.push(item); } },
+    addEventListener() {}, remove() {}
+  });
+  const inputBox = makeNode();
+  const bottomDock = { isConnected: true, children: [inputBox], insertBefore(node) { node.parentNode = this; } };
+  inputBox.parentNode = bottomDock; inputBox.parentElement = bottomDock;
+  const chat = { stepHandler: { async revertToIndex() {} }, async sendMessage(payload) { return payload; } };
+  const makeElement = (index, text) => ({
+    isConnected: true, setAttribute() {}, removeAttribute() {}, prepend() {},
+    closest: () => ({ querySelector: () => inputBox }),
+    '__reactFiber$fixture': {
+      tag: 0,
+      memoizedProps: { cascadeId: 'conv-a', metadata: { index }, step: { items: [{ chunk: { case: 'text', value: text } }], media: [{ uri: `message-${index}.png` }] } },
+      return: { ...{ tag: 10, type: {}, memoizedProps: { value: chat } }, return: { tag: 10, type: {}, memoizedProps: { value: { inputBoxRef: { current: box }, getLexicalEditor: () => editor } }, return: null } }
+    }
+  });
+  const first = makeElement(4, 'first original');
+  const second = makeElement(8, 'second original');
+  const context = vm.createContext({
+    document: { querySelector: () => first, createElement: makeNode },
+    HU: metadata => metadata.index,
+    LN: items => JSON.stringify({ root: { items } }),
+    IJ: (_, value) => JSON.parse(value),
+    I: { CascadeConfigSchema: {} }, tc: (_, value) => structuredClone(value), Wb: (_, value) => value
+  });
+  boot(context);
+  const adapter = context.__agyNativeAdapter;
+  await adapter.beginEdit(first);
+  state.text = 'unfinished edited text';
+  state.media = [...state.media, { uri: 'edit-only.png' }];
+  const pending = adapter.pendingEdit;
+  const beforeMedia = state.media;
+  await assert.rejects(() => adapter.beginEdit(second), /请先完成或取消当前消息的编辑/);
+  assert.equal(adapter.pendingEdit, pending);
+  assert.equal(adapter.pendingEdit.stepIndex, 4);
+  assert.equal(state.text, 'unfinished edited text');
+  assert.equal(state.media, beforeMedia);
+  assert.equal(adapter.getSuspendedEdit('conv-a'), null);
+  const focusedBefore = focusCount;
+  assert.equal(await adapter.beginEdit(first), pending);
+  assert.equal(focusCount, focusedBefore + 1);
+  assert.equal(state.text, 'unfinished edited text');
+  assert.equal(state.media, beforeMedia);
+  assert.equal(adapter.cancelEdit(), true);
+  assert.deepEqual(state.text, { root: 'bottom-draft' });
+  assert.deepEqual(JSON.parse(JSON.stringify(state.media)), [{ uri: 'bottom-draft.png' }]);
 });
 
 

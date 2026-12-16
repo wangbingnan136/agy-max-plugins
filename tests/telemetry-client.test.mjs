@@ -386,6 +386,157 @@ async function verifyPassiveQuotaSync(legacyCore) {
 test('telemetry merges live quota, stays idle-quiet, and holds transient Eligibility Check errors', () => verifyPassiveQuotaSync(false));
 test('telemetry retains the same behavior when the core lacks the new quota helpers', () => verifyPassiveQuotaSync(true));
 
+async function verifyQuotaOverlayWithReleasedHelper() {
+  const h = harness();
+  const now = 1_700_000_000_000;
+  const dashMod = await import('../scripts/core-path.mjs').then(({ coreUrl }) => import(coreUrl('lib/dashboard.mjs')));
+  const acctMod = await import('../scripts/core-path.mjs').then(({ coreUrl }) => import(coreUrl('lib/account-helpers.mjs')));
+  h.context.Date = class extends Date { static now() { return now; } };
+  h.context.document.visibilityState = 'visible';
+  h.context.__agyDashboard = { ...dashMod, trackStall: () => ({ next: null, changed: false }) };
+  h.context.__agyAccounts = { ...acctMod };
+  h.context.__agyNativeAdapter.store = () => ({
+    getState: () => ({
+      userStatus: { cascadeModelConfigData: { clientModelConfigs: [
+        { label: 'Gemini 4 Neon', quotaInfo: { remainingFraction: 0.1, resetTimeMs: now - 3600_000 } },
+        { label: 'Gemini 4 Argon', quotaInfo: { remainingFraction: 0.85, resetTimeMs: now + 3600_000 } }
+      ] } }
+    })
+  });
+  h.context.__agyNativeAdapter.service = () => ({
+    retrieveUserQuotaSummary: async () => ({
+      fetchedAtMs: now + 1000,
+      response: { groups: [{
+        displayName: 'Gemini Models',
+        buckets: [
+          { bucketId: 'gemini-5h', window: '5h', remaining: { case: 'remainingFraction', value: 0.8 }, remainingFraction: 0.8, resetTimeMs: now + 3600_000 },
+          { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.6, resetTimeMs: now + 86400_000 },
+          { bucketId: 'gemini-extra-5h', window: '5h', disabled: true, remainingFraction: 0.1 }
+        ]
+      }] }
+    })
+  });
+  vm.runInContext(busSource, h.context);
+  vm.runInContext(telemetryClientSource, h.context);
+  vm.runInContext(nativeUiSource, h.context);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  await h.context.__agyModuleBus.getService('dashboard').refreshAccount(true);
+  const groups = h.context.__agyModuleBus.getService('dashboard').account().groups;
+  assert.equal(groups[0].buckets[0].remainingFraction, 0.85, 'plugin uses the valid live cycle even with the released buggy core helper');
+  assert.equal(groups[0].buckets[0].remaining.value, 0.85, 'protobuf-style bucket agrees with the flattened quota');
+  assert.equal(groups[0].buckets[0].remainingFraction > 0.1, true, 'the expired 10 percent value cannot mask valid live data');
+  assert.equal(groups[0].buckets[0].resetTimeMs, now + 3600_000, 'a valid live cycle still updates the reset timestamp');
+  assert.equal(groups[0].buckets[1].remainingFraction, 0.6, 'weekly bucket remains preserved');
+  assert.equal(groups[0].buckets[2].remainingFraction, 0.1, 'disabled bucket remains preserved');
+  h.context.__agyPowertools.dispose();
+}
+
+test('telemetry rejects expired live quota when the installed core still has the released merge helper', () => verifyQuotaOverlayWithReleasedHelper());
+
+async function verifyQuotaResponseRace(legacyCore) {
+  const h = harness();
+  let now = 1_700_000_000_000;
+  let quotaCalls = 0;
+  let resolveEarlier;
+  const dashMod = await import('../scripts/core-path.mjs').then(({ coreUrl }) => import(coreUrl('lib/dashboard.mjs')));
+  const acctMod = await import('../scripts/core-path.mjs').then(({ coreUrl }) => import(coreUrl('lib/account-helpers.mjs')));
+  h.context.Date = class extends Date { static now() { return now; } };
+  h.context.document.visibilityState = 'visible';
+  h.context.__agyDashboard = { ...dashMod, trackStall: () => ({ next: null, changed: false }) };
+  h.context.__agyAccounts = { ...acctMod };
+  if (legacyCore) {
+    delete h.context.__agyAccounts.mergeQuotaGroupsByWindow;
+    delete h.context.__agyAccounts.shouldSyncQuotaSummary;
+  }
+  h.context.__agyNativeAdapter.store = () => ({ getState: () => ({ userStatus: { cascadeModelConfigData: { clientModelConfigs: [] } } }) });
+  const response = fraction => ({
+    response: { groups: [{ displayName: 'Gemini Models', buckets: [
+      { bucketId: 'gemini-5h', window: '5h', remainingFraction: fraction, resetTimeMs: now + 3600_000 },
+      { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.6, resetTimeMs: now + 86400_000 }
+    ] }] }
+  });
+  h.context.__agyNativeAdapter.service = () => ({
+    retrieveUserQuotaSummary: async () => {
+      quotaCalls++;
+      if (quotaCalls === 1) return new Promise(resolve => { resolveEarlier = resolve; });
+      return { ...response(0.8), fetchedAtMs: now + 1000 };
+    }
+  });
+  vm.runInContext(busSource, h.context);
+  vm.runInContext(telemetryClientSource, h.context);
+  vm.runInContext(nativeUiSource, h.context);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const service = h.context.__agyModuleBus.getService('dashboard');
+  await service.refreshAccount(true);
+  assert.equal(service.account().groups[0].buckets[0].remainingFraction, 0.8, 'newer response renders first');
+  assert.equal(service.accountFetchedAt(), now + 1000, 'fetch timestamp remains the rendered snapshot timestamp');
+  resolveEarlier({ ...response(0.3), fetchedAtMs: now - 1000 });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(service.account().groups[0].buckets[0].remainingFraction, 0.8, 'earlier fetch arriving last cannot overwrite the newer response');
+  assert.equal(service.account().groups[0].buckets[1].remainingFraction, 0.6, 'weekly quota remains intact after the race');
+  await service.refreshAccount(true);
+  assert.equal(service.account().groups[0].buckets[0].remainingFraction, 0.8, 'cooldown timing stays unchanged after the stale reply is ignored');
+  h.context.__agyPowertools.dispose();
+}
+
+test('an account change invalidates the previous quota cache, live signals and in-flight requests', async context => {
+  const fixture = harness();
+  const client = fixture.context;
+  const now = 1_700_000_000_000;
+  client.Date = class extends Date { static now() { return now; } };
+  client.document.visibilityState = 'visible';
+  client.__agyAccounts = { ...await import(coreUrl('lib/account-helpers.mjs')) };
+  const summary = fraction => ({ groups: [{ displayName: 'Gemini Models', buckets: [
+    { bucketId: 'gemini-5h', remainingFraction: fraction, resetTimeMs: now + 3600_000 }
+  ] }] });
+  let email = 'first@example.test';
+  let live = 0.25;
+  const pending = Promise.withResolvers();
+  const previous = Promise.withResolvers();
+  const observed = [];
+  client.__agyNativeAdapter.capabilities = () => ({ email });
+  client.__agyNativeAdapter.store = () => ({ getState: () => ({
+    modelQuotaApi: { queries: { cached: { data: summary(0.25), fulfilledTimeStamp: now - 5000 } } },
+    userStatus: { cascadeModelConfigData: { clientModelConfigs: [
+      { label: 'Gemini 4 Neon', quotaInfo: { remainingFraction: live, resetTimeMs: now + 3600_000 } }
+    ] } }
+  }) });
+  client.__agyNativeAdapter.service = () => ({
+    retrieveUserQuotaSummary: async options => {
+      observed.push([email, options.forceRefresh]);
+      return email === 'first@example.test' ? previous.promise : pending.promise;
+    }
+  });
+  for (const source of [busSource, telemetryClientSource, nativeUiSource]) vm.runInContext(source, client);
+  context.after(() => client.__agyPowertools.dispose());
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  await tick();
+  const service = client.__agyModuleBus.getService('dashboard');
+  const reading = () => service.account()?.groups[0].buckets[0].remainingFraction;
+  assert.equal(reading(), 0.25);
+  const inFlight = service.refreshAccount(true);
+  await tick();
+  email = 'second@example.test';
+  fixture.intervalFn();
+  await tick();
+  assert.equal(service.account(), null);
+  assert.deepEqual(observed.at(-1), [email, true]);
+  pending.resolve({ response: summary(0.90), fetchedAtMs: now });
+  await tick();
+  previous.resolve({ response: summary(0.25), fetchedAtMs: now + 1 });
+  await inFlight;
+  fixture.intervalFn();
+  await tick();
+  assert.equal(reading(), 0.90);
+  live = 0.83;
+  fixture.intervalFn();
+  await tick();
+  assert.equal(reading(), 0.83);
+});
+
+test('telemetry ignores an earlier quota response that arrives after a newer fetch', () => verifyQuotaResponseRace(false));
+test('telemetry keeps response race protection without the new core helpers', () => verifyQuotaResponseRace(true));
+
 test('opening a conversation directly shows cache costs before loading the dashboard', async t => {
   const now = Date.now();
   const requests = [0, 1].map(i => ({
@@ -434,6 +585,7 @@ test('telemetry hot update with the older chat route supplements zero-cost repli
 for (const switchAccount of [false, true]) {
   test('late quota replies cannot overwrite a newer refresh' + (switchAccount ? ' after switching accounts' : ''), async t => {
     const { context } = harness();
+    context.Date = class extends Date { static now() { return 2000; } };
     const pending = [], observed = [];
     let email = 'a@example.test';
     context.__agyNativeAdapter.capabilities = () => ({ email });

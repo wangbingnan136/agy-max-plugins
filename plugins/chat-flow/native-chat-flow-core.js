@@ -224,6 +224,9 @@
       ctx.payload={...ctx.payload,cascadeConfig:configureRequest(Wb(I.CascadeConfigSchema,ctx.payload.cascadeConfig||{}),outCid,ctx.internal?'':inlinePrompt)};
     }
   }
+  function checkEditResult(result){
+    if(result?.status==='failed'||result?.ok===false)throw result.error||new Error('编辑消息发送失败');
+  }
   async function onSendEdit(ctx){
     if(ctx.type!=='send'||ctx.internal||!kit.isEnabled())return;
     const edit=pendingEdit&&ctx.payload?.cascadeId===pendingEdit.cascadeId?pendingEdit:null;
@@ -251,6 +254,7 @@
         };
         delete nextPayload.deliveryStrategy;
         const res=await ctx.callNative(nextPayload);
+        checkEditResult(res);
         ctx.markSent();
         return {handled:res};
       }catch(error){
@@ -357,8 +361,9 @@
       // This option explicitly preserves workspace files.
       await context.stepHandler.revertToIndex(message.cascadeId, stepIndex - 1, { conversationOnly: true });
       reverted = true;
-      await context.sendMessage({ type: 1, cascadeId: message.cascadeId, items, media: message.step.media || [], resend: 'edit',
+      const result=await context.sendMessage({ type: 1, cascadeId: message.cascadeId, items, media: message.step.media || [], resend: 'edit',
         commentOverrides: { artifactComments: message.step.artifactComments || [], fileDiffComments: message.step.fileDiffComments || [], fileComments: message.step.fileComments || [] } });
+      checkEditResult(result);
       return { conversationId: message.cascadeId, replacedStepIndex: stepIndex };
     } catch (error) {
       if (reverted) {
@@ -515,7 +520,8 @@
       reverted=true;
       if(pendingEdit===edit)finishEdit(edit,true);
       else if(getSuspendedEdit(edit.cascadeId)?.source===edit)clearSuspendedEdits(edit.cascadeId);
-      await edit.sendMessage({type:1,cascadeId:edit.cascadeId,items,media,resend:'edit',commentOverrides:edit.comments});
+      const result=await edit.sendMessage({type:1,cascadeId:edit.cascadeId,items,media,resend:'edit',commentOverrides:edit.comments});
+      checkEditResult(result);
       globalThis.__agyInlineImages?.onMessageSent?.(edit.cascadeId);
       longPaste?.commit?.();
       return true;
@@ -618,22 +624,28 @@
     const box=ibCtx?.inputBoxRef?.current||chatCtx?.inputBoxRef?.current;
     const editor=box?.lexicalRef?.current||ibCtx?.getLexicalEditor?.();
     if(!message||!chatCtx?.stepHandler?.revertToIndex||!box||!editor||typeof IJ!=='function'||typeof LN!=='function')throw new Error('当前消息不支持编辑');
-    if(pastedText&&pendingEdit?.cascadeId===message.cascadeId)throw new Error('请先完成或取消当前消息的编辑');
+    if(pendingEdit?.cascadeId===message.cascadeId){
+      if(!pastedText&&pendingEdit.stepIndex===HU(message.metadata)){
+        pendingEdit.editor?.focus?.();
+        (pendingEdit.inlineHost||pendingEdit.box?.getInputCardElement?.())?.scrollIntoView?.({behavior:'smooth',block:'nearest'});
+        return pendingEdit;
+      }
+      pendingEdit.editor?.focus?.();
+      throw new Error('请先完成或取消当前消息的编辑');
+    }
     const messageItems=stripHiddenTailItems(message.step.items||[]);
     const cleanEditItems=globalThis.__agyLongPaste?.draftSentPastes?.(messageItems,editor,box,pastedText)??messageItems;
     const stepIndex=HU(message.metadata);
     const view=element.closest?.('[data-testid="conversation-view"]');
     const inputBox=view?.querySelector?.('[data-testid="agent-input-box"]')||box.getInputCardElement?.()?.closest?.('[data-testid="agent-input-box"]')||null;
-    const sameConvo=pendingEdit?.cascadeId===message.cascadeId;
-    const priorSuspended=!sameConvo?suspendedEdits.get(message.cascadeId):null;
+    const priorSuspended=suspendedEdits.get(message.cascadeId);
     suspendedEdits.delete(message.cascadeId);
-    const savedSnapshot=sameConvo?pendingEdit.savedSnapshot:priorSuspended?priorSuspended.savedSnapshot:snapshotEditorState(editor);
-    const savedMedia=sameConvo?pendingEdit.savedMedia:priorSuspended?priorSuspended.savedMedia:[...(box.getMediaAttachments?.()||[])];
-    const homeParent=sameConvo&&pendingEdit.homeParent?pendingEdit.homeParent:inputBox?.parentElement||null;
-    const homeNext=sameConvo&&pendingEdit.homeParent?pendingEdit.homeNext:inputBox?.nextSibling||null;
+    const savedSnapshot=priorSuspended?priorSuspended.savedSnapshot:snapshotEditorState(editor);
+    const savedMedia=priorSuspended?priorSuspended.savedMedia:[...(box.getMediaAttachments?.()||[])];
+    const homeParent=inputBox?.parentElement||null;
+    const homeNext=inputBox?.nextSibling||null;
     if(pendingEdit){
-      if(pendingEdit.cascadeId!==message.cascadeId)suspendEdit();
-      else{pendingEdit.inlineHost?.remove?.();pendingEdit.element?.removeAttribute?.('data-agy-editing-target');}
+      suspendEdit();
     }
     editor.setEditorState(IJ(editor,LN(cleanEditItems)));
     const media=await hydrateMedia(message.step.media,chatCtx.stepHandler);
@@ -1111,6 +1123,30 @@
   // so a reorder is "remove the affected tail, then re-enqueue it in the new order" through the same native paths
   // the card itself uses (applyOptimisticRemoveQueuedMessage + deleteAgentMessage, then sendMessage).
   const queueReorderBusy=new Set();
+  const queueRecoveries=new Map();
+  let queueRecoverySequence=0;
+  function cloneQueueValue(value,seen=new WeakMap()){
+    if(value===null||typeof value!=='object')return value;
+    if(seen.has(value))return seen.get(value);
+    if(value instanceof Date)return new Date(value.getTime());
+    if(value instanceof RegExp)return new RegExp(value.source,value.flags);
+    if(typeof ArrayBuffer!=='undefined'){
+      if(value instanceof ArrayBuffer)return value.slice(0);
+      if(ArrayBuffer.isView(value)){
+        const bytes=value.buffer.slice(value.byteOffset,value.byteOffset+value.byteLength);
+        return value instanceof DataView?new DataView(bytes):new value.constructor(bytes);
+      }
+    }
+    if(value instanceof Map){const copy=new Map();seen.set(value,copy);for(const [key,item]of value)copy.set(cloneQueueValue(key,seen),cloneQueueValue(item,seen));return copy;}
+    if(value instanceof Set){const copy=new Set();seen.set(value,copy);for(const item of value)copy.add(cloneQueueValue(item,seen));return copy;}
+    if(typeof File==='function'&&value instanceof File)return value;
+    if(typeof Blob==='function'&&value instanceof Blob)return value;
+    if(value instanceof Error)return value;
+    const copy=Array.isArray(value)?[]:Object.create(Object.getPrototypeOf(value));
+    seen.set(value,copy);
+    for(const key of Reflect.ownKeys(value))copy[key]=cloneQueueValue(value[key],seen);
+    return copy;
+  }
   function queuedCardState(card){
     const rows=[...(card?.querySelectorAll?.('[data-queued-msg-id]')||[])];
     const domIds=rows.map(row=>row.dataset?.queuedMsgId??row.getAttribute?.('data-queued-msg-id')??'');
@@ -1170,7 +1206,7 @@
     const release=already?null:kit.beginInternalRequest(cascadeId);
     try{
       const res=await chat.sendMessage(payload);
-      if(res&&typeof res==='object'&&res.status&&res.status!=='sent')return {ok:false,error:String(res.error?.message||res.status)};
+      if(res?.ok===false||(res?.status&&res.status!=='sent'))return {ok:false,error:String(res.error?.message||res.error||res.status||'send_failed')};
       return {ok:true};
     }catch(error){
       return {ok:false,error:String(error?.message||error)};
@@ -1187,7 +1223,71 @@
     }
     return lost;
   }
-  const queuedEntryText=entry=>{try{return String(kit.extractItemsPlainText(entry?.step?.items)||'').slice(0,200);}catch{return '';}};
+  const queuedEntryText=entry=>{try{return String(kit.extractItemsPlainText(entry?.step?.items)||'');}catch{return '';}};
+  function queueRecoveryResult(cascadeId,lost,recoveryId){
+    return {lost:lost.length,lostText:lost.map(queuedEntryText),lostEntries:lost.map(entry=>cloneQueueValue(entry)),recoveryId,
+      ...(lost.length?{recovery:{id:recoveryId,cascadeId,entries:queueRecoveries.get(recoveryId)?.entries||[]}}:{})};
+  }
+  function saveQueueRecovery(cascadeId,lost){
+    if(!lost.length)return null;
+    const id=`queue-recovery-${++queueRecoverySequence}`;
+    queueRecoveries.set(id,{cascadeId,entries:lost.map(entry=>cloneQueueValue(entry))});
+    return id;
+  }
+  function queueRecoveryCount(recoveryId){return queueRecoveries.get(recoveryId)?.entries?.length||0;}
+  function composerHasDraft(editor,box){
+    if((box?.getMediaAttachments?.()||[]).length)return true;
+    const items=globalThis.__agyLongPaste?.editorItems?.(editor);
+    if(items?.some(item=>item?.chunk?.case!=='text'||String(item?.chunk?.value||'').trim()))return true;
+    try{
+      let text='';
+      const walk=node=>{
+        if(!node||typeof node!=='object')return;
+        if(typeof node.text==='string')text+=node.text;
+        else if(node.type==='contextScopeItemMention'||node.type==='beautifulMention'||node.type==='image')text+='[attachment]';
+        for(const child of node.children||[])walk(child);
+      };
+      const root=editor?.getEditorState?.()?.toJSON?.()?.root;
+      if(!root||root.items?.length)return true;
+      walk(root);
+      return Boolean(text.trim());
+    }catch{return true;}
+  }
+  function recoverQueuedMessage(recoveryId,entryIndex=0){
+    const recovery=queueRecoveries.get(recoveryId);
+    const entry=recovery?.entries?.[entryIndex];
+    if(!entry||pendingEdit)return {ok:false,reason:pendingEdit?'editing':'stale',recoveryId};
+    if(typeof document==='undefined')return {ok:false,reason:'unsupported'};
+    const candidates=[...document.querySelectorAll?.('[data-testid="conversation-view"],[data-testid="agent-input-box"],.surface-composer-card')||[]];
+    let box,editor,chat;
+    for(const candidate of candidates){
+      if(candidate.isConnected===false)continue;
+      if(candidate.closest?.('[data-testid="conversation-view"]')?.getAttribute?.('aria-hidden')==='true')continue;
+      const list=kit.providers(candidate);
+      const candidateChat=list.find(p=>typeof p.value?.sendMessage==='function'&&p.value?.stepHandler)?.value;
+      const ibCtx=list.find(p=>p.value?.inputBoxRef&&typeof p.value?.getLexicalEditor==='function')?.value;
+      const candidateBox=ibCtx?.inputBoxRef?.current||candidateChat?.inputBoxRef?.current||list.find(p=>p.value?.inputBoxRef?.current)?.value?.inputBoxRef?.current;
+      const candidateEditor=candidateBox?.lexicalRef?.current||ibCtx?.getLexicalEditor?.();
+      const candidateCid=candidateChat?.cascadeContext?.state?.conversationId||kit.composerCascadeId?.(candidate)||'';
+      if(candidateCid!==recovery.cascadeId)continue;
+      if(candidateBox&&candidateEditor){box=candidateBox;editor=candidateEditor;chat=candidateChat;break;}
+    }
+    if(!box||!editor||typeof IJ!=='function'||typeof LN!=='function')return {ok:false,reason:'unsupported',recoveryId};
+    const hasComments=['fileComments','artifactComments','fileDiffComments'].some(key=>entry.step?.[key]?.length);
+    if((entry.step?.media?.length&&typeof box.setMediaAttachments!=='function')||
+       (hasComments&&typeof chat?.restoreReviewComments!=='function'))return {ok:false,reason:'unsupported',recoveryId};
+    if(composerHasDraft(editor,box))return {ok:false,reason:'draft',recoveryId};
+    try{
+      editor.setEditorState(IJ(editor,LN(cloneQueueValue(entry.step?.items||[]))));
+      box.setMediaAttachments?.(cloneQueueValue(entry.step?.media||[]));
+      chat?.restoreReviewComments?.({cascadeId:recovery.cascadeId,comments:cloneQueueValue(entry.step||{})});
+      recovery.entries.splice(entryIndex,1);
+      if(!recovery.entries.length)queueRecoveries.delete(recoveryId);
+      editor.focus?.();
+      (box.getInputCardElement?.()||editor.getRootElement?.())?.scrollIntoView?.({behavior:'smooth',block:'nearest'});
+      return {ok:true,remaining:recovery.entries.length,recoveryId};
+    }catch(error){return {ok:false,reason:'error',error:String(error?.message||error),recoveryId};}
+  }
   async function reorderQueuedMessages(card,{from,to,ids}={}){
     if(disposed)return {ok:false,reason:'unsupported'};
     const state=queuedCardState(card);
@@ -1214,12 +1314,14 @@
         const res=await removeQueuedEntry(ctx,cascadeId,tail[index]);
         if(!res.ok){
           const lost=await enqueueQueuedEntries(ctx.chat,cascadeId,removed.slice().reverse());
-          return {ok:false,reason:res.reason,error:res.error||'',restored:lost.length===0,lost:lost.length,lostText:lost.map(queuedEntryText)};
+          const recoveryId=saveQueueRecovery(cascadeId,lost);
+          return {ok:false,reason:res.reason,error:res.error||'',restored:lost.length===0,...queueRecoveryResult(cascadeId,lost,recoveryId)};
         }
         removed.push(tail[index]);
       }
       const lost=await enqueueQueuedEntries(ctx.chat,cascadeId,next);
-      return lost.length?{ok:false,reason:'send_failed',restored:false,lost:lost.length,lostText:lost.map(queuedEntryText)}:{ok:true,from,to};
+      const recoveryId=saveQueueRecovery(cascadeId,lost);
+      return lost.length?{ok:false,reason:'send_failed',restored:false,...queueRecoveryResult(cascadeId,lost,recoveryId)}:{ok:true,from,to};
     }finally{
       queueReorderBusy.delete(cascadeId);
       kit.setConversationBusy(cascadeId,false);
@@ -1341,6 +1443,7 @@
     }
     btwArchivedSet.clear();btwDeletedSet.clear();btwDetachedSet.clear();btwFoldedSet.clear();btwPersistenceHooks=null;btwDiskMeta={};syncedBtwSummarySig.clear();
     queueReorderBusy.clear();
+    queueRecoveries.clear();
   };
   adapter.extend('chat-flow',{
     get pendingEdit(){return pendingEdit;},
@@ -1351,6 +1454,6 @@
     setInlineImages,setInlineImagesLanguage,setDocCompact,
     setBtwSubtree,setBtwPersistenceHooks,setBtwTreeState,btwTreeSnapshot,hydrateBtwSummaries,archiveBtwConversation,deleteBtwConversation,detachBtwConversation,
     userMessage,userMessageText,finalResponseText,navigateTurn,replaceText,editAndResend,
-    nextBranchTitle,renameForkedConversation,reorderQueuedMessages
+    nextBranchTitle,renameForkedConversation,reorderQueuedMessages,recoverQueuedMessage,queueRecoveryCount
   },dispose);
 })();

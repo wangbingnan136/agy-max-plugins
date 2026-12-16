@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -199,6 +201,54 @@ test('settings and priority read UTF-8 BOM and atomically replace legacy JSON', 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a failed priority read cannot replace other workspaces with a single scope', context => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-priority-locked-'));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createPriorityStore(dir);
+  store.save('local', { open: true });
+  const path = join(dir, 'priority.json');
+  const before = readFileSync(path);
+  const read = fs.readFileSync;
+  try {
+    fs.readFileSync = (file, ...args) => {
+      if (file === path) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return read(file, ...args);
+    };
+    syncBuiltinESMExports();
+    assert.throws(() => store.save('ssh:other', { open: true }), /busy/);
+  } finally {
+    fs.readFileSync = read;
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(readFileSync(path), before);
+  store.save('ssh:other', { open: true });
+  assert.equal(store.get('local').open, true);
+  for (const damaged of ['{', '{"scopes":[]}']) {
+    writeFileSync(path, damaged);
+    assert.throws(() => store.save('local', { open: false }));
+    assert.equal(readFileSync(path, 'utf8'), damaged);
+  }
+});
+
+test('priority persistence keeps local and every remote scope regardless of insertion order', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-priority-scopes-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createPriorityStore(dir);
+  for (let index = 0; index < 30; index++) {
+    const scope = index === 0 ? 'local' : `ssh:host-${index}`;
+    store.save(scope, { open: true, entries: [[`conversation-${index}`, { attentionState: 'unread', updatedAtMs: index + 1 }]] });
+  }
+  store.save('local', { entries: [['latest-local', { attentionState: 'waiting', updatedAtMs: 100 }]] });
+  store.save('ssh:new-host', { open: true, entries: [['remote-new', { attentionState: 'active', updatedAtMs: 101 }]] });
+  const scopes = JSON.parse(readFileSync(join(dir, 'priority.json'), 'utf8')).scopes;
+  assert.equal(Object.keys(scopes).length, 31);
+  assert.equal(Object.hasOwn(scopes, 'local'), true);
+  assert.equal(store.get('local').open, true);
+  assert.equal(store.get('local').entries[0][0], 'latest-local');
+  for (let index = 1; index < 30; index++) assert.equal(store.get(`ssh:host-${index}`).entries[0][0], `conversation-${index}`);
+  assert.equal(store.get('ssh:new-host').entries[0][0], 'remote-new');
 });
 
 test('the native renderer source receives the canonical DEFAULT_SETTINGS', () => {

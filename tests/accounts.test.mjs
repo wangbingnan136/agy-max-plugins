@@ -1562,7 +1562,7 @@ test('mergeQuotaGroupsByWindow preserves weekly while overlaying live 5h, and sh
   skip: legacyCore && 'core quota helpers were added in v1.6.1'
 }, async () => {
   const { mergeQuotaGroupsByWindow, shouldSyncQuotaSummary } = await import('@agy-max/core-src/lib/account-helpers.mjs');
-  const now = 1_700_000_000_000;
+  const now = Date.now();
   const baseGroups = [
     {
       displayName: 'Gemini Models',
