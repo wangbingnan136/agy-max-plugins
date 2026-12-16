@@ -171,9 +171,12 @@ test('remote prep script routes only the Antigravity server through the tunnel, 
     writeFileSync(join(home, '.profile'), '# user profile\n');
     assert.deepEqual(run(7), { google: 0, running: 0, stale: 0 });
     const envFile = join(home, '.gemini', 'antigravity', 'agy-max-remote-env.sh');
-    const sourceEnv = marker => execFileSync('sh', ['-c', `${marker} . "${envFile}"; printf %s "$https_proxy"`], { encoding: 'utf8' });
+    const sourceEnv = (marker, env = {}) => execFileSync('sh', ['-c', `${marker} . "${envFile}"; printf %s "$https_proxy"`], { encoding: 'utf8', env: { HOME: home, ...env } });
     assert.equal(sourceEnv('ANTIGRAVITY_RESOLVING_ENVIRONMENT=1;'), 'http://127.0.0.1:37845');
     assert.equal(sourceEnv('unset ANTIGRAVITY_RESOLVING_ENVIRONMENT;'), '', 'ordinary logins keep their own network');
+    const userProxy = 'http://127.0.0.1:12345';
+    assert.equal(sourceEnv('unset ANTIGRAVITY_RESOLVING_ENVIRONMENT;', { https_proxy: userProxy }), userProxy);
+    assert.equal(sourceEnv('ANTIGRAVITY_RESOLVING_ENVIRONMENT=1;', { https_proxy: userProxy }), 'http://127.0.0.1:37845');
     run(7);
     assert.equal(readFileSync(join(home, '.profile'), 'utf8').match(/agy-max-remote-env\.sh/g).length, 2, 'one guarded source line, added once');
     // Another tool appends its own proxy, to a tunnel that is gone, after ours: ours must still be the one the server gets.

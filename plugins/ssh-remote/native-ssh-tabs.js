@@ -29,7 +29,7 @@
     let popoverAnchorRect = null;
     let contextMenu = null; // { x, y, tab }
     let card = null; // { host, kind: 'upgrade' | 'account' | 'error', rect, message? }
-    let failedHost = ''; // last server whose connection failed; its tab dot turns red until the next attempt
+    let failedHost = null; // last server whose connection failed; its tab dot turns red until the next attempt
 
     const TOP = 40; // height of the host's title-bar row; popovers open below it
     const appVersion = (typeof navigator !== 'undefined' && navigator.userAgent?.match(/Antigravity\/(\d+(?:\.\d+)+)/)?.[1]) || '';
@@ -140,18 +140,20 @@
         .agy-ssh-chip-btn { display: inline-flex; align-items: center; gap: 6px; height: 26px; max-width: 220px; margin-left: 4px; padding: 0 8px; box-sizing: border-box; border: 1px solid transparent; border-radius: 8px; background: none; color: var(--foreground); font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; -webkit-app-region: no-drag; app-region: no-drag; }
         .agy-ssh-chip-btn:hover, .agy-ssh-chip-btn[aria-expanded="true"] { border-color: var(--border); background: color-mix(in srgb, var(--foreground) 6%, transparent); }
         .agy-ssh-chip-btn > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .agy-ssh-switcher { width: min(340px, 92vw); padding: 8px; }
         .agy-ssh-switcher .agy-ssh-list { max-height: 60vh; margin-top: 6px; }
         .agy-ssh-switcher .agy-ssh-row-side { position: static; margin-top: 1px; padding: 0; opacity: 1; background: none; }
         .agy-ssh-switcher .agy-ssh-row-ico > .agy-ssh-tab-dot { box-shadow: 0 0 0 2px var(--popover, var(--background)); }
-        .agy-srv-page { position: fixed; z-index: 2147482500; top: ${TOP}px; right: 0; bottom: 0; overflow-y: auto; box-sizing: border-box; padding: 22px 28px 40px; border-left: 1px solid var(--border); background: var(--background); color: var(--foreground); -webkit-app-region: no-drag; app-region: no-drag; }
-        .agy-srv-page-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
-        .agy-srv-page-head h2 { margin: 0; font-size: 20px; font-weight: 500; }
-        .agy-srv-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; align-items: start; }
-        .agy-srv-page .agy-srv-row { gap: 6px; padding: 13px 15px; border-radius: 13px; }
+        .agy-srv-page { position: fixed; z-index: 2147482500; top: ${TOP}px; right: 0; bottom: 0; left: min(var(--agy-ssh-side), max(0px, 100vw - 420px)); overflow-y: auto; box-sizing: border-box; padding: 22px 28px 40px; border-left: 1px solid var(--border); background: var(--background); color: var(--foreground); -webkit-app-region: no-drag; app-region: no-drag; }
+        @media (max-width: 720px) {
+          .agy-srv-page { left: 0; padding: 16px; }
+        }
+        .agy-srv-page-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px; }
+        .agy-srv-page-head h2 { white-space: nowrap; margin: 0; font-size: 20px; font-weight: 500; }
+        .agy-srv-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 12px; align-items: start; }
+        .agy-srv-page .agy-srv-row { min-width: 0; gap: 6px; padding: 13px 15px; border-radius: 13px; }
         /* Cards are narrow: actions take their own line so the server name is never cut short. */
         .agy-srv-page .agy-srv-head { flex-wrap: wrap; }
-        .agy-srv-page .agy-srv-actions { order: 9; width: 100%; margin-left: -5px; }
+        .agy-srv-page .agy-srv-actions { order: 9; flex-wrap: wrap; width: 100%; margin-left: -5px; }
         .agy-srv-meters { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 14px; margin: 2px 0; }
         .agy-srv-meter { color: var(--muted-foreground); font-size: 11.5px; }
         .agy-srv-meter b { float: right; color: var(--foreground); font-weight: 600; }
@@ -256,7 +258,10 @@
         .agy-ssh-popover {
           position: fixed;
           z-index: 2147482601;
-          width: min(350px, 92vw);
+          box-sizing: border-box;
+          width: min(350px, calc(100vw - 24px));
+          max-height: calc(100vh - var(--agy-ssh-top, 48px) - 12px);
+          overflow-y: auto;
           border-radius: 18px;
           border: 0.5px solid var(--border);
           background: color-mix(in srgb, var(--popover, var(--card, var(--background))) 86%, transparent);
@@ -612,14 +617,14 @@
         popoverOpen = false;
         contextMenu = null;
         managerOpen = null;
-      switcherRect = null;
+        switcherRect = null;
         card = { host: normTarget, kind: 'boot', configFile: configFile || target.configFile, gpu: target.colab.gpu,
           rect: anchorRect(normTarget) };
         emit();
         return;
       }
       switchingHost = normTarget;
-      if (failedHost === normTarget) failedHost = '';
+      if (failedHost === normTarget) failedHost = null;
       // A server whose window is not open yet takes a while: show the bar at once, the host reports the later steps.
       if (normTarget && !data.tabs.some(tab => tab.host === normTarget && tab.open)) setProgress(normTarget, 'prepare');
       popoverOpen = false;
@@ -699,7 +704,7 @@
       const host = String(info?.host || '').trim();
       if (!host || switchingHost !== null) return;
       switchingHost = host;
-      if (failedHost === host) failedHost = '';
+      if (failedHost === host) failedHost = null;
       card = null;
       setProgress(host, 'wslInstall');
       emit();
@@ -772,6 +777,15 @@
       const tokens = (lines[0] || '').split(/\s+/);
       const candidate = lines.length > 1 ? lines[1] : tokens.at(-1);
       return candidate && !candidate.includes(parsed.host) && !/\s/.test(candidate) ? candidate : '';
+    }
+
+    // Anchor coordinates can outlive a resize. Keep room for the card even near the bottom row.
+    function popoverPosition(left, top) {
+      return {
+        '--agy-ssh-top': `clamp(12px, ${top}px, 100vh - 300px)`,
+        top: 'var(--agy-ssh-top)',
+        left: `clamp(12px, ${left}px, 100vw - 362px)`
+      };
     }
 
     function AddHostPopover({ anchorRect, onClose }) {
@@ -847,15 +861,15 @@
         }
       };
 
-      const top = Math.min((win?.innerHeight || 800) - 290, (anchorRect?.bottom || 34) + 6);
-      const left = Math.min(Math.max(12, anchorRect?.left || 220), Math.max(12, (win?.innerWidth || 1280) - 356));
+      const top = (anchorRect?.bottom || 34) + 6;
+      const left = anchorRect?.left || 220;
 
       return h(R.Fragment, null,
         h('div', { className: 'agy-ssh-popover-mask', onClick: onClose }),
         h('div', {
           className: 'agy-ssh-popover',
           'data-testid': 'agy-ssh-tab-popover',
-          style: { top: `${top}px`, left: `${left}px` },
+          style: popoverPosition(left, top),
           onKeyDown: ev => { if (ev.key === 'Escape') onClose(); }
         },
           h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 } },
@@ -1002,7 +1016,7 @@
           if (connect) void handleSwitch(alias);
           else env.notify?.({
             title: uiText(`已保存服务器 ${alias}`, `Saved server ${alias}`),
-            message: uiText('在「+ SSH」的列表里点一下就能连接', 'Pick it from the + SSH list to connect')
+            message: uiText('在侧栏服务器列表里点一下就能连接', 'Pick it from the sidebar to connect')
           });
         } catch (err) {
           setErrMsg(err?.message || uiText('保存失败', 'Could not save the server'));
@@ -1047,8 +1061,8 @@
             h('div', null,
               h('h2', { id: 'agy-ssh-add-title', className: 'agy-ssh-dialog-title' }, uiText('新增 SSH 服务器', 'Add an SSH server')),
               h('p', { className: 'agy-ssh-dialog-sub' }, uiText(
-                '保存后会出现在「+ SSH」的服务器列表里，点一下就能连接。远端使用 Antigravity 原生服务。',
-                'Saved servers appear in the + SSH list. The server runs the native Antigravity service.'
+                '保存后会出现在侧栏服务器列表里，点一下就能连接。远端使用 Antigravity 原生服务。',
+                'Saved servers appear in the sidebar. The server runs the native Antigravity service.'
               ))
             ),
             h('button', { type: 'button', className: 'agy-ssh-link-btn', style: { color: 'var(--muted-foreground)', fontSize: 16, lineHeight: 1 }, 'aria-label': uiText('关闭', 'Close'), disabled: Boolean(busy), onClick: onClose }, '×')
@@ -1193,7 +1207,7 @@
           if (connect) void handleSwitch(saved.alias, saved.configFile, gpu);
           else env.notify?.({
             title: uiText(`已保存 Colab 服务器 ${saved.alias}`, `Saved Colab server ${saved.alias}`),
-            message: uiText('在「+ SSH」的列表里点一下就会开机并连接', 'Pick it from the + SSH list to start and connect')
+            message: uiText('在侧栏服务器列表里点一下就会开机并连接', 'Pick it from the sidebar to start and connect')
           });
         } catch (err) {
           setErrMsg(err?.message || uiText('保存失败', 'Could not save the server'));
@@ -1293,8 +1307,8 @@
             h('div', null,
               h('h2', { id: 'agy-ssh-add-title', className: 'agy-ssh-dialog-title' }, uiText('新增服务器', 'Add an SSH server')),
               h('p', { className: 'agy-ssh-dialog-sub' }, uiText(
-                '保存后会出现在「+ SSH」的服务器列表里，点一下就会开一台 Colab 机器并连上。',
-                'Saved servers appear in the + SSH list; picking one starts a Colab runtime and connects.'
+                '保存后会出现在侧栏服务器列表里，点一下就会开一台 Colab 机器并连上。',
+                'Saved servers appear in the sidebar; picking one starts a Colab runtime and connects.'
               ))
             ),
             h('button', { type: 'button', className: 'agy-ssh-link-btn', style: { color: 'var(--muted-foreground)', fontSize: 16, lineHeight: 1 }, 'aria-label': uiText('关闭', 'Close'), disabled: Boolean(busy), onClick: onClose }, '×')
@@ -1654,7 +1668,16 @@
       const rows = serverRows();
       const query = listFilter.trim().toLowerCase();
       const visible = query ? rows.filter(row => !row.local && [row.host, row.detail].some(value => String(value || '').toLowerCase().includes(query))) : rows;
-      const toggleSearch = () => { listSearchOpen = !listSearchOpen; if (!listSearchOpen) listFilter = ''; emit(); };
+      const setCollapsed = collapsed => {
+        listCollapsed = collapsed;
+        try { globalThis.localStorage?.setItem('agy-ssh-servers-collapsed', collapsed ? '1' : '0'); } catch {}
+      };
+      const toggleSearch = () => {
+        listSearchOpen = listCollapsed || !listSearchOpen;
+        if (listCollapsed) setCollapsed(false);
+        if (!listSearchOpen) listFilter = '';
+        emit();
+      };
       return h('section', { className: 'agy-ssh-sec', 'data-testid': 'agy-ssh-servers', 'aria-label': uiText('服务器', 'Servers') },
         h('div', { className: 'agy-ssh-sec-head' },
           h('button', {
@@ -1663,13 +1686,12 @@
             'aria-expanded': String(!listCollapsed),
             title: listCollapsed ? uiText('展开服务器列表', 'Show servers') : uiText('收起服务器列表', 'Hide servers'),
             onClick: () => {
-              listCollapsed = !listCollapsed;
-              try { globalThis.localStorage?.setItem('agy-ssh-servers-collapsed', listCollapsed ? '1' : '0'); } catch {}
+              setCollapsed(!listCollapsed);
               emit();
             }
           }, h('span', null, uiText('服务器', 'Servers')), h('span', null, `${1 + rows.filter(row => row.open).length} / ${rows.length}`)),
           h('span', { className: 'agy-ssh-sp' }),
-          h('button', { type: 'button', className: 'agy-ssh-icon-btn', 'aria-label': uiText('搜索服务器', 'Search servers'), 'aria-expanded': String(listSearchOpen), onClick: toggleSearch }, svg(ICON.search, 13, 2.2)),
+          h('button', { type: 'button', className: 'agy-ssh-icon-btn', 'aria-label': uiText('搜索服务器', 'Search servers'), 'aria-expanded': String(!listCollapsed && listSearchOpen), onClick: toggleSearch }, svg(ICON.search, 13, 2.2)),
           h('button', {
             type: 'button',
             className: 'agy-ssh-icon-btn',
@@ -1747,6 +1769,10 @@
       const q = query.trim().toLowerCase();
       const list = q ? rows.filter(row => (row.local ? uiText('本机', 'Local') : `${row.host} ${row.detail || ''}`).toLowerCase().includes(q)) : rows;
       const active = hi >= 0 ? Math.min(hi, list.length - 1) : Math.max(0, list.findIndex(row => (row.local ? !curHost : row.host === curHost)));
+      const listRef = R.useRef(null);
+      R.useEffect(() => {
+        listRef.current?.children?.[active]?.scrollIntoView?.({ block: 'nearest' });
+      }, [active, query]);
       const go = row => { onClose(); void handleSwitch(row.host, row.configFile); };
       return h(R.Fragment, null,
         h('div', { className: 'agy-ssh-popover-mask', onClick: onClose }),
@@ -1755,7 +1781,7 @@
           role: 'dialog',
           'aria-label': uiText('切换服务器', 'Switch server'),
           'data-testid': 'agy-ssh-switcher',
-          style: { top: `${(rect?.bottom || TOP - 6) + 6}px`, left: `${Math.min(Math.max(12, rect?.left || 12), Math.max(12, (win?.innerWidth || 1280) - 352))}px` }
+          style: popoverPosition(rect?.left || 12, (rect?.bottom || TOP - 6) + 6)
         },
           h('input', {
             className: 'agy-ssh-pop-input',
@@ -1766,6 +1792,7 @@
             'aria-label': uiText('搜索服务器', 'Search servers'),
             onChange: ev => { setQuery(ev.target.value); setHi(0); },
             onKeyDown: ev => {
+              if (ev.nativeEvent?.isComposing) return;
               if (ev.key === 'Escape') { ev.preventDefault(); onClose(); }
               else if ((ev.key === 'ArrowDown' || ev.key === 'ArrowUp') && list.length) {
                 ev.preventDefault();
@@ -1773,7 +1800,7 @@
               } else if (ev.key === 'Enter' && list[active]) { ev.preventDefault(); go(list[active]); }
             }
           }),
-          h('div', { className: 'agy-ssh-list', role: 'listbox' }, list.map((row, i) => h(ServerRow, {
+          h('div', { ref: listRef, className: 'agy-ssh-list', role: 'listbox' }, list.map((row, i) => h(ServerRow, {
             key: row.host || '~local', row, index: rows.indexOf(row), curHost, inSwitcher: true, highlighted: i === active, onPick: () => go(row)
           })))));
     }
@@ -1815,7 +1842,7 @@
             role: 'dialog',
             'aria-label': uiText('服务器管理', 'Servers'),
             'data-testid': 'agy-srv-panel',
-            style: { left: `${side && side.width > 40 ? Math.round(side.right) : 0}px` },
+            style: { '--agy-ssh-side': `${side && side.width > 40 ? Math.max(0, Math.round(side.right)) : 0}px` },
             onKeyDown: ev => { if (ev.key === 'Escape' && !card && !addDialogOpen) closeManager(); }
           },
             h('div', { className: 'agy-srv-page-head' },
@@ -1882,7 +1909,7 @@
         return h(R.Fragment, null,
           h('div', { className: 'agy-ssh-popover-mask', onClick: close }),
           h('form', { className: 'agy-ssh-popover', role: 'dialog', 'aria-label': title,
-            style: { top: `${(info.rect?.bottom || TOP) + 8}px`, left: `${Math.min(Math.max(12, info.rect?.left || 12), Math.max(12, (win?.innerWidth || 1280) - 356))}px` },
+            style: popoverPosition(info.rect?.left || 12, (info.rect?.bottom || TOP) + 8),
             onSubmit: ev => { ev.preventDefault(); void handleSwitch(info.host, info.configFile, gpu); },
             onKeyDown: ev => { if (ev.key === 'Escape') close(); }
           },
@@ -1900,7 +1927,7 @@
           ? uiText(`连不上 ${info.host}`, `Couldn't connect to ${info.host}`)
           : uiText('没能切换到本机窗口', 'Couldn\'t switch to the local window'));
         const top = (info.rect?.bottom || TOP) + 8;
-        const left = Math.min(Math.max(12, (info.rect?.left || 12) - 8), Math.max(12, (win?.innerWidth || 1280) - 356));
+        const left = (info.rect?.left || 12) - 8;
         return h(R.Fragment, null,
           h('div', { className: 'agy-ssh-popover-mask', onClick: close }),
           h('div', {
@@ -1908,7 +1935,7 @@
             role: 'alertdialog',
             'aria-label': title,
             'data-testid': 'agy-ssh-error-card',
-            style: { top: `${top}px`, left: `${left}px`, borderColor: 'color-mix(in srgb, var(--error, #ef4444) 45%, var(--border))' },
+            style: { ...popoverPosition(left, top), borderColor: 'color-mix(in srgb, var(--error, #ef4444) 45%, var(--border))' },
             onKeyDown: event => { if (event.key === 'Escape') close(); }
           },
             h('strong', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, color: 'var(--error, #ef4444)' } }, svg(ICON.alert, 14, 2.6), title),
@@ -1932,7 +1959,7 @@
       }
       if (info.kind === 'drive') {
         const top = (info.rect?.bottom || TOP) + 8;
-        const left = Math.min(Math.max(12, (info.rect?.left || 12) - 8), Math.max(12, (win?.innerWidth || 1280) - 356));
+        const left = (info.rect?.left || 12) - 8;
         return h(R.Fragment, null,
           h('div', { className: 'agy-ssh-popover-mask' }),
           h('div', {
@@ -1941,7 +1968,7 @@
             'aria-modal': true,
             'aria-label': uiText('连接 Google Drive', 'Connect Google Drive'),
             'data-testid': 'agy-colab-drive-card',
-            style: { top: `${top}px`, left: `${left}px` },
+            style: popoverPosition(left, top),
             onKeyDown: event => { if (event.key === 'Escape') close(); }
           },
             h('strong', { style: { fontSize: 13 } }, uiText('这台 Colab 机器要接上你的 Google Drive', 'This Colab runtime needs your Google Drive')),
@@ -1972,7 +1999,7 @@
             'aria-modal': true,
             'aria-label': title,
             'data-testid': 'agy-wsl-sshd-card',
-            style: { top: `${top}px`, left: `${left}px`, maxHeight: 'calc(100vh - 24px)', overflowY: 'auto' },
+            style: popoverPosition(left, top),
             onKeyDown: event => { if (event.key === 'Escape') { event.stopPropagation(); close(); } }
           },
             h('strong', { style: { fontSize: 13 } }, title),
@@ -2155,7 +2182,7 @@
       } : upgradeView);
       const { title, rows, note, primary, secondary, extra } = view;
       const top = Math.min((win?.innerHeight || 800) - 260, (info.rect?.bottom || TOP) + 8);
-      const left = Math.min(Math.max(12, (info.rect?.left || 12) - 8), Math.max(12, (win?.innerWidth || 1280) - 356));
+      const left = (info.rect?.left || 12) - 8;
       return h(R.Fragment, null,
         h('div', { className: 'agy-ssh-popover-mask', onClick: working ? undefined : close }),
         h('div', {
@@ -2164,7 +2191,7 @@
           'aria-modal': true,
           'aria-label': title,
           'data-testid': 'agy-ssh-host-card',
-          style: { top: `${top}px`, left: `${left}px` },
+          style: popoverPosition(left, top),
           onKeyDown: event => { if (event.key === 'Escape' && !working) close(); }
         },
           h('strong', { style: { fontSize: 13 } }, title),
@@ -2412,7 +2439,7 @@
       );
     }
 
-    // Server manager (top strip panel): status, GPUs and Antigravity tasks of every server, plus hide/notes/edit.
+    // Server manager: status, GPUs and Antigravity tasks of every server, plus hide/notes/edit.
     const SERVER_STATUS = {
       online: ['open', '在线', 'Online'],
       off: ['failed', '连不上', 'Unreachable'],
@@ -2703,7 +2730,9 @@
     }
 
     const onKeyDown = ev => {
-      if (!enabled || ev.defaultPrevented || ev.altKey || !(env.isMac ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey)) return;
+      if (!enabled || !hydrated || ev.defaultPrevented || ev.isComposing || ev.repeat || ev.altKey || !(env.isMac ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey)) return;
+      // A modal owns the keyboard until the user finishes or cancels it.
+      if (addDialogOpen || skillDialogHost || card || doc?.querySelector?.('[aria-modal="true"]')) return;
       if (ev.shiftKey && ev.code === 'KeyS') {
         ev.preventDefault();
         const rect = switcherRect ? null : (doc.querySelector('[data-testid="agy-ssh-current"]')?.getBoundingClientRect?.() || { left: 12, bottom: TOP - 6 });
@@ -2712,6 +2741,7 @@
         emit();
         return;
       }
+      if (ev.target?.isContentEditable || ev.target?.closest?.('input, textarea, select, [role="textbox"]')) return;
       const digit = !ev.shiftKey && /^Digit([1-9])$/.exec(ev.code || '');
       const row = digit && serverRows()[Number(digit[1]) - 1];
       if (!row) return;
