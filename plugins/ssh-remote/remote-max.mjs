@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
 import { REMOTE_EGRESS_PORT } from './remote-egress.mjs';
 import { SERVER_PROBE_SCRIPT } from './servers.mjs';
+import { isMuxOnlyError, isTransientSshError } from './ssh-mux.mjs';
 
 // Runs on the SSH host via `node -e`, so it must stay self-contained.
 async function remoteRuntime(mode, expectedVersion, payloadB64) {
@@ -160,9 +161,9 @@ async function remoteRuntime(mode, expectedVersion, payloadB64) {
   }
 }
 
-// Runs with plain `sh` before Node is guaranteed on the host. Args: <egress port> <prepare|restart|node>.
+// Runs with plain `sh` before Node is guaranteed on the host. Args: <egress port> <prepare|restart|node> [serverVersion].
 export const REMOTE_PREP_SCRIPT = String.raw`set -u
-port=$1; action=$2
+port=$1; action=$2; ver=${'${'}3:-}
 dir="$HOME/.gemini/antigravity"; mkdir -p "$dir"
 envf="$dir/agy-max-remote-env.sh"; nodedir="$dir/agy-max-node"
 proxy="http://127.0.0.1:$port"
@@ -178,15 +179,19 @@ needs_proxy() { grep -q https_proxy "$envf" 2>/dev/null; }
 # The Antigravity server finds plugin sidecars' "node" on its own PATH, read from the login shell.
 path_has_node() { tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null | grep '^PATH=' | grep -q 'agy-max-node/bin'; }
 stale() { { needs_proxy && ! proxied "$1"; } || { [ -x "$nodedir/bin/node" ] && ! path_has_node "$1"; }; }
+node_ok() { "$1" -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||a===22&&b>=13?0:1)' 2>/dev/null; }
 # Only for the Antigravity server's environment (it sets ANTIGRAVITY_RESOLVING_ENVIRONMENT); plain logins are untouched.
 write_env() {
   umask 077
   { echo '# Written by Antigravity Max for the Antigravity server on this host.'
     echo 'if [ -n "${'${'}ANTIGRAVITY_RESOLVING_ENVIRONMENT:-}" ]; then'
-    echo '  [ -x "$HOME/.gemini/antigravity/agy-max-node/bin/node" ] && export PATH="$HOME/.gemini/antigravity/agy-max-node/bin:$PATH"'
     if [ "$1" = 1 ]; then
+      # Pre-export the private Node bin dir before first launch so installing Node afterwards never forces a server restart.
+      echo '  export PATH="$HOME/.gemini/antigravity/agy-max-node/bin:$PATH"'
       echo "  export http_proxy=$proxy https_proxy=$proxy HTTP_PROXY=$proxy HTTPS_PROXY=$proxy"
       echo '  export no_proxy=localhost,127.0.0.1,::1 NO_PROXY=localhost,127.0.0.1,::1'
+    else
+      echo '  [ -x "$HOME/.gemini/antigravity/agy-max-node/bin/node" ] && export PATH="$HOME/.gemini/antigravity/agy-max-node/bin:$PATH"'
     fi
     echo 'fi'; } > "$envf"
   shell=$(basename "$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f7)" 2>/dev/null); [ -n "$shell" ] || shell=$(basename "${'${'}SHELL:-sh}")
@@ -210,13 +215,15 @@ if [ "$action" = restart ]; then
   echo "AGY_MAX_PREP={\"restarted\":true}"; exit 0
 fi
 if [ "$action" = node ]; then
-  ok() { "$1" -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||a===22&&b>=13?0:1)' 2>/dev/null; }
   done_node() { if [ -x "$nodedir/bin/node" ]; then needs_proxy && write_env 1 || write_env 0; fi; echo "AGY_MAX_PREP={\"node\":\"$1\"${'${'}2:-}}"; exit 0; }
-  if command -v node >/dev/null 2>&1 && ok node; then done_node system; fi
-  if [ -x "$nodedir/bin/node" ] && ok "$nodedir/bin/node"; then done_node private; fi
+  if command -v node >/dev/null 2>&1 && node_ok node; then done_node system; fi
+  if [ -x "$nodedir/bin/node" ] && node_ok "$nodedir/bin/node"; then done_node private; fi
   case "$(uname -s)-$(uname -m)" in Linux-x86_64) arch=linux-x64 ;; Linux-aarch64|Linux-arm64) arch=linux-arm64 ;; *) echo "AGY_MAX_PREP={\"node\":\"unsupported\"}"; exit 0 ;; esac
   command -v curl >/dev/null 2>&1 || { echo "AGY_MAX_PREP={\"node\":\"no-curl\"}"; exit 0; }
-  for via in "" "$proxy"; do
+  # Hosts that needed our egress proxy try the tunnel first so official checksum fetches do not stall 30 s on direct nodejs.org.
+  if needs_proxy && listening "$port"; then vias="$proxy direct"; else vias="direct $proxy"; fi
+  for _v in $vias; do
+    via=$_v; [ "$via" = direct ] && via=""
     for base in https://npmmirror.com/mirrors/node https://nodejs.org/dist; do
       v=$(https_proxy=$via curl -fsSL -m 20 "$base/index.json" 2>/dev/null | grep -o '"version":"v22\.[0-9]*\.[0-9]*"' | head -1 | cut -d'"' -f4)
       [ -n "$v" ] || continue
@@ -225,7 +232,8 @@ if [ "$action" = node ]; then
       if https_proxy=$via curl -fsSL -m 30 -o "$t/sums" "https://nodejs.org/dist/$v/SHASUMS256.txt" && grep -q "  $f\$" "$t/sums" \
         && https_proxy=$via curl -fsSL -m 600 -o "$t/$f" "$base/$v/$f" \
         && (cd "$t" && grep "  $f\$" sums | sha256sum -c - >/dev/null 2>&1) && mkdir -p "$t/x" && tar -xzf "$t/$f" -C "$t/x" --strip-components=1 \
-        && ok "$t/x/bin/node"; then
+        && node_ok "$t/x/bin/node"; then
+        rm -rf "$t/x/include" "$t/x/share" "$t/x/lib" "$t/x/bin/npm" "$t/x/bin/npx" "$t/x/bin/corepack" 2>/dev/null
         rm -rf "$nodedir" && mv "$t/x" "$nodedir"; rm -rf "$t"; done_node installed ",\"version\":\"$v\""
       fi
       rm -rf "$t"
@@ -242,7 +250,19 @@ else google=1; fi
 if [ $google = 0 ]; then write_env 1; elif [ -x "$nodedir/bin/node" ]; then write_env 0; else rm -f "$envf"; fi
 running=0; stale_count=0
 for p in $(ls_pids); do running=$((running+1)); stale "$p" && stale_count=$((stale_count+1)); done
-echo "AGY_MAX_PREP={\"google\":$google,\"running\":$running,\"stale\":$stale_count}"
+if [ -n "$ver" ]; then
+  case "$(uname -s)-$(uname -m)" in Linux-x86_64) arch=x64 ;; Linux-aarch64|Linux-arm64) arch=arm64 ;; *) arch="" ;; esac
+  has_server=0
+  if [ -n "$arch" ]; then
+    sb="$HOME/.antigravity-hub-server/bin/$ver-$arch/language_server"
+    if [ -f "$sb" ] && [ "$(dd if="$sb" bs=4 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "7f454c46" ]; then has_server=1; fi
+  fi
+  has_node=0
+  if (command -v node >/dev/null 2>&1 && node_ok node) || ([ -x "$nodedir/bin/node" ] && node_ok "$nodedir/bin/node"); then has_node=1; fi
+  echo "AGY_MAX_PREP={\"google\":$google,\"running\":$running,\"stale\":$stale_count,\"arch\":\"$arch\",\"hasServer\":$has_server,\"hasNode\":$has_node}"
+else
+  echo "AGY_MAX_PREP={\"google\":$google,\"running\":$running,\"stale\":$stale_count}"
+fi
 `;
 
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
@@ -259,22 +279,28 @@ const settingsDiffer = (remote, local) => Boolean(remote) && Object.entries(loca
 export function createRemoteMaxInstaller({
   signal, targetOf, configOf, installedBundle, latestBundle, compareVersions, execute = execFileAsync, env = process.env, egressPort = REMOTE_EGRESS_PORT, localPlugins = null,
   // Colab hosts pin no host key (the generated config sends known_hosts to /dev/null).
-  hostKeyArgs = () => ['-o', 'StrictHostKeyChecking=yes']
+  hostKeyArgs = () => ['-o', 'StrictHostKeyChecking=yes'],
+  sshMux = null,
+  isMuxDisabled = () => false,
+  retryDelayMs = 400
 }) {
   const pending = new Map();
   const ssh = env.ANTIGRAVITY_SSH_BIN || (process.platform === 'win32' ? 'ssh.exe' : 'ssh');
 
-  async function run(host, mode, pkg, payload = {}, script = null) {
+  async function run(host, mode, pkg, payload = {}, script = null, { attempt = 0, noMux = false } = {}) {
     signal?.throwIfAborted();
     const { host: destination, port } = targetOf(host);
     const { configFile } = configOf(host);
+    const muxArgs = sshMux ? sshMux.argsFor(host, { configFile, disabled: noMux || isMuxDisabled(host) }) : [];
     // Same ConnectTimeout as Antigravity's own ssh, so a slow host is never reported as off.
     const args = ['-T', '-o', 'BatchMode=yes', ...hostKeyArgs(host), '-o', 'ConnectTimeout=15',
       '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '-o', 'PermitLocalCommand=no', '-o', 'RemoteCommand=none', '-o', 'ClearAllForwardings=yes',
+      ...muxArgs,
       ...(port ? ['-p', port] : []), ...(configFile ? ['-F', configFile] : []), '--', destination];
     const command = 'n="$HOME/.gemini/antigravity/agy-max-node/bin/node"; [ -x "$n" ] || n=node; exec "$n" -e ' + quote('(' + remoteRuntime.toString() + ')(...process.argv.slice(1)).catch(e=>{console.error(String(e?.message||e));process.exitCode=1})')
       + ' ' + mode + ' ' + quote(pkg?.version || '') + ' ' + quote(Buffer.from(JSON.stringify(payload)).toString('base64'));
-    const remoteCommand = script ? `sh -s -- ${Number(payload.port)} ${mode}` : command;
+    const safeVersion = typeof payload.serverVersion === 'string' && /^\d+(?:\.\d+)+$/.test(payload.serverVersion) ? payload.serverVersion : '';
+    const remoteCommand = script ? `sh -s -- ${Number(payload.port)} ${mode}${safeVersion ? ` ${safeVersion}` : ''}` : command;
     const timeout = mode === 'install' || mode === 'node' ? 900000 : mode === 'plugins' ? 300000 : mode === 'settings' || mode === 'restart' ? 60000 : script ? 30000 : 12000;
     const query = execute(ssh, [...args, remoteCommand], { signal, timeout, maxBuffer: 96 * 1024, windowsHide: true });
     if (query.child?.stdin) {
@@ -284,6 +310,16 @@ export function createRemoteMaxInstaller({
     let stdout;
     try { ({ stdout } = await query); }
     catch (error) {
+      // 255 is ssh's own transport failure: recover once from a dead ControlMaster socket or a one-off gateway drop.
+      if (error.code === 255 && attempt === 0 && !signal?.aborted) {
+        const muxFailed = isMuxOnlyError(error.stderr);
+        const transient = mode !== 'probe' && isTransientSshError(error.stderr);
+        if (muxFailed || transient) {
+          sshMux?.drop(host, { configFile });
+          if (!muxFailed && retryDelayMs > 0) await new Promise(resolve => setTimeout(resolve, retryDelayMs));
+          return run(host, mode, pkg, payload, script, { attempt: 1, noMux: muxFailed });
+        }
+      }
       // 255 is ssh's own failure; a remote command's exit code is passed through instead.
       if (error.code === 255) {
         const down = unreachableError(host, error.stderr);
@@ -300,7 +336,7 @@ export function createRemoteMaxInstaller({
     return JSON.parse(result.slice(marker.length));
   }
 
-  const prepare = (host, action = 'prepare') => run(host, action, null, { port: egressPort }, REMOTE_PREP_SCRIPT);
+  const prepare = (host, action = 'prepare', serverVersion = '') => run(host, action, null, { port: egressPort, ...(serverVersion ? { serverVersion } : {}) }, REMOTE_PREP_SCRIPT);
   const NODE_ERRORS = {
     unsupported: '远端系统不支持自动安装 Node.js（仅支持 Linux x64 / arm64），请手动安装 Node.js 22.13+',
     'no-curl': '远端缺少 curl，无法自动安装 Node.js 22.13+',

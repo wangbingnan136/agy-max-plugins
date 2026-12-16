@@ -541,8 +541,8 @@
             });
           }
           // A window that loaded mid-connection missed the pushed steps; one that missed the end drops the bar here.
-          if (res.progress?.host) setProgress(String(res.progress.host), String(res.progress.stage));
-          else if (progress && PROGRESS_STAGES[progress.stage][0] === 4) progress = null;
+          if (res.progress?.host) setProgress(String(res.progress.host), String(res.progress.stage), String(res.progress.detail || ''));
+          else if (progress && PROGRESS_STAGES[progress.stage]?.[0] === 4) progress = null;
           if (Array.isArray(res.skillSyncs)) {
             const seen = new Set();
             for (const item of res.skillSyncs) {
@@ -580,17 +580,24 @@
       mount: [1, 12, '等待你在浏览器里允许 Drive 访问', 'Waiting for you to allow Drive access in the browser'],
       wslInstall: [1, 18, '在 WSL 内安装 openssh-server', 'Installing openssh-server inside WSL'],
       prepare: [1, 12, '检查服务器网络和环境', 'Checking the server network and environment'],
-      connect: [2, 45, '连接服务器并启动远端服务', 'Connecting and starting the remote service'],
+      serverDownload: [2, 28, '下载远端服务包', 'Downloading remote server'],
+      serverUpload: [2, 42, '推送远端服务包', 'Uploading remote server'],
+      connect: [2, 55, '连接服务器并启动远端服务', 'Connecting and starting the remote service'],
       window: [3, 75, '打开远端窗口', 'Opening the remote window'],
       sync: [4, 90, '检查并同步远端的 Antigravity Max', 'Checking and syncing Antigravity Max on the server'],
       restart: [4, 95, '重启远端服务并重新连接', 'Restarting the remote service and reconnecting']
     };
-    function setProgress(host, stage) {
+    function setProgress(host, stage, detail = '') {
       if (!Object.hasOwn(PROGRESS_STAGES, stage)) {
         if (progress?.host !== host) return;
         progress = null;
       } else {
-        progress = { host, stage, startedAt: progress?.host === host ? progress.startedAt : Date.now() };
+        progress = {
+          host,
+          stage,
+          detail: typeof detail === 'string' ? detail : '',
+          startedAt: progress?.host === host ? progress.startedAt : Date.now()
+        };
       }
       emit();
     }
@@ -634,9 +641,8 @@
       switcherRect = null;
       emit();
       try {
-        // The host allows 20 s of network setup, 40 s for the native connection and 4.5 s for the window;
-        // a Colab runtime is started and its Drive mounted first, which may take a few minutes.
-        const res = await env.request('sshTabs.switch', { host: normTarget, configFile, ...(gpu ? { gpu } : {}) }, target || gpu ? 900000 : 90000);
+        // First-time installs may download/upload a ~256 MB server binary (native limit is 15 min), and Colab mounts Drive first.
+        const res = await env.request('sshTabs.switch', { host: normTarget, configFile, ...(gpu ? { gpu } : {}) }, 960000);
         // The runtime is up, but its Drive needs the user to allow access in the browser first.
         if (res?.needsDriveConsent !== undefined) {
           setProgress(normTarget, 'mount');
@@ -1565,7 +1571,7 @@
 
     function rowSub(row) {
       const uiText = env.uiText;
-      const shown = progress && progress.host === row.host && Date.now() - progress.startedAt < 300000 ? progress : null;
+      const shown = progress && progress.host === row.host && Date.now() - progress.startedAt < 960000 ? progress : null;
       const meter = pct => h('span', { key: 'bar', className: 'agy-ssh-meter' }, h('i', { style: { width: `${Math.max(0, Math.min(100, Math.round(pct)))}%` }, 'data-hot': pct >= 80 ? '' : undefined }));
       if (row.local) {
         return Number.isFinite(data.localCpu)
@@ -1575,7 +1581,8 @@
       if (shown || row.connecting || switchingHost === row.host) {
         const [, , zh, en] = shown ? PROGRESS_STAGES[shown.stage] : [];
         const seconds = shown ? Math.max(0, Math.round((Date.now() - shown.startedAt) / 1000)) : 0;
-        return [h('span', { key: 's' }, shown ? uiText(`${zh}…（${seconds} 秒）`, `${en}… (${seconds}s)`) : uiText('正在连接…', 'Connecting…'))];
+        const suffix = shown?.detail ? ` ${shown.detail}` : '';
+        return [h('span', { key: 's' }, shown ? uiText(`${zh}${suffix}…（${seconds} 秒）`, `${en}${suffix}… (${seconds}s)`) : uiText('正在连接…', 'Connecting…'))];
       }
       if (failedHost === row.host) return [h('span', { key: 's' }, uiText('连接失败，点这一行重试', 'Connection failed; click to retry'))];
       const job = skillSyncJobs.get(row.host);
@@ -1821,8 +1828,8 @@
 
       if (!enabled) return null;
       const uiText = env.uiText;
-      // shortcut: a step whose end was never reported is dropped after 5 minutes; no known step takes that long.
-      const shown = progress && Date.now() - progress.startedAt < 300000 ? progress : null;
+      // shortcut: a step whose end was never reported is dropped after 16 minutes (longer than the 15 min native server install).
+      const shown = progress && Date.now() - progress.startedAt < 960000 ? progress : null;
       const skillJob = !shown ? activeSkillJobs.at(-1) || null : null;
       const barPercent = shown ? PROGRESS_STAGES[shown.stage][1] : (skillJob ? describeSkillSync(skillJob, uiText).percent : 0);
       const side = managerOpen ? doc.querySelector(SIDEBAR_SEL)?.getBoundingClientRect?.() : null;
@@ -2830,7 +2837,7 @@
       emit();
       return true;
     };
-    globalThis.__agySshTabsProgress = update => setProgress(String(update?.host || ''), String(update?.stage || ''));
+    globalThis.__agySshTabsProgress = update => setProgress(String(update?.host || ''), String(update?.stage || ''), String(update?.detail || ''));
     globalThis.__agySshCleanupWarning = message => env.notify?.({
       title: env.uiText('SSH 卸载保留了部分数据', 'Some SSH data was kept during uninstall'), message
     });

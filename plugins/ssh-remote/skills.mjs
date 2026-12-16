@@ -7,6 +7,7 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { unreachableError } from './remote-max.mjs';
+import { isMuxOnlyError } from './ssh-mux.mjs';
 
 // Antigravity reads global skills from here (workspace ones live in <repo>/.agents/skills and travel with the code).
 export const skillsDir = (home = homedir()) => join(home, '.gemini', 'config', 'skills');
@@ -118,19 +119,27 @@ export function compareSkills(local, remote) {
 export function createSkillSync({
   sshArgsFor, home = homedir(), platform = process.platform, env = process.env,
   ssh = env.ANTIGRAVITY_SSH_BIN || (platform === 'win32' ? 'ssh.exe' : 'ssh'),
-  execute = promisify(execFile), spawnProcess = spawn
+  execute = promisify(execFile), spawnProcess = spawn,
+  sshMux = null, configOf = () => ({ configFile: '' }), isMuxDisabled = () => false
 }) {
   const base = ['-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3', '-o', 'ClearAllForwardings=yes',
     '-o', 'RemoteCommand=none', '-o', 'PermitLocalCommand=no', '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no'];
+  const muxArgsFor = (host, noMux = false) => (sshMux ? sshMux.argsFor(host, { configFile: configOf(host)?.configFile || '', disabled: noMux || isMuxDisabled(host) }) : []);
   const failure = (host, stderr, fallback) => unreachableError(host, stderr)
     || new Error(String(stderr || '').split('\n').map(line => line.trim()).find(line => line && !/Ignoring unknown extended header|^Warning:/i.test(line)) || fallback);
 
-  async function runScript(host, script, timeout, fallback) {
-    const query = execute(ssh, [...base, ...sshArgsFor(host), 'sh -s'], { timeout, maxBuffer: 1024 * 1024, windowsHide: true });
+  async function runScript(host, script, timeout, fallback, { noMux = false } = {}) {
+    const query = execute(ssh, [...base, ...muxArgsFor(host, noMux), ...sshArgsFor(host), 'sh -s'], { timeout, maxBuffer: 1024 * 1024, windowsHide: true });
     query.child?.stdin?.on('error', () => {});
     query.child?.stdin?.end(script);
     try { return (await query).stdout; }
-    catch (error) { throw failure(host, error.stderr, fallback); }
+    catch (error) {
+      if (!noMux && error?.code === 255 && isMuxOnlyError(error.stderr)) {
+        sshMux?.drop(host, { configFile: configOf(host)?.configFile || '' });
+        return runScript(host, script, timeout, fallback, { noMux: true });
+      }
+      throw failure(host, error.stderr, fallback);
+    }
   }
 
   async function status(host) {
@@ -163,7 +172,7 @@ export function createSkillSync({
         child.on('error', error => reject(new Error(`${label}启动失败: ${error.message}`)));
         child.on('close', code => (code === 0 ? resolve() : reject(failure(host, stderr, `${label}退出码 ${code}`))));
       });
-      const remote = spawnProcess(ssh, [...base, ...sshArgsFor(host), remoteCommand], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env });
+      const remote = spawnProcess(ssh, [...base, ...muxArgsFor(host), ...sshArgsFor(host), remoteCommand], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env });
       remote.stdin?.on?.('error', () => {});
       let remoteClosedEarly = false;
       const remoteDone = exited(remote, 'SSH ');

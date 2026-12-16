@@ -5,6 +5,8 @@ import { createSshTabsStore, createWindowRelay, listLocalSshConfigHosts, readRec
 import { createCpuMeter, createServerStore, parseServerProbe, probeFailure } from './servers.mjs';
 import { createSkillSync } from './skills.mjs';
 import { createEgressTunnels, startEgressProxy } from './remote-egress.mjs';
+import { createServerCache } from './server-cache.mjs';
+import { createSshMux } from './ssh-mux.mjs';
 import { installSshKey, markSshConfig, probeHostKey } from './ssh-key.mjs';
 import { createColab, findColabCli, renderColabSshConfig } from './colab.mjs';
 import { createWslHosts, renderWslSshConfig } from './wsl-hosts.mjs';
@@ -84,12 +86,16 @@ export async function registerModule(bus, ctx) {
   let installedBundle;
   const lifecycle = new AbortController();
   const { signal } = lifecycle;
-  bus.onUnload('ssh-remote', () => lifecycle.abort());
+  const sshMux = createSshMux({ platform: ctx.platform ?? process.platform });
+  const isMuxDisabled = host => colab.isHost(host);
+  bus.onUnload('ssh-remote', () => { lifecycle.abort(); sshMux.closeAll(); });
   const installRemoteMax = createRemoteMaxInstaller({
     signal,
     execute: ctx.sshExecute,
     targetOf: parseSshTarget,
     configOf,
+    sshMux,
+    isMuxDisabled,
     installedBundle: () => {
       if (!installedBundle) {
         const bundle = collectPackage(ctx.pluginRoot);
@@ -134,11 +140,22 @@ export async function registerModule(bus, ctx) {
     stopTunnels();
     egress?.close();
   });
+  const serverCache = createServerCache({
+    cacheDir: join(ctx.dataDir, 'ssh-server-cache'),
+    dataDir: ctx.dataDir,
+    home: ctx.home,
+    platform: ctx.platform ?? process.platform,
+    sshArgsFor: sshTargetArgs,
+    configOf,
+    sshMux,
+    isMuxDisabled,
+    onLog: message => ctx.log?.(message)
+  });
   const prepareRemote = async host => {
-    const prep = await installRemoteMax.prepare(host);
+    const prep = await installRemoteMax.prepare(host, 'prepare', serverCache.localVersion());
     signal.throwIfAborted();
     if (prep.google === 0) {
-      egress ||= await startEgressProxy();
+      egress ||= await startEgressProxy({ home: ctx.home, dataDir: ctx.dataDir });
       if (signal.aborted) { egress.close(); signal.throwIfAborted(); }
       const fresh = !tunnels.active(host);
       tunnels.ensure(host);
@@ -147,14 +164,38 @@ export async function registerModule(bus, ctx) {
     }
     return prep;
   };
+  const formatMbProgress = (done, total) => {
+    const mb = n => (n / 1048576).toFixed(n >= 100 * 1048576 ? 0 : 1);
+    return total > 0 ? `${mb(done)}/${mb(total)} MB` : done > 0 ? `${mb(done)} MB` : '';
+  };
+  const ensureRemoteServer = async (host, prep) => {
+    const version = serverCache.localVersion();
+    const arch = prep?.arch;
+    if (!version || prep?.hasServer !== 0 || (arch !== 'x64' && arch !== 'arm64')) return;
+    // Overseas hosts with direct Google access pull fast from GCS unless we already have a local cache ready.
+    if (prep.google !== 0 && !serverCache.isCached(version, arch)) return;
+    try {
+      await serverCache.pushToHost(host, version, arch, {
+        signal,
+        onProgress: ev => {
+          if (ev.phase === 'downloading') reportProgress(host, 'serverDownload', formatMbProgress(ev.bytes, ev.totalBytes));
+          else if (ev.phase === 'uploading') reportProgress(host, 'serverUpload', formatMbProgress(ev.uploadedBytes, ev.totalBytes));
+        }
+      });
+    } catch (error) {
+      ctx.log?.(`远端服务预推送未完成，将交由原生连接处理 (${host}): ${String(error?.message || error).split('\n')[0]}`);
+    }
+  };
   const tabsStore = createSshTabsStore({ filePath: join(ctx.dataDir, 'ssh-tabs.json') });
   // The window the user is looking at changes mid-connection (source, then the new server window), so tell all of them.
   let currentProgress = null;
-  const reportProgress = (host, stage) => {
+  const reportProgress = (host, stage, detail = '') => {
     if (signal.aborted) return;
-    if (stage !== 'done') currentProgress = { host, stage };
+    const cleanDetail = typeof detail === 'string' ? detail.trim().slice(0, 64) : '';
+    const payload = cleanDetail ? { host, stage, detail: cleanDetail } : { host, stage };
+    if (stage !== 'done') currentProgress = payload;
     else if (currentProgress?.host === host) currentProgress = null;
-    const call = `globalThis.__agySshTabsProgress?.(${JSON.stringify({ host, stage })})`;
+    const call = `globalThis.__agySshTabsProgress?.(${JSON.stringify(payload)})`;
     for (const { targetId } of ctx.hubWindows?.list() || []) void ctx.hubWindows.evalIn(targetId, call, { awaitPromise: false }).catch(() => {});
   };
   const servers = createServerStore({ filePath: join(ctx.dataDir, 'ssh-servers.json') });
@@ -169,6 +210,7 @@ export async function registerModule(bus, ctx) {
     syncRemote,
     checkRemoteStatus: host => installRemoteMax.status(host),
     prepareRemote,
+    ensureRemoteServer,
     restartStaleServer: host => installRemoteMax.prepare(host, 'restart'),
     colab,
     wslHosts,
@@ -349,6 +391,7 @@ export async function registerModule(bus, ctx) {
       const result = await colab.stop(host, {
         beforeRelease: () => relay.closeTab({ sourceTargetId: rpcCtx.clientId || '', callerHost, host, mode: 'window', keepPinnedTab: true })
       });
+      sshMux.drop(host, { configFile: colab.configFor(host) });
       void refreshColabUsage().catch(() => {});
       relay.broadcastRefresh();
       return result;
@@ -442,7 +485,14 @@ export async function registerModule(bus, ctx) {
     return clean;
   };
 
-  const skillSync = ctx.skillSync || createSkillSync({ sshArgsFor: sshTargetArgs, home: ctx.home });
+  const skillSync = ctx.skillSync || createSkillSync({
+    sshArgsFor: sshTargetArgs,
+    home: ctx.home,
+    platform: ctx.platform ?? process.platform,
+    sshMux,
+    configOf,
+    isMuxDisabled
+  });
   const activeSkillSyncs = new Map(); // host -> { host, phase, uploadedBytes, totalBytes, totalCount, names, startedAt }
   const broadcastSkillSync = payload => {
     const wins = ctx.hubWindows?.list() || [];

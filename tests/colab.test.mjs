@@ -622,7 +622,9 @@ test('connecting a Colab server starts it, mounts Drive and prepares it before a
         cdpSend: async () => ({}),
         evalIn: async (_targetId, expr) => {
           if (expr.includes('sshRemote?.connect')) {
-            events.push(`connect:${expr.slice(expr.indexOf('('))}`);
+            const host = expr.match(/_h=("[^"]*")/)?.[1] || '';
+            const opts = expr.match(/_o=(\{[^}]*\})/)?.[1] || '{}';
+            events.push(`connect:(${host},${opts})`);
             windows.push({ targetId: 'win-colab', sshHost: 'colab-a100', sshKind: 'ssh' });
             return { ok: true };
           }

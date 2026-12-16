@@ -1,6 +1,7 @@
 import { spawn as spawnProcess } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
 import { BlockList, createServer, connect, isIP } from 'node:net';
+import { openProxyTunnel, parseProxyUrl, resolveEffectiveProxyConfig, shouldBypassProxy } from '@agy-max/core/proxy.mjs';
 
 // Port the Antigravity server on an SSH host uses as its HTTPS proxy; the tunnel forwards it here.
 export const REMOTE_EGRESS_PORT = 37845;
@@ -18,19 +19,43 @@ export function isPrivateAddress(address) {
   return !family || blocked.check(address, family === 6 ? 'ipv6' : 'ipv4');
 }
 
-function parseUpstream(env) {
-  const raw = env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy || '';
-  try {
-    const url = new URL(raw);
-    // shortcut: only plain http:// upstream proxies are chained; add SOCKS when a user's local proxy needs it.
-    return url.protocol === 'http:' ? { host: url.hostname, port: Number(url.port) || 80 } : null;
-  } catch { return null; }
+function parseEnvUpstream(env) {
+  for (const key of ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy']) {
+    const raw = env?.[key];
+    if (!raw) continue;
+    try { return { proxy: parseProxyUrl(raw), bypass: env?.NO_PROXY || env?.no_proxy || '' }; } catch {}
+  }
+  return { proxy: null, bypass: '' };
+}
+
+function defaultUpstreamResolver({ env, home, dataDir, useSystemProxy }) {
+  if (!useSystemProxy) return () => parseEnvUpstream(env);
+  return () => {
+    const cfg = resolveEffectiveProxyConfig({ home, env, dataDir });
+    if (!cfg?.proxyUrl) return { proxy: null, bypass: cfg?.bypass || '' };
+    try { return { proxy: parseProxyUrl(cfg.proxyUrl), bypass: cfg.bypass || '' }; }
+    catch { return { proxy: null, bypass: '' }; }
+  };
 }
 
 // HTTPS-only (CONNECT) proxy for the SSH tunnel. It leaves this desktop the way the local language
-// server does: through the upstream proxy in this process's environment, or directly (TUN/system routing).
-export function startEgressProxy({ env = process.env, resolve = host => lookup(host).then(r => r.address) } = {}) {
-  const upstream = parseUpstream(env);
+// server does: through Max/env/system proxy (HTTP, HTTPS or SOCKS5), or directly (TUN/system routing).
+export function startEgressProxy({
+  env,
+  home,
+  dataDir,
+  resolve = host => lookup(host).then(r => r.address),
+  resolveUpstream,
+  openTunnel = openProxyTunnel
+} = {}) {
+  const hasExplicitEnv = env !== undefined;
+  const effectiveEnv = hasExplicitEnv ? env : process.env;
+  const getUpstream = resolveUpstream || defaultUpstreamResolver({
+    env: effectiveEnv,
+    home,
+    dataDir,
+    useSystemProxy: !hasExplicitEnv || Boolean(home || dataDir)
+  });
   const server = createServer(client => {
     client.setTimeout(30000, () => client.destroy());
     let head = Buffer.alloc(0);
@@ -45,18 +70,36 @@ export function startEgressProxy({ env = process.env, resolve = host => lookup(h
       try {
         const address = isIP(m[1]) ? m[1] : await resolve(m[1]);
         if (isPrivateAddress(address)) return client.end('HTTP/1.1 403 Forbidden\r\n\r\n');
-        const out = upstream ? connect(upstream.port, upstream.host) : connect(443, address);
+        const resolved = getUpstream() || {};
+        const upstream = resolved.proxy && !(resolved.bypass && shouldBypassProxy(`https://${m[1]}:443`, resolved.bypass))
+          ? resolved.proxy
+          : null;
+        const leftover = head.length > end + 4 ? head.subarray(end + 4) : null;
+        if (upstream && (upstream.socks || upstream.url.protocol !== 'http:' || upstream.authentication)) {
+          // Pin the checked IP address so the upstream proxy cannot re-resolve the hostname to a private address.
+          const targetHost = upstream.socks ? address : (isIP(address) === 6 ? `[${address}]` : address);
+          const out = await openTunnel(upstream, { targetHost, targetPort: 443, timeoutMs: 30000 });
+          out.once('error', () => client.destroy());
+          client.once('error', () => out.destroy());
+          client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+          if (leftover) out.write(leftover);
+          client.setTimeout(0);
+          client.pipe(out).pipe(client);
+          return;
+        }
+        const plainHttp = upstream ? { host: upstream.url.hostname.replace(/^\[|\]$/g, ''), port: Number(upstream.url.port) || 80 } : null;
+        const out = plainHttp ? connect(plainHttp.port, plainHttp.host) : connect(443, address);
         out.once('error', () => client.destroy());
         client.once('error', () => out.destroy());
         out.once('connect', () => {
-          if (upstream) {
+          if (plainHttp) {
             // Pin the checked address; the upstream must not resolve the hostname a second time.
-            const target = isIP(address) === 6 ? `[${address}]:443` : `${address}:443`;
-            out.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`);
+            const pinned = isIP(address) === 6 ? `[${address}]:443` : `${address}:443`;
+            out.write(`CONNECT ${pinned} HTTP/1.1\r\nHost: ${pinned}\r\n\r\n`);
           } else client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-          if (head.length > end + 4) out.write(head.subarray(end + 4));
+          if (leftover) out.write(leftover);
           client.setTimeout(0);
-          // With an upstream proxy its own "200" reply reaches the client unchanged.
+          // With an unauthenticated plain HTTP upstream its own "200" reply reaches the client unchanged.
           client.pipe(out).pipe(client);
         });
       } catch { client.destroy(); }
@@ -76,8 +119,10 @@ export function createEgressTunnels({ sshArgsFor, localPort, remotePort = REMOTE
   function start(host) {
     const entry = tunnels.get(host);
     if (!entry?.wanted || entry.child) return;
+    // Dedicated -N -R process: never ride a shared ControlMaster socket that exits independently.
     const args = ['-N', '-T', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=15',
-      '-o', 'ServerAliveCountMax=3', '-o', 'StrictHostKeyChecking=yes', '-R', `127.0.0.1:${remotePort}:127.0.0.1:${localPort()}`, ...sshArgsFor(host)];
+      '-o', 'ServerAliveCountMax=3', '-o', 'StrictHostKeyChecking=yes', '-o', 'ControlMaster=no', '-o', 'ControlPath=none',
+      '-R', `127.0.0.1:${remotePort}:127.0.0.1:${localPort()}`, ...sshArgsFor(host)];
     const child = spawn(ssh, args, { stdio: 'ignore', windowsHide: true });
     entry.child = child;
     entry.startedAt = Date.now();

@@ -1,6 +1,6 @@
 {
   "id": "ssh-remote",
-  "version": "3.0.1",
+  "version": "3.1.0",
   "coreApi": 4,
   "order": 80,
   "defaultInstalled": false,
@@ -40,6 +40,7 @@
   "dataFiles": [
     "ssh-tabs.json",
     "ssh-projects",
+    "ssh-server-cache",
     "colab-hosts.json",
     "ssh-servers.json",
     "wsl-hosts.json",

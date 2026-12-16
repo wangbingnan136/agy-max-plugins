@@ -231,6 +231,47 @@ export function createSshTabsStore({ filePath }) {
   return { list, save, upsert, setPinned, remove };
 }
 
+const NATIVE_CONNECT_IDLE_TIMEOUT_MS = 90000;
+const NATIVE_CONNECT_INSTALL_TIMEOUT_MS = 900000;
+const NATIVE_CONNECT_EVAL_TIMEOUT_MS = 930000;
+
+// Builds a renderer expression that calls Antigravity's native sshRemote.connect with onProgress,
+// relays download/upload stages to the sidebar progress bar, and extends the deadline during server install.
+export function buildNativeConnectExpr(host, configFile = '', {
+  optional = true,
+  idleTimeoutMs = NATIVE_CONNECT_IDLE_TIMEOUT_MS,
+  installTimeoutMs = NATIVE_CONNECT_INSTALL_TIMEOUT_MS
+} = {}) {
+  const hostJson = JSON.stringify(host);
+  const optsJson = JSON.stringify(configFile ? { configFile } : {});
+  const call = optional ? 'globalThis.sshRemote?.connect?.(' : 'globalThis.sshRemote.connect(';
+  return `(()=>{const _h=${hostJson},_o=${optsJson};let _st='connect',_t,_r;`
+    + `const _p=m=>{const s=String(m||'');`
+    + `const k=/Uploading/i.test(s)?'serverUpload':/Downloading|Waiting for another window|Replacing an invalid/i.test(s)?'serverDownload':/Starting|Connecting to the running|Connecting to the Antigravity|Installed/i.test(s)?'connect':_st;`
+    + `_st=k;globalThis.__agySshTabsProgress?.({host:_h,stage:k,detail:''});_arm();};`
+    + `const _arm=()=>{clearTimeout(_t);const ms=_st==='serverDownload'||_st==='serverUpload'?${Number(installTimeoutMs)}:${Number(idleTimeoutMs)};`
+    + `_t=setTimeout(()=>_r?.(new Error('AGY_SSH_TIMEOUT:'+_st+':'+Math.round(ms/1000))),ms);};`
+    + `_o.onProgress=_p;const _c=${call}_h,_o);`
+    + `if(!_c||typeof _c.then!=='function')return _c;`
+    + `_arm();return Promise.race([Promise.resolve(_c).finally(()=>clearTimeout(_t)),new Promise((_,rej)=>{_r=rej;})]);})()`;
+}
+
+function formatNativeConnectTimeout(host, error) {
+  const msg = String(error?.message || '');
+  const match = msg.match(/AGY_SSH_TIMEOUT:([A-Za-z]+):(\d+)/);
+  if (match) {
+    const [, stage, sec] = match;
+    if (stage === 'serverDownload' || stage === 'serverUpload') {
+      return Error(`${host} 远端服务安装超时（已等待 ${sec} 秒）：请检查服务器磁盘空间和网络后重试。`);
+    }
+    return Error(`${host} ${sec} 秒内没有连上：服务器可能已关机或网络很慢。如果还开着密码框，输完后窗口会自己出现。`);
+  }
+  if (/超时|timeout/i.test(msg)) {
+    return Error(`${host} 连接超时：服务器可能已关机或网络很慢。如果还开着密码框，输完后窗口会自己出现。`);
+  }
+  return error;
+}
+
 export function createWindowRelay({
   signal,
   hubWindows,
@@ -241,12 +282,13 @@ export function createWindowRelay({
   syncRemote,
   checkRemoteStatus,
   prepareRemote,
+  ensureRemoteServer = null,
   restartStaleServer,
   // Google Colab runtimes (colab.mjs): started and mounted before anything connects to them.
   colab = null,
   // Local Windows WSL distributions (wsl-hosts.mjs): discovered on Windows only.
   wslHosts = null,
-  // (host, stage): 'colab' | 'prepare' | 'connect' | 'window' | 'sync' | 'restart' | 'done', shown as the strip's progress bar.
+  // (host, stage, detail): 'colab' | 'prepare' | 'serverDownload' | 'serverUpload' | 'connect' | 'window' | 'sync' | 'restart' | 'done'.
   onProgress = () => {},
   hiddenHosts = () => [], // servers the user hid in the server manager; left out of the + SSH list
   sleep = ms => new Promise(r => setTimeout(r, ms))
@@ -586,19 +628,23 @@ export function createWindowRelay({
 
       // Network setup first, so the server starts with the proxy when the host cannot reach Google itself.
       onProgress(destHost, 'prepare');
+      let prep = null;
       if (prepareRemote) {
-        const prep = await Promise.race([prepareRemote(destHost).catch(error => error), sleep(20000)]);
+        prep = await Promise.race([prepareRemote(destHost).catch(error => error), sleep(20000)]);
         // An off or unreachable host fails this probe in seconds; the native connect would wait up to a minute and say little.
         if (prep?.unreachable) throw prep;
+      }
+      // Pre-push cached Linux server binary when the remote lacks it and cannot reach Google directly (best-effort fallback to native).
+      if (ensureRemoteServer && prep && !(prep instanceof Error) && !prep.unreachable) {
+        await ensureRemoteServer(destHost, prep).catch(() => {});
       }
       onProgress(destHost, 'connect');
       const connectRes = await hubWindows.evalIn(
         localWin.targetId,
-        `globalThis.sshRemote?.connect?.(${JSON.stringify(destHost)},${JSON.stringify(resolvedConfigFile ? { configFile: resolvedConfigFile } : {})})`,
-        { timeout: 40000 }
+        buildNativeConnectExpr(destHost, resolvedConfigFile, { optional: true }),
+        { timeout: NATIVE_CONNECT_EVAL_TIMEOUT_MS }
       ).catch(error => {
-        if (!/超时|timeout/i.test(String(error?.message))) throw error;
-        throw Error(`${destHost} 40 秒内没有连上：服务器可能已关机或网络很慢。如果还开着密码框，输完后窗口会自己出现。`);
+        throw formatNativeConnectTimeout(destHost, error);
       });
       if (connectRes?.ok === false && connectRes.code === 'CANCELLED') throw Object.assign(Error('已取消'), { cancelled: true });
       if (connectRes && connectRes.ok === false) {
@@ -778,7 +824,7 @@ export function createWindowRelay({
       if (local) {
         const restartConfigFile = colab?.configFor(host) || (!listLocalSshConfigHosts({ home }).some(c => c.alias === host) ? wslHosts?.configFor(host) : '') || tabsStore.list().find(tab => tab.host === host)?.configFile
           || readRecentAppSshHosts(userDataDir).find(entry => entry.host === host)?.configFile || '';
-        await hubWindows.evalIn(local.targetId, `globalThis.sshRemote?.connect?.(${JSON.stringify(host)},${JSON.stringify(restartConfigFile ? { configFile: restartConfigFile } : {})})`, { timeout: 40000 }).catch(() => {});
+        await hubWindows.evalIn(local.targetId, buildNativeConnectExpr(host, restartConfigFile, { optional: true }), { timeout: NATIVE_CONNECT_EVAL_TIMEOUT_MS }).catch(() => {});
         const reopened = await waitForHostWindow(host, 20000, targetId);
         if (reopened) await hubWindows.cdpSend(reopened.targetId, 'Page.bringToFront').catch(() => {});
       }
@@ -860,8 +906,8 @@ export function createWindowRelay({
       serverVersions.delete(targetHost);
       if (bounds) await applyWindowBounds(local.targetId, bounds);
       const connected = await hubWindows.evalIn(local.targetId,
-        `globalThis.sshRemote.connect(${JSON.stringify(targetHost)},${JSON.stringify(configFile ? { configFile } : {})})`,
-        { timeout: 75000 });
+        buildNativeConnectExpr(targetHost, configFile, { optional: false }),
+        { timeout: NATIVE_CONNECT_EVAL_TIMEOUT_MS });
       if (!connected?.ok) throw Error(connected?.message || '无法重新连接到远端服务');
       const reopened = await waitForHostWindow(targetHost, 15000, target.targetId);
       if (!reopened) throw Error('远端服务未重新连接，请从本机再次打开该服务器');
