@@ -283,12 +283,19 @@ export function createWindowRelay({
   checkRemoteStatus,
   prepareRemote,
   ensureRemoteServer = null,
+  ensureRemoteNode = null,
+  prestageRemoteServer = null,
+  localServerVersion = () => '',
+  verifySignInTunnel = null,
+  recoveringHosts = () => [],
+  tunnelStateOf = () => 'off',
+  lastRecoveryAt = () => 0,
   restartStaleServer,
   // Google Colab runtimes (colab.mjs): started and mounted before anything connects to them.
   colab = null,
   // Local Windows WSL distributions (wsl-hosts.mjs): discovered on Windows only.
   wslHosts = null,
-  // (host, stage, detail): 'colab' | 'prepare' | 'serverDownload' | 'serverUpload' | 'connect' | 'window' | 'sync' | 'restart' | 'done'.
+  // (host, stage, detail): 'colab' | 'prepare' | 'serverDownload' | 'serverUpload' | 'nodeDownload' | 'nodeUpload' | 'connect' | 'window' | 'sync' | 'restart' | 'done'.
   onProgress = () => {},
   hiddenHosts = () => [], // servers the user hid in the server manager; left out of the + SSH list
   sleep = ms => new Promise(r => setTimeout(r, ms))
@@ -302,8 +309,39 @@ export function createWindowRelay({
   const checkingStatus = new Map(); // host -> in-flight read-only version probe
   const statusCheckedAt = new Map(); // host -> timestamp of last status probe
   const restartedHosts = new Set(); // at most one automatic server restart per host per session
-  const emails = new Map(); // targetId -> signed-in Google account shown by that window
+  const prestagedVersions = new Map(); // host -> version already pre-staged on disk for instant restart
+  const prestagingHosts = new Set(); // hosts currently pre-staging an update in background
+  const signInErrors = new Map(); // host -> { message, at }
+  const emails = new Map(); // targetId -> signed-in Google account shown by that window ('' if checked and unsigned)
   let emailsCheckedAt = 0;
+
+  const isOlderVersion = (a, b) => {
+    const x = String(a || '').split('.').map(Number);
+    const y = String(b || '').split('.').map(Number);
+    for (let i = 0; i < Math.max(x.length, y.length); i++) {
+      const d = (x[i] || 0) - (y[i] || 0);
+      if (d) return d < 0;
+    }
+    return false;
+  };
+
+  function schedulePrestage(host) {
+    if (!prestageRemoteServer || signal?.aborted || prestagingHosts.has(host) || upgradingHosts.has(host)) return;
+    const targetVer = localServerVersion();
+    const remoteVer = serverVersions.get(host) || '';
+    if (!targetVer || !remoteVer || !isOlderVersion(remoteVer, targetVer)) return;
+    if (prestagedVersions.get(host) === targetVer) return;
+    prestagingHosts.add(host);
+    void prestageRemoteServer(host, targetVer, { background: true })
+      .then(res => {
+        if (res?.installed && !signal?.aborted) {
+          prestagedVersions.set(host, targetVer);
+          broadcastRefresh();
+        }
+      })
+      .catch(() => {})
+      .finally(() => prestagingHosts.delete(host));
+  }
 
   function getHubList() {
     return typeof hubWindows?.list === 'function' ? hubWindows.list() : [];
@@ -316,10 +354,12 @@ export function createWindowRelay({
     let changed = false;
     const windows = getHubList();
     await Promise.all(windows.map(async win => {
-      const email = await hubWindows.evalIn(win.targetId, 'globalThis.__agyNativeAdapter?.capabilities?.()?.email||""', { timeout: 1500 }).catch(() => '');
+      const email = await hubWindows.evalIn(win.targetId, 'globalThis.__agyNativeAdapter?.capabilities?.()?.email||""', { timeout: 1500 }).catch(() => null);
+      if (email === null) return;
       const next = typeof email === 'string' ? email.trim().toLowerCase() : '';
-      if ((emails.get(win.targetId) || '') !== next) changed = true;
+      if (!emails.has(win.targetId) || emails.get(win.targetId) !== next) changed = true;
       emails.set(win.targetId, next);
+      if (next && win.sshHost && signInErrors.delete(win.sshHost)) changed = true;
     }));
     for (const id of emails.keys()) if (!windows.some(win => win.targetId === id)) emails.delete(id);
     if (changed) broadcastRefresh();
@@ -434,19 +474,29 @@ export function createWindowRelay({
       }
     }
 
+    const recovering = new Set(recoveringHosts() || []);
+    const localVer = localServerVersion();
     const tabs = visibleSaved.map(t => {
       const win = findHostWindow(t.host, windows);
       const runtime = colabHosts.get(t.host);
       const wslInfo = wslHostMap.get(t.host);
+      const tState = tunnelStateOf(t.host);
+      const signInErr = signInErrors.get(t.host) || null;
       return {
         host: t.host,
         configFile: t.configFile || '',
         pinned: Boolean(t.pinned),
         open: openHosts.has(t.host),
         connecting: connectingHosts.has(t.host),
+        reconnecting: recovering.has(t.host) || tState === 'reconnecting',
+        tunnelState: tState,
         ignoreAccount: Boolean(t.ignoreAccount),
+        authChecked: Boolean(win && emails.has(win.targetId)),
         email: (win && emails.get(win.targetId)) || '',
+        ...(signInErr ? { signInError: signInErr.message } : {}),
         serverVersion: serverVersions.get(t.host) || '',
+        serverPrestaged: Boolean(localVer && prestagedVersions.get(t.host) === localVer),
+        serverPrestaging: prestagingHosts.has(t.host),
         maxVersion: maxVersions.get(t.host) || '',
         maxEnabled: !maxDisabled.has(t.host),
         ...(wslInfo ? { wsl: { distro: wslInfo.distro, version: wslInfo.version, running: wslInfo.running, isDefault: wslInfo.isDefault, prepared: wslInfo.prepared } } : {}),
@@ -505,6 +555,7 @@ export function createWindowRelay({
       currentHost: callerHost || '',
       localOpen: Boolean(localWin),
       localEmail: (localWin && emails.get(localWin.targetId)) || '',
+      lastRecoveryAt: Number(lastRecoveryAt()) || 0,
       tabs,
       availableHosts: [...candidateMap.values()].filter(item => item.open || !hidden.has(item.host)),
       hiddenCount: [...hidden].filter(host => candidateMap.has(host)).length
@@ -634,9 +685,10 @@ export function createWindowRelay({
         // An off or unreachable host fails this probe in seconds; the native connect would wait up to a minute and say little.
         if (prep?.unreachable) throw prep;
       }
-      // Pre-push cached Linux server binary when the remote lacks it and cannot reach Google directly (best-effort fallback to native).
-      if (ensureRemoteServer && prep && !(prep instanceof Error) && !prep.unreachable) {
-        await ensureRemoteServer(destHost, prep).catch(() => {});
+      // Pre-push cached Linux server binary and trimmed Node 22 before opening the window (best-effort fallback).
+      if (prep && !(prep instanceof Error) && !prep.unreachable) {
+        if (ensureRemoteServer) await ensureRemoteServer(destHost, prep).catch(() => {});
+        if (ensureRemoteNode) await ensureRemoteNode(destHost, prep).catch(() => {});
       }
       onProgress(destHost, 'connect');
       const connectRes = await hubWindows.evalIn(
@@ -745,9 +797,13 @@ export function createWindowRelay({
         .filter(v => typeof v === 'string' && /^\d+(\.\d+)+$/.test(v))
         .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0];
       const prev = serverVersions.get(host) || '';
-      if (newest) serverVersions.set(host, newest);
+      if (newest) {
+        serverVersions.set(host, newest);
+        if (prestagedVersions.get(host) === newest) prestagedVersions.delete(host);
+      }
       else if (clearMissing) serverVersions.delete(host);
       if ((serverVersions.get(host) || '') !== prev) changed = true;
+      if (newest) schedulePrestage(host);
     } else if (clearMissing) {
       if (serverVersions.delete(host)) changed = true;
     }
@@ -832,14 +888,74 @@ export function createWindowRelay({
     if (syncError) throw syncError;
   }
 
-  async function relogin(host) {
-    const target = findHostWindow(validateDestination(host));
+  async function checkSignIn(host) {
+    const targetHost = validateDestination(host);
+    const target = findHostWindow(targetHost);
     if (!target) throw Error('请先连接此 SSH 服务器');
+    const tunnel = verifySignInTunnel ? await verifySignInTunnel(targetHost, { repair: true }) : { ok: true, directGoogle: true };
+    return {
+      ok: true,
+      host: targetHost,
+      email: emails.get(target.targetId) || '',
+      signInError: signInErrors.get(targetHost)?.message || '',
+      tunnel
+    };
+  }
+
+  async function relogin(host) {
+    const targetHost = validateDestination(host);
+    const target = findHostWindow(targetHost);
+    if (!target) throw Error('请先连接此 SSH 服务器');
+    signInErrors.delete(targetHost);
+    let tunnel = null;
+    if (verifySignInTunnel) {
+      tunnel = await verifySignInTunnel(targetHost, { repair: true });
+      if (!tunnel?.ok) {
+        const msg = tunnel?.reason || '远端无法连通 Google 登录服务（oauth2.googleapis.com），请先检查 37845 出口隧道或本机代理。';
+        signInErrors.set(targetHost, { message: msg, at: Date.now() });
+        broadcastRefresh();
+        throw Error(msg);
+      }
+    }
     await hubWindows.cdpSend(target.targetId, 'Page.bringToFront').catch(() => {});
-    // Native sign-in inside that window: the remote language server keeps its own credentials.
-    await hubWindows.evalIn(target.targetId, 'globalThis.__agyNativeAdapter?.startAccountLogin?.()', { awaitPromise: false });
+    // Trigger native OAuth login and keep watching for callback failures without blocking the RPC for the whole browser flow.
+    const loginPromise = hubWindows.evalIn(
+      target.targetId,
+      'globalThis.__agyNativeAdapter?.startAccountLogin?.()',
+      { awaitPromise: true, timeout: 180000 }
+    );
+    const outcome = await Promise.race([
+      loginPromise.then(value => ({ settled: true, value }), error => ({ settled: true, error })),
+      sleep(1200).then(() => ({ settled: false }))
+    ]);
+    if (outcome.settled && outcome.error) {
+      const msg = formatSignInError(targetHost, outcome.error);
+      signInErrors.set(targetHost, { message: msg, at: Date.now() });
+      broadcastRefresh();
+      throw Error(msg);
+    }
+    if (!outcome.settled) {
+      void loginPromise.then(() => {
+        signInErrors.delete(targetHost);
+        emailsCheckedAt = 0;
+        void refreshAccounts().catch(() => {});
+      }, error => {
+        if (signal?.aborted) return;
+        const msg = formatSignInError(targetHost, error);
+        signInErrors.set(targetHost, { message: msg, at: Date.now() });
+        broadcastRefresh();
+      });
+    }
     emailsCheckedAt = 0;
-    return { ok: true };
+    return { ok: true, ...(tunnel ? { tunnel } : {}) };
+  }
+
+  function formatSignInError(host, error) {
+    const raw = String(error?.message || error || '').split('\n')[0].trim();
+    if (/port .* in use/i.test(raw)) return `本机登录回调端口被其他程序占用，关闭占用端口的程序后点击「重发登录」即可。(${raw})`;
+    if (/timeout|超时/i.test(raw)) return `${host} 等待 Google 登录回调超时：常见原因是浏览器没点完授权或 37845 隧道中断，可点「重发登录」再试。`;
+    if (/callback|unreachable|502|ECONNREFUSED|ECONNRESET/i.test(raw)) return `登录回调未能传回 ${host}：通常是远端服务刚重启或出口隧道闪断，可点「重发登录」一键重试。`;
+    return raw || `${host} 的 Google 登录未完成，请点击「重发登录」重试。`;
   }
 
   function ignoreAccount(host, ignore = true) {
@@ -890,6 +1006,13 @@ export function createWindowRelay({
       }
       const configFile = colab?.configFor(targetHost) || (!listLocalSshConfigHosts({ home }).some(c => c.alias === targetHost) ? wslHosts?.configFor(targetHost) : '') || tabsStore.list().find(tab => tab.host === targetHost)?.configFile
         || readRecentAppSshHosts(userDataDir).find(entry => entry.host === targetHost)?.configFile || '';
+      // Pre-stage the new server binary (using rsync delta when possible) BEFORE stopping the running server,
+      // keeping downtime down to the ~2-second process switch.
+      const targetVer = localServerVersion();
+      if (prestageRemoteServer && targetVer && prestagedVersions.get(targetHost) !== targetVer) {
+        const staged = await prestageRemoteServer(targetHost, targetVer, { background: false }).catch(() => null);
+        if (staged?.installed) prestagedVersions.set(targetHost, targetVer);
+      }
       // stopServer asks with a native sheet on the server window. CDP bringToFront does not raise that window from the
       // local one, so the sheet stayed hidden until the 90 s timeout; switchTo raises it through the native connect.
       await switchTo({ sourceTargetId: callerTargetId || local.targetId, targetHost });
@@ -904,6 +1027,7 @@ export function createWindowRelay({
         return { ok: true, cancelled: true };
       }
       serverVersions.delete(targetHost);
+      prestagedVersions.delete(targetHost);
       if (bounds) await applyWindowBounds(local.targetId, bounds);
       const connected = await hubWindows.evalIn(local.targetId,
         buildNativeConnectExpr(targetHost, configFile, { optional: false }),
@@ -935,6 +1059,7 @@ export function createWindowRelay({
     pinTab,
     provision,
     checkVersion,
+    checkSignIn,
     relogin,
     ignoreAccount,
     upgrade,

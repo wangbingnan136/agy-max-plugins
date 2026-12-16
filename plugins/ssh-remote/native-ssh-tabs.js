@@ -10,12 +10,13 @@
     let loading = false;
     let hydrated = false;
     let switchingHost = null; // '' for local, '<host>' for ssh, null when idle
-    let data = { currentHost: '', localOpen: true, localEmail: '', tabs: [], availableHosts: [], colabUsage: null, checks: {}, hiddenCount: 0, localCpu: null };
+    let data = { currentHost: '', localOpen: true, localEmail: '', lastRecoveryAt: 0, tabs: [], availableHosts: [], colabUsage: null, checks: {}, hiddenCount: 0, localCpu: null };
     let lowBalanceNotified = false;
 
     let popoverOpen = false;
     let addDialogOpen = false;
     let managerOpen = null; // null while closed, else { hidden } for the full-page server manager
+    let diagnoseHost = null; // host whose one-click diagnostic dialog is open
     let switcherRect = null; // anchor of the title-bar server switcher; null while closed
     let listFilter = '';
     let listSearchOpen = false;
@@ -51,10 +52,12 @@
       return { serverNeeds, maxNeeds, maxDisabled, scope, localMax };
     };
     const maskEmail = email => String(email || '').replace(/^(.{1,3})[^@]*(@.*)$/, '$1•••$2');
-    // Account first: models follow the signed-in account, so it explains more than an old server.
+    // Account / sign-in first: models follow the signed-in account, so it explains more than an old server.
     const tabIssue = tab => {
       if (!tab.open) return '';
       if (tab.email && data.localEmail && tab.email !== data.localEmail && !tab.ignoreAccount) return 'account';
+      if (tab.signInError) return 'signin';
+      if (tab.authChecked && !tab.email && !tab.ignoreAccount) return 'signin';
       if (upgradePlan(tab).scope !== 'none') return 'upgrade';
       return '';
     };
@@ -175,7 +178,28 @@
         }
         .agy-ssh-badge[data-kind="upgrade"] { color: var(--warning, #ac830b); background: color-mix(in srgb, var(--warning, #ac830b) 14%, transparent); }
         .agy-ssh-badge[data-kind="account"] { color: var(--error, #ef4444); background: color-mix(in srgb, var(--error, #ef4444) 14%, transparent); }
+        .agy-ssh-badge[data-kind="signin"] { color: var(--primary, #2563eb); background: color-mix(in srgb, var(--primary, #2563eb) 14%, transparent); }
+        .agy-ssh-badge[data-kind="signin"][data-err] { color: var(--error, #ef4444); background: color-mix(in srgb, var(--error, #ef4444) 14%, transparent); }
         .agy-ssh-badge[data-kind="colab"] { color: #b4570a; background: color-mix(in srgb, #e8710a 14%, transparent); }
+        .agy-diag-dialog { width: min(600px, 94vw); }
+        .agy-diag-body { display: flex; flex-direction: column; gap: 10px; padding: 12px 20px 18px; }
+        .agy-diag-banner { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 12px; font-size: 12.5px; font-weight: 500; }
+        .agy-diag-banner[data-overall="healthy"] { color: var(--success, #16a34a); background: color-mix(in srgb, var(--success, #16a34a) 12%, transparent); }
+        .agy-diag-banner[data-overall="warn"] { color: var(--warning, #ac830b); background: color-mix(in srgb, var(--warning, #ac830b) 13%, transparent); }
+        .agy-diag-banner[data-overall="error"] { color: var(--error, #ef4444); background: color-mix(in srgb, var(--error, #ef4444) 12%, transparent); }
+        .agy-diag-list { display: flex; flex-direction: column; gap: 8px; }
+        .agy-diag-item { display: flex; gap: 10px; padding: 10px 12px; border: 0.5px solid var(--border); border-radius: 12px; background: var(--background); }
+        .agy-diag-ico { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; margin-top: 1px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+        .agy-diag-ico[data-status="ok"] { color: #fff; background: var(--success, #16a34a); }
+        .agy-diag-ico[data-status="warn"] { color: #fff; background: var(--warning, #d97706); }
+        .agy-diag-ico[data-status="error"] { color: #fff; background: var(--error, #ef4444); }
+        .agy-diag-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+        .agy-diag-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+        .agy-diag-label { font-weight: 600; font-size: 12.5px; }
+        .agy-diag-val { font-size: 12px; color: var(--foreground); font-weight: 500; }
+        .agy-diag-detail { font-size: 11.5px; color: var(--muted-foreground); line-height: 1.45; }
+        .agy-diag-fix { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; padding: 6px 9px; border-radius: 8px; background: color-mix(in srgb, var(--primary, #2563eb) 9%, transparent); font-size: 11.5px; line-height: 1.45; }
+        .agy-diag-prestage { display: flex; align-items: center; gap: 6px; padding: 7px 9px; border-radius: 8px; background: color-mix(in srgb, var(--success, #16a34a) 12%, transparent); color: var(--success, #16a34a); font-size: 11.5px; font-weight: 500; }
         .agy-ssh-colab-mark { display: inline-flex; flex: none; }
         .agy-ssh-steps { display: flex; flex-direction: column; gap: 14px; padding: 10px 18px 16px; }
         .agy-ssh-step { display: flex; gap: 10px; }
@@ -519,6 +543,7 @@
             currentHost: typeof res.currentHost === 'string' ? res.currentHost : currentSshHostFromWindow(),
             localOpen: res.localOpen !== false,
             localEmail: typeof res.localEmail === 'string' ? res.localEmail : '',
+            lastRecoveryAt: Number(res.lastRecoveryAt) || 0,
             tabs: Array.isArray(res.tabs) ? res.tabs : [],
             availableHosts: Array.isArray(res.availableHosts) ? res.availableHosts : [],
             colabUsage: res.colabUsage && Number.isFinite(res.colabUsage.balance) ? res.colabUsage : null,
@@ -582,6 +607,8 @@
       prepare: [1, 12, '检查服务器网络和环境', 'Checking the server network and environment'],
       serverDownload: [2, 28, '下载远端服务包', 'Downloading remote server'],
       serverUpload: [2, 42, '推送远端服务包', 'Uploading remote server'],
+      nodeDownload: [2, 46, '下载裁剪版 Node 22', 'Downloading trimmed Node 22'],
+      nodeUpload: [2, 51, '推送裁剪版 Node 22', 'Uploading trimmed Node 22'],
       connect: [2, 55, '连接服务器并启动远端服务', 'Connecting and starting the remote service'],
       window: [3, 75, '打开远端窗口', 'Opening the remote window'],
       sync: [4, 90, '检查并同步远端的 Antigravity Max', 'Checking and syncing Antigravity Max on the server'],
@@ -1440,6 +1467,12 @@
           (!(data.currentHost || currentSshHostFromWindow()) || tab.host === (data.currentHost || currentSshHostFromWindow())) && h('button', {
             type: 'button',
             className: 'agy-ssh-ctx-item',
+            'data-testid': 'agy-ssh-ctx-diagnose',
+            onClick: () => { onClose(); diagnoseHost = tab.host; emit(); }
+          }, uiText('一键体检…', 'Diagnose…')),
+          (!(data.currentHost || currentSshHostFromWindow()) || tab.host === (data.currentHost || currentSshHostFromWindow())) && h('button', {
+            type: 'button',
+            className: 'agy-ssh-ctx-item',
             'data-testid': 'agy-ssh-ctx-skills',
             onClick: () => { onClose(); openSkillSync(tab.host); }
           }, uiText('同步本机 Skill…', 'Sync local skills…')),
@@ -1538,27 +1571,32 @@
       const plan = issue === 'upgrade' ? upgradePlan(tab) : null;
       const badgeText = issue === 'account'
         ? uiText('账号不同', 'Account')
-        : plan.scope === 'max'
-          ? uiText('Max 可升级', 'Max update')
-          : plan.scope === 'server'
-            ? uiText('服务可升级', 'Server update')
-            : uiText('可升级', 'Update');
+        : issue === 'signin'
+          ? (tab.signInError ? uiText('登录失败', 'Sign-in failed') : uiText('未登录', 'Sign in'))
+          : plan.scope === 'max'
+            ? uiText('Max 可升级', 'Max update')
+            : plan.scope === 'server'
+              ? uiText('服务可升级', 'Server update')
+              : uiText('可升级', 'Update');
       const badgeTitle = issue === 'account'
         ? uiText('远端登录的 Google 账号和本机不同', 'The server is signed in to another Google account')
-        : plan.scope === 'max'
-          ? uiText(`远端 Antigravity Max (${tab.maxVersion}) 比本机 (${plan.localMax}) 旧，可单独更新且不重启远端服务`, `Remote Antigravity Max (${tab.maxVersion}) is behind local (${plan.localMax}); update without restarting the server`)
-          : plan.scope === 'server'
-            ? uiText(`远端 Antigravity 服务 (${tab.serverVersion}) 比本机 (${appVersion}) 旧`, `Remote Antigravity service (${tab.serverVersion}) is behind local (${appVersion})`)
-            : uiText('远端的 Antigravity 服务和 Max 均比本机旧', 'Both remote Antigravity service and Max are behind local');
+        : issue === 'signin'
+          ? (tab.signInError || uiText('远端尚未登录 Google，点开先测 37845 隧道再登录', 'Server is not signed in to Google yet; click to check tunnel & sign in'))
+          : plan.scope === 'max'
+            ? uiText(`远端 Antigravity Max (${tab.maxVersion}) 比本机 (${plan.localMax}) 旧，可单独更新且不重启远端服务`, `Remote Antigravity Max (${tab.maxVersion}) is behind local (${plan.localMax}); update without restarting the server`)
+            : plan.scope === 'server'
+              ? uiText(`远端 Antigravity 服务 (${tab.serverVersion}) 比本机 (${appVersion}) 旧`, `Remote Antigravity service (${tab.serverVersion}) is behind local (${appVersion})`)
+              : uiText('远端的 Antigravity 服务和 Max 均比本机旧', 'Both remote Antigravity service and Max are behind local');
       return h('button', {
         type: 'button',
         className: 'agy-ssh-badge',
         'data-kind': issue,
+        'data-err': issue === 'signin' && tab.signInError ? '' : undefined,
         'data-scope': plan ? plan.scope : undefined,
         'data-testid': 'agy-ssh-tab-badge',
         title: badgeTitle,
         onClick: ev => openCard(ev, tab.host, issue)
-      }, svg(issue === 'account' ? ICON.alert : ICON.up, 10, 2.6), badgeText);
+      }, svg(issue === 'account' || issue === 'signin' ? ICON.alert : ICON.up, 10, 2.6), badgeText);
     }
 
     function openCard(ev, host, kind) {
@@ -1584,6 +1622,11 @@
         const suffix = shown?.detail ? ` ${shown.detail}` : '';
         return [h('span', { key: 's' }, shown ? uiText(`${zh}${suffix}…（${seconds} 秒）`, `${en}${suffix}… (${seconds}s)`) : uiText('正在连接…', 'Connecting…'))];
       }
+      if (row.reconnecting) {
+        return [h('span', { key: 's' }, row.tunnelState === 'reconnecting'
+          ? uiText('37845 出口隧道重连中…', 'Reconnecting 37845 tunnel…')
+          : uiText('重连自愈中…', 'Reconnecting…'))];
+      }
       if (failedHost === row.host) return [h('span', { key: 's' }, uiText('连接失败，点这一行重试', 'Connection failed; click to retry'))];
       const job = skillSyncJobs.get(row.host);
       if (job) return [h('span', { key: 's' }, `Skill ${describeSkillSync(job, uiText).shortLabel}`)];
@@ -1598,8 +1641,13 @@
       }
       if (row.open) return [h('span', { key: 's' }, uiText('已连接', 'Connected'))];
       if (check && check.status !== 'online') {
+        const ageSec = Math.max(0, (Date.now() - (check.at || 0)) / 1000);
+        const staleOff = ageSec > 1800 || (data.lastRecoveryAt > 0 && (check.at || 0) < data.lastRecoveryAt);
+        if (staleOff && check.status === 'off') {
+          return [h('span', { key: 's' }, uiText(`未连接（上次离线于 ${ago(ageSec)}）`, `Not connected (offline ${ago(ageSec)})`))];
+        }
         const [, zh, en] = SERVER_STATUS[check.status] || SERVER_STATUS.error;
-        return [h('span', { key: 's' }, uiText(`${zh}（${ago((Date.now() - check.at) / 1000)}检测）`, `${en} (checked ${ago((Date.now() - check.at) / 1000)})`))];
+        return [h('span', { key: 's' }, uiText(`${zh}（${ago(ageSec)}检测）`, `${en} (checked ${ago(ageSec)})`))];
       }
       return [h('span', { key: 's' }, row.detail || uiText('未连接', 'Not connected'))];
     }
@@ -1607,7 +1655,7 @@
     function ServerRow({ row, index, curHost, inSwitcher = false, highlighted = false, onPick }) {
       const uiText = env.uiText;
       const current = row.local ? !curHost : curHost === row.host;
-      const busy = Boolean(row.connecting || switchingHost === row.host || (progress?.host === row.host && Date.now() - progress.startedAt < 300000));
+      const busy = Boolean(row.connecting || row.reconnecting || switchingHost === row.host || (progress?.host === row.host && Date.now() - progress.startedAt < 960000));
       const failed = failedHost === row.host && !busy;
       const off = !row.local && !row.open && !busy;
       const shown = busy && progress?.host === row.host ? progress : null;
@@ -1871,6 +1919,7 @@
             onClose: () => { contextMenu = null; emit(); }
           }),
           card && h(HostCard, { key: `${card.kind}:${card.host}`, info: card }),
+          diagnoseHost && h(DiagnoseDialog, { key: diagnoseHost, host: diagnoseHost, onClose: () => { diagnoseHost = null; emit(); } }),
           skillDialogHost && h(SkillSyncDialog, { key: skillDialogHost, host: skillDialogHost, onClose: () => { skillDialogHost = null; emit(); } }),
           skillPrompt && h(SkillPromptCard, { info: skillPrompt, onClose: () => { skillPrompt = null; emit(); } })
         ), doc.body)
@@ -1881,6 +1930,7 @@
     function HostCard({ info }) {
       const [working, setWorking] = R.useState(false);
       const [checkingVersion, setCheckingVersion] = R.useState(false);
+      const [signInProbe, setSignInProbe] = R.useState(null); // null | { loading, tunnel, signInError }
       const [error, setError] = R.useState('');
       const [gpu, setGpu] = R.useState(info.gpu || 'T4');
       const { uiText } = env;
@@ -1889,6 +1939,7 @@
       // Server windows may only act on themselves (same rule the host enforces).
       const canAct = !curHost || curHost === info.host;
       const isAccount = info.kind === 'account';
+      const isSignIn = info.kind === 'signin';
       const close = () => { card = null; emit(); };
       const refreshRemoteVersion = async () => {
         if (!tab.open || !canAct) return;
@@ -1903,6 +1954,21 @@
           setCheckingVersion(false);
         }
       };
+      const probeSignIn = async () => {
+        if (!tab.open || !canAct) return;
+        setSignInProbe(prev => ({ ...(prev || {}), loading: true }));
+        try {
+          const res = await env.request('sshTabs.checkSignIn', { host: info.host }, 25000);
+          setSignInProbe({ loading: false, tunnel: res?.tunnel || null, signInError: res?.signInError || '' });
+        } catch (err) {
+          setSignInProbe({ loading: false, tunnel: { ok: false, reason: err?.message || String(err) }, signInError: '' });
+        }
+      };
+      R.useEffect(() => {
+        if ((info.kind === 'signin' || info.kind === 'account') && tab.open && canAct) {
+          void probeSignIn();
+        }
+      }, [info.kind, info.host, tab.open, canAct]);
       R.useEffect(() => {
         if (info.kind !== 'upgrade' || !tab.open || !canAct) return;
         let cancelled = false;
@@ -1950,8 +2016,19 @@
             h('strong', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, color: 'var(--error, #ef4444)' } }, svg(ICON.alert, 14, 2.6), title),
             h('div', { style: { lineHeight: 1.5 } }, summary.replace(`连不上 ${info.host}：`, '')),
             detail.length > 0 && h('pre', { className: 'agy-ssh-card-detail' }, detail.join('\n')),
-            h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 6 } },
+            h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' } },
               h('button', { type: 'button', className: 'agy-ssh-btn-ghost', onClick: close }, uiText('知道了', 'Dismiss')),
+              info.host && (!curHost || curHost === info.host) && h('button', {
+                type: 'button',
+                className: 'agy-ssh-btn-ghost',
+                'data-testid': 'agy-ssh-error-diagnose',
+                onClick: () => {
+                  const host = info.host;
+                  close();
+                  diagnoseHost = host;
+                  emit();
+                }
+              }, uiText('一键体检', 'Diagnose')),
               h('button', {
                 type: 'button',
                 className: 'agy-ssh-pop-btn',
@@ -2170,23 +2247,80 @@
             : [uiText('关闭', 'Close'), close]
         };
       })();
-      const view = colabView || (isAccount ? {
-        title: uiText(`${info.host} 登录的是另一个账号`, `${info.host} is signed in to another account`),
-        rows: [[uiText('本机', 'Local'), maskEmail(data.localEmail) || '—'], [uiText('远端', 'Server'), maskEmail(tab.email) || '—']],
-        note: uiText('远端能用哪些模型由它登录的账号决定。点「在远端切换账号」会在那台服务器的窗口里打开 Google 登录，选本机这个账号即可；登录凭据不会被复制到服务器。',
-          'The models a server offers follow its signed-in account. "Sign in on server" opens Google sign-in in that server\'s window; pick your local account. Credentials are never copied to the server.'),
+      const tunnelSummary = (() => {
+        if (!signInProbe || signInProbe.loading) return uiText('正在探测 Google 登录网络…', 'Checking Google sign-in path…');
+        const t = signInProbe.tunnel;
+        if (!t) return '—';
+        if (t.directGoogle) return uiText('服务器直连 Google 正常', 'Direct Google access OK');
+        if (t.tunnelGoogle) return t.autoHealed
+          ? uiText('37845 隧道已自动修复并连通 Google', '37845 tunnel auto-healed & OK')
+          : uiText('37845 出口隧道连通 Google 正常', '37845 tunnel to Google OK');
+        return uiText('37845 隧道无法连通 Google', '37845 tunnel cannot reach Google');
+      })();
+      const lastSignInErr = tab.signInError || signInProbe?.signInError || '';
+      const triggerRelogin = async () => {
+        if (await act('sshTabs.relogin', { host: info.host }, 25000)) {
+          env.notify?.({
+            title: uiText('已打开 Google 登录', 'Google sign-in opened'),
+            message: data.localEmail
+              ? uiText(`已先确认 Google 通道畅通，请在浏览器里选择 ${maskEmail(data.localEmail)}`, `Sign-in path verified; pick ${maskEmail(data.localEmail)} in the browser`)
+              : uiText('已先确认 Google 通道畅通，请在浏览器里完成登录', 'Sign-in path verified; finish signing in in the browser')
+          });
+        }
+      };
+      const repairTunnelAndCheck = async () => {
+        setError('');
+        setWorking(true);
+        try {
+          const res = await env.request('sshServers.repairTunnel', { host: info.host }, 25000);
+          setSignInProbe({ loading: false, tunnel: res, signInError: '' });
+          if (!res?.ok || (!res.directGoogle && !res.tunnelGoogle)) {
+            setError(res?.reason || uiText('重建后仍无法连通 Google，请确认本机代理可用。', 'Still cannot reach Google after rebuilding tunnel; check local proxy.'));
+          }
+        } catch (err) {
+          setError(err?.message || String(err));
+        } finally {
+          setWorking(false);
+        }
+      };
+      const signInView = isSignIn && {
+        title: lastSignInErr
+          ? uiText(`${info.host} 的 Google 登录未完成`, `Google sign-in failed on ${info.host}`)
+          : uiText(`在 ${info.host} 上登录 Google`, `Sign in to Google on ${info.host}`),
+        rows: [
+          [uiText('登录通道', 'Network'), tunnelSummary],
+          [uiText('本机账号', 'Local'), maskEmail(data.localEmail) || '—']
+        ],
+        note: lastSignInErr
+          ? lastSignInErr
+          : (signInProbe?.tunnel?.reason
+            || uiText(
+              '点登录前会自动探测（必要时自动重建）37845 出口隧道，避免浏览器授权后回调失败。当前 Antigravity 客户端暂未开放跨机自动导入凭据，首次仍需在浏览器点一次确认。',
+              'Before opening Google, Max verifies (and auto-heals) the 37845 egress tunnel so the OAuth callback succeeds. Credentials are never copied automatically.'
+            )),
         primary: !canAct
           ? [uiText('切换过去', 'Switch there'), () => { close(); void handleSwitch(info.host, tab.configFile); }]
-          : [uiText('在远端切换账号', 'Sign in on server'), async () => {
-            if (await act('sshTabs.relogin', { host: info.host }, 15000)) {
-              env.notify?.({
-                title: uiText('已打开 Google 登录', 'Google sign-in opened'),
-                message: data.localEmail
-                  ? uiText(`请在浏览器里选择 ${maskEmail(data.localEmail)}`, `Pick ${maskEmail(data.localEmail)} in the browser`)
-                  : uiText('请在浏览器里选择本机使用的账号', 'Pick the account you use locally')
-              });
-            }
-          }],
+          : [working ? uiText('正在核对隧道并打开…', 'Checking tunnel…') : (lastSignInErr ? uiText('一键重发登录', 'Retry sign-in') : uiText('登录 Google 账号', 'Sign in with Google')), () => void triggerRelogin()],
+        extra: canAct && signInProbe && !signInProbe.loading && signInProbe.tunnel && !signInProbe.tunnel.ok
+          ? [uiText('重建 37845 隧道', 'Rebuild 37845 tunnel'), () => void repairTunnelAndCheck()]
+          : null,
+        secondary: [uiText('稍后', 'Later'), close]
+      };
+      const view = colabView || signInView || (isAccount ? {
+        title: uiText(`${info.host} 登录的是另一个账号`, `${info.host} is signed in to another account`),
+        rows: [
+          [uiText('本机', 'Local'), maskEmail(data.localEmail) || '—'],
+          [uiText('远端', 'Server'), maskEmail(tab.email) || '—'],
+          [uiText('登录通道', 'Network'), tunnelSummary]
+        ],
+        note: lastSignInErr || uiText('远端能用哪些模型由它登录的账号决定。点「在远端切换账号」会先确认 37845 通道畅通，再打开 Google 登录；登录凭据不会被复制到服务器。',
+          'The models a server offers follow its signed-in account. "Sign in on server" checks the 37845 tunnel first, then opens Google sign-in in that server\'s window. Credentials are never copied to the server.'),
+        primary: !canAct
+          ? [uiText('切换过去', 'Switch there'), () => { close(); void handleSwitch(info.host, tab.configFile); }]
+          : [working ? uiText('正在核对隧道…', 'Checking tunnel…') : (lastSignInErr ? uiText('一键重发登录', 'Retry sign-in') : uiText('在远端切换账号', 'Sign in on server')), () => void triggerRelogin()],
+        extra: canAct && signInProbe && !signInProbe.loading && signInProbe.tunnel && !signInProbe.tunnel.ok
+          ? [uiText('重建 37845 隧道', 'Rebuild 37845 tunnel'), () => void repairTunnelAndCheck()]
+          : null,
         secondary: [uiText('忽略这台', 'Ignore'), () => void act('sshTabs.ignoreAccount', { host: info.host, ignore: true }, 10000)]
       } : upgradeView);
       const { title, rows, note, primary, secondary, extra } = view;
@@ -2208,6 +2342,13 @@
           info.kind === 'upgrade' && checkingVersion && h('div', { className: 'agy-ssh-card-note', style: { display: 'flex', alignItems: 'center', gap: 6 } },
             h('span', { className: 'agy-ssh-tab-spinner' }),
             uiText('正在核对远端实时版本…', 'Checking live remote versions…')
+          ),
+          info.kind === 'upgrade' && plan.serverNeeds && tab.serverPrestaged && h('div', { className: 'agy-diag-prestage', 'data-testid': 'agy-ssh-prestaged-hint' },
+            '✓ ', uiText('新版服务端已在后台预传就绪，点升级只需约 2 秒切进程重启。', 'New server binary is pre-staged; upgrading only takes ~2s to switch.')
+          ),
+          info.kind === 'upgrade' && plan.serverNeeds && !tab.serverPrestaged && tab.serverPrestaging && h('div', { className: 'agy-ssh-card-note', style: { display: 'flex', alignItems: 'center', gap: 6 } },
+            h('span', { className: 'agy-ssh-tab-spinner' }),
+            uiText('正在后台增量预传新版服务端（不中断当前任务）…', 'Pre-staging the new server in the background…')
           ),
           h('div', { className: 'agy-ssh-card-note' }, note),
           !canAct && h('div', { className: 'agy-ssh-card-note' }, uiText('请在本机窗口或这台服务器自己的窗口里操作。', 'Act from the local window or this server\'s own window.')),
@@ -2448,10 +2589,113 @@
       );
     }
 
+    // One-click diagnostic report modal: SSH, Fake-IP, disk, 37845 Google tunnel, server & Node versions.
+    function DiagnoseDialog({ host, onClose }) {
+      const uiText = env.uiText;
+      const [report, setReport] = R.useState(null);
+      const [loadingDiag, setLoadingDiag] = R.useState(true);
+      const [busyAction, setBusyAction] = R.useState('');
+      const [errMsg, setErrMsg] = R.useState('');
+
+      const runDiagnose = async () => {
+        setLoadingDiag(true);
+        setErrMsg('');
+        try {
+          const res = await env.request('sshServers.diagnose', { host }, 30000);
+          setReport(res);
+        } catch (err) {
+          setErrMsg(err?.message || String(err));
+        } finally {
+          setLoadingDiag(false);
+        }
+      };
+
+      R.useEffect(() => { void runDiagnose(); }, [host]);
+
+      const runFix = async kind => {
+        setBusyAction(kind);
+        setErrMsg('');
+        try {
+          if (kind === 'repairTunnel') {
+            await env.request('sshServers.repairTunnel', { host }, 25000);
+          } else if (kind === 'recover') {
+            await env.request('sshTabs.recover', { reason: 'diagnose', force: true }, 25000);
+          }
+          await runDiagnose();
+        } catch (err) {
+          setErrMsg(err?.message || String(err));
+        } finally {
+          setBusyAction('');
+        }
+      };
+
+      const copyRule = text => {
+        void Promise.resolve(globalThis.navigator?.clipboard?.writeText?.(text))
+          .then(() => env.notify?.({ title: uiText('已复制分流规则', 'Rule copied'), message: text }))
+          .catch(() => {});
+      };
+
+      const icoGlyph = s => (s === 'ok' ? '✓' : s === 'warn' ? '!' : '✕');
+      return h('div', {
+        className: 'agy-ssh-dialog-mask',
+        'data-testid': 'agy-ssh-diagnose-dialog',
+        onMouseDown: ev => { if (ev.target === ev.currentTarget && !busyAction) onClose(); },
+        onKeyDown: ev => { if (ev.key === 'Escape' && !busyAction) onClose(); }
+      },
+        h('div', { className: 'agy-ssh-dialog agy-diag-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'agy-diag-title' },
+          h('div', { className: 'agy-ssh-dialog-head' },
+            h('div', null,
+              h('h2', { id: 'agy-diag-title', className: 'agy-ssh-dialog-title' }, uiText(`${host} 一键体检`, `Diagnose ${host}`)),
+              h('p', { className: 'agy-ssh-dialog-sub' }, loadingDiag
+                ? uiText('正在检查 SSH 连通性、Fake-IP 代理劫持、磁盘、37845 隧道与服务端版本…', 'Checking SSH, Fake-IP proxy hijacking, disk, 37845 tunnel and server versions…')
+                : report
+                  ? uiText(`用时 ${(report.durationMs / 1000).toFixed(1)} 秒，只读体检不改动服务器文件`, `Finished in ${(report.durationMs / 1000).toFixed(1)}s (read-only)`)
+                  : uiText('体检未完成', 'Diagnostic did not finish'))),
+            h('button', { type: 'button', className: 'agy-ssh-link-btn', style: { color: 'var(--muted-foreground)', fontSize: 16, lineHeight: 1 }, 'aria-label': uiText('关闭', 'Close'), disabled: Boolean(busyAction), onClick: onClose }, '×')),
+          h('div', { className: 'agy-diag-body' },
+            loadingDiag && h('div', { className: 'agy-ssh-card-note', style: { display: 'flex', alignItems: 'center', gap: 8, padding: '14px 4px' } },
+              h('span', { className: 'agy-ssh-tab-spinner' }),
+              uiText('体检进行中，通常需要 2 到 4 秒…', 'Running checks (usually 2–4 seconds)…')),
+            errMsg && h('div', { role: 'alert', style: { color: 'var(--error, #ef4444)', fontSize: 12 } }, errMsg),
+            !loadingDiag && report && h(R.Fragment, null,
+              h('div', { className: 'agy-diag-banner', 'data-overall': report.overall, 'data-testid': 'agy-diag-summary' },
+                h('span', null, icoGlyph(report.overall === 'healthy' ? 'ok' : report.overall)),
+                h('span', null, report.summary)),
+              h('div', { className: 'agy-diag-list' }, (report.items || []).map(item => h('div', { key: item.id, className: 'agy-diag-item', 'data-testid': `agy-diag-item-${item.id}`, 'data-status': item.status },
+                h('span', { className: 'agy-diag-ico', 'data-status': item.status, 'aria-hidden': true }, icoGlyph(item.status)),
+                h('div', { className: 'agy-diag-main' },
+                  h('div', { className: 'agy-diag-row' },
+                    h('span', { className: 'agy-diag-label' }, item.label),
+                    h('span', { className: 'agy-diag-val' }, item.value)),
+                  item.detail && h('div', { className: 'agy-diag-detail' }, item.detail),
+                  item.fix && h('div', { className: 'agy-diag-fix' },
+                    h('span', null, `${uiText('怎么修：', 'Fix: ')}${item.fix}`),
+                    item.copyText && h('button', { type: 'button', className: 'agy-ssh-link-btn', style: { flexShrink: 0 }, onClick: () => copyRule(item.copyText) }, uiText('复制规则', 'Copy rule')))))))
+            )),
+          h('div', { className: 'agy-ssh-dialog-foot', style: { alignItems: 'center' } },
+            report?.actions?.includes('repairTunnel') && h('button', {
+              type: 'button',
+              className: 'agy-ssh-btn-ghost',
+              'data-testid': 'agy-diag-repair-tunnel',
+              disabled: loadingDiag || Boolean(busyAction),
+              onClick: () => void runFix('repairTunnel')
+            }, busyAction === 'repairTunnel' ? uiText('重建中…', 'Rebuilding…') : uiText('重建 37845 隧道', 'Rebuild 37845 tunnel')),
+            report?.actions?.includes('recover') && h('button', {
+              type: 'button',
+              className: 'agy-ssh-btn-ghost',
+              'data-testid': 'agy-diag-recover',
+              disabled: loadingDiag || Boolean(busyAction),
+              onClick: () => void runFix('recover')
+            }, busyAction === 'recover' ? uiText('清理中…', 'Cleaning…') : uiText('清理僵死连接', 'Reset stale sockets')),
+            h('button', { type: 'button', className: 'agy-ssh-btn-ghost', disabled: loadingDiag || Boolean(busyAction), onClick: () => void runDiagnose() }, uiText('重新体检', 'Re-run')),
+            h('button', { type: 'button', className: 'agy-ssh-pop-btn', disabled: Boolean(busyAction), onClick: onClose }, uiText('完成', 'Done'))))
+      );
+    }
+
     // Server manager: status, GPUs and Antigravity tasks of every server, plus hide/notes/edit.
     const SERVER_STATUS = {
       online: ['open', '在线', 'Online'],
-      off: ['failed', '连不上', 'Unreachable'],
+      off: ['failed', '已关机 / 连不上', 'Off / Unreachable'],
       auth: ['failed', '登录被拒', 'Login refused'],
       hostkey: ['failed', '指纹变了', 'Host key changed'],
       error: ['failed', '检测出错', 'Check failed']
@@ -2645,6 +2889,7 @@
               }, uiText('一键安装 openssh-server', 'Install openssh-server')),
               !row.hidden && h('button', { type: 'button', className: 'agy-ssh-link-btn', onClick: () => void handleSwitch(row.host) }, row.open ? uiText('切换', 'Switch') : uiText('连接', 'Connect')),
               !row.hidden && h('button', { type: 'button', className: 'agy-ssh-link-btn', disabled: busy, onClick: () => void checkOne(row.host) }, busy ? uiText('检测中…', 'Checking…') : uiText('检测', 'Check')),
+              !row.hidden && h('button', { type: 'button', className: 'agy-ssh-link-btn', 'data-testid': 'agy-srv-diagnose', onClick: () => { diagnoseHost = row.host; emit(); } }, uiText('体检', 'Diagnose')),
               !row.hidden && (check?.status === 'online' || skillSyncJobs.has(row.host)) && (() => {
                 const sJob = skillSyncJobs.get(row.host);
                 const sLabel = sJob ? `Skill (${describeSkillSync(sJob, uiText).shortLabel})` : 'Skill';
@@ -2741,7 +2986,7 @@
     const onKeyDown = ev => {
       if (!enabled || !hydrated || ev.defaultPrevented || ev.isComposing || ev.repeat || ev.altKey || !(env.isMac ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey)) return;
       // A modal owns the keyboard until the user finishes or cancels it.
-      if (addDialogOpen || skillDialogHost || card || doc?.querySelector?.('[aria-modal="true"]')) return;
+      if (addDialogOpen || skillDialogHost || diagnoseHost || card || doc?.querySelector?.('[aria-modal="true"]')) return;
       if (ev.shiftKey && ev.code === 'KeyS') {
         ev.preventDefault();
         const rect = switcherRect ? null : (doc.querySelector('[data-testid="agy-ssh-current"]')?.getBoundingClientRect?.() || { left: 12, bottom: TOP - 6 });
@@ -2772,6 +3017,24 @@
       });
     };
     win?.addEventListener('focus', onWindowFocus);
+    let hiddenAt = 0;
+    const triggerRecover = reason => {
+      if (disposed || !enabled) return;
+      void env.request('sshTabs.recover', { reason }, 25000).then(() => refreshData()).catch(() => {});
+    };
+    const onOnline = () => triggerRecover('online');
+    const onVisibilityChange = () => {
+      if (doc?.visibilityState === 'hidden') {
+        hiddenAt = Date.now();
+      } else if (hiddenAt && Date.now() - hiddenAt > 30000) {
+        hiddenAt = 0;
+        triggerRecover('visibility');
+      } else {
+        hiddenAt = 0;
+      }
+    };
+    win?.addEventListener?.('online', onOnline);
+    doc?.addEventListener?.('visibilitychange', onVisibilityChange);
     // CPU and server numbers stay current while this window is on screen.
     const refreshTimer = setInterval(() => { if (enabled && doc?.visibilityState !== 'hidden') void refreshData(); }, 15000);
     globalThis.__agySshTabsRefresh = () => { void refreshData(); };
@@ -2886,6 +3149,7 @@
         managerOpen = null;
         switcherRect = null;
         skillDialogHost = null;
+        diagnoseHost = null;
         skillPrompt = null;
         contextMenu = null;
         card = null;
@@ -2915,6 +3179,8 @@
       skillSyncErrors.clear();
       skillSyncDoneListeners.clear();
       win?.removeEventListener('focus', onWindowFocus);
+      win?.removeEventListener?.('online', onOnline);
+      doc?.removeEventListener?.('visibilitychange', onVisibilityChange);
       clearInterval(refreshTimer);
       doc?.removeEventListener?.('keydown', onKeyDown, true);
       try { overlayRoot?.unmount?.(); } catch {}

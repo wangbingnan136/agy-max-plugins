@@ -114,11 +114,32 @@ export function startEgressProxy({
 }
 
 // One `ssh -R` per host, kept alive while wanted; the Antigravity server on the host reaches Google through it.
-export function createEgressTunnels({ sshArgsFor, localPort, remotePort = REMOTE_EGRESS_PORT, ssh = 'ssh', spawn = spawnProcess, setTimer = setTimeout }) {
-  const tunnels = new Map(); // host -> { child, wanted, delay }
+export function createEgressTunnels({
+  sshArgsFor,
+  localPort,
+  remotePort = REMOTE_EGRESS_PORT,
+  ssh = 'ssh',
+  spawn = spawnProcess,
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+  onChange = () => {}
+}) {
+  const tunnels = new Map(); // host -> { child, wanted, delay, timer, startedAt, gen }
+  const notify = (host, state) => { try { onChange(host, state); } catch {} };
+
+  function clearPendingTimer(entry) {
+    if (entry?.timer) {
+      try { clearTimer(entry.timer); } catch {}
+      entry.timer = null;
+    }
+  }
+
   function start(host) {
     const entry = tunnels.get(host);
     if (!entry?.wanted || entry.child) return;
+    clearPendingTimer(entry);
+    const gen = (entry.gen || 0) + 1;
+    entry.gen = gen;
     // Dedicated -N -R process: never ride a shared ControlMaster socket that exits independently.
     const args = ['-N', '-T', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=15',
       '-o', 'ServerAliveCountMax=3', '-o', 'StrictHostKeyChecking=yes', '-o', 'ControlMaster=no', '-o', 'ControlPath=none',
@@ -126,23 +147,82 @@ export function createEgressTunnels({ sshArgsFor, localPort, remotePort = REMOTE
     const child = spawn(ssh, args, { stdio: 'ignore', windowsHide: true });
     entry.child = child;
     entry.startedAt = Date.now();
+    notify(host, 'up');
     child.once('error', () => {});
     child.once('exit', () => {
+      if (entry.gen !== gen) return;
       entry.child = null;
-      if (!entry.wanted) return;
+      if (!entry.wanted) { notify(host, 'off'); return; }
+      notify(host, 'reconnecting');
       entry.delay = Date.now() - entry.startedAt > 60000 ? 2000 : Math.min((entry.delay || 1000) * 2, 60000);
-      setTimer(() => start(host), entry.delay);
+      entry.timer = setTimer(() => {
+        entry.timer = null;
+        start(host);
+      }, entry.delay);
+      entry.timer?.unref?.();
     });
   }
+
+  function restart(host) {
+    let entry = tunnels.get(host);
+    if (!entry) {
+      entry = { child: null, wanted: true, delay: 0, timer: null, startedAt: 0, gen: 0 };
+      tunnels.set(host, entry);
+    }
+    entry.wanted = true;
+    entry.delay = 0;
+    clearPendingTimer(entry);
+    entry.gen = (entry.gen || 0) + 1;
+    const old = entry.child;
+    entry.child = null;
+    try { old?.kill?.(); } catch {}
+    start(host);
+  }
+
   return {
     ensure(host) {
-      if (!tunnels.has(host)) tunnels.set(host, { child: null, wanted: true, delay: 0 });
-      tunnels.get(host).wanted = true;
+      if (!tunnels.has(host)) tunnels.set(host, { child: null, wanted: true, delay: 0, timer: null, startedAt: 0, gen: 0 });
+      const entry = tunnels.get(host);
+      entry.wanted = true;
       start(host);
     },
+    restart,
+    restartAll() {
+      const restarted = [];
+      for (const [host, entry] of tunnels.entries()) {
+        if (!entry.wanted) continue;
+        restart(host);
+        restarted.push(host);
+      }
+      return restarted;
+    },
+    wantedHosts: () => [...tunnels.entries()].filter(([, entry]) => entry.wanted).map(([host]) => host),
     active: host => Boolean(tunnels.get(host)?.child),
+    state: host => {
+      const entry = tunnels.get(host);
+      if (!entry?.wanted) return 'off';
+      return entry.child ? 'up' : 'reconnecting';
+    },
+    stop(host) {
+      const entry = tunnels.get(host);
+      if (!entry) return;
+      entry.wanted = false;
+      clearPendingTimer(entry);
+      entry.gen = (entry.gen || 0) + 1;
+      try { entry.child?.kill?.(); } catch {}
+      entry.child = null;
+      tunnels.delete(host);
+      notify(host, 'off');
+    },
     stopAll() {
-      for (const entry of tunnels.values()) { entry.wanted = false; entry.child?.kill(); }
+      for (const [host, entry] of tunnels.entries()) {
+        entry.wanted = false;
+        clearPendingTimer(entry);
+        entry.gen = (entry.gen || 0) + 1;
+        try { entry.child?.kill?.(); } catch {}
+        entry.child = null;
+        notify(host, 'off');
+      }
       tunnels.clear();
     }
   };

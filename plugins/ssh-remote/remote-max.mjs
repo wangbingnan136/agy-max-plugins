@@ -161,7 +161,7 @@ async function remoteRuntime(mode, expectedVersion, payloadB64) {
   }
 }
 
-// Runs with plain `sh` before Node is guaranteed on the host. Args: <egress port> <prepare|restart|node> [serverVersion].
+// Runs with plain `sh` before Node is guaranteed on the host. Args: <egress port> <prepare|restart|node|check_egress> [serverVersion].
 export const REMOTE_PREP_SCRIPT = String.raw`set -u
 port=$1; action=$2; ver=${'${'}3:-}
 dir="$HOME/.gemini/antigravity"; mkdir -p "$dir"
@@ -213,6 +213,31 @@ if [ "$action" = restart ]; then
   for p in $(ls_pids); do stale "$p" && kill -TERM "$p" 2>/dev/null; done
   i=0; while [ $i -lt 20 ]; do left=0; for p in $(ls_pids); do stale "$p" && left=1; done; [ $left = 0 ] && break; sleep 0.5; i=$((i+1)); done
   echo "AGY_MAX_PREP={\"restarted\":true}"; exit 0
+fi
+if [ "$action" = check_egress ]; then
+  np=0; needs_proxy && np=1
+  tl=0; listening "$port" && tl=1
+  dg=0; tg=0; th=""
+  if command -v curl >/dev/null 2>&1; then
+    curl -s -o /dev/null -m 4 --noproxy '*' https://oauth2.googleapis.com/ && dg=1
+    if [ $tl = 1 ]; then
+      th=$(curl -s -o /dev/null -m 6 -x "$proxy" -w '%{http_code}' https://oauth2.googleapis.com/ 2>/dev/null || true)
+      case "$th" in [1-5][0-9][0-9]) tg=1 ;; *) th="" ;; esac
+    fi
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -T 4 --no-proxy -O /dev/null https://oauth2.googleapis.com/ 2>/dev/null; rc=$?; { [ $rc -eq 0 ] || [ $rc -eq 8 ]; } && dg=1
+    if [ $tl = 1 ]; then
+      https_proxy=$proxy wget -q -T 6 -O /dev/null https://oauth2.googleapis.com/ 2>/dev/null; rc=$?; { [ $rc -eq 0 ] || [ $rc -eq 8 ]; } && tg=1
+    fi
+  fi
+  running=0; stale_count=0; cred_import=0
+  for p in $(ls_pids); do
+    running=$((running+1))
+    stale "$p" && stale_count=$((stale_count+1))
+    tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -q '^ANTIGRAVITY_ENABLE_CREDENTIAL_IMPORT=1$' && cred_import=1
+  done
+  echo "AGY_MAX_PREP={\"directGoogle\":$dg,\"tunnelListening\":$tl,\"tunnelGoogle\":$tg,\"tunnelHttp\":\"$th\",\"needsProxy\":$np,\"running\":$running,\"stale\":$stale_count,\"credImport\":$cred_import}"
+  exit 0
 fi
 if [ "$action" = node ]; then
   done_node() { if [ -x "$nodedir/bin/node" ]; then needs_proxy && write_env 1 || write_env 0; fi; echo "AGY_MAX_PREP={\"node\":\"$1\"${'${'}2:-}}"; exit 0; }
@@ -399,6 +424,7 @@ export function createRemoteMaxInstaller({
     finally { if (pending.get(host) === task) pending.delete(host); }
   }
   syncRemoteMax.prepare = prepare;
+  syncRemoteMax.checkEgress = host => prepare(host, 'check_egress');
   syncRemoteMax.status = host => run(host, 'status');
   syncRemoteMax.probe = host => run(host, 'probe', null, { port: 0 }, SERVER_PROBE_SCRIPT);
   return syncRemoteMax;

@@ -1,4 +1,5 @@
 import { lstatSync, readFileSync, unlinkSync } from 'node:fs';
+import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createSshTabsStore, createWindowRelay, listLocalSshConfigHosts, readRecentAppSshHosts } from './window-relay.mjs';
@@ -6,6 +7,8 @@ import { createCpuMeter, createServerStore, parseServerProbe, probeFailure } fro
 import { createSkillSync } from './skills.mjs';
 import { createEgressTunnels, startEgressProxy } from './remote-egress.mjs';
 import { createServerCache } from './server-cache.mjs';
+import { createNodeCache } from './node-cache.mjs';
+import { createServerDiagnoser } from './diagnose.mjs';
 import { createSshMux } from './ssh-mux.mjs';
 import { installSshKey, markSshConfig, probeHostKey } from './ssh-key.mjs';
 import { createColab, findColabCli, renderColabSshConfig } from './colab.mjs';
@@ -128,10 +131,16 @@ export async function registerModule(bus, ctx) {
     return [...(port ? ['-p', port] : []), ...(configFile ? ['-F', configFile] : []), '--', destination];
   };
   let egress = null;
+  let relayRef = null;
+  const recoveringHosts = new Set();
+  let lastRecoveryAt = 0;
   const tunnels = createEgressTunnels({
     sshArgsFor: sshTargetArgs,
     localPort: () => egress.port,
-    ssh: process.env.ANTIGRAVITY_SSH_BIN || (process.platform === 'win32' ? 'ssh.exe' : 'ssh')
+    ssh: process.env.ANTIGRAVITY_SSH_BIN || (process.platform === 'win32' ? 'ssh.exe' : 'ssh'),
+    onChange: () => {
+      if (!signal.aborted) relayRef?.broadcastRefresh();
+    }
   });
   const stopTunnels = () => tunnels.stopAll();
   process.once('exit', stopTunnels);
@@ -140,8 +149,14 @@ export async function registerModule(bus, ctx) {
     stopTunnels();
     egress?.close();
   });
+  const ensureEgressReady = async () => {
+    egress ||= await startEgressProxy({ home: ctx.home, dataDir: ctx.dataDir });
+    if (signal.aborted) { egress.close(); signal.throwIfAborted(); }
+    return egress;
+  };
+  const cacheDir = join(ctx.dataDir, 'ssh-server-cache');
   const serverCache = createServerCache({
-    cacheDir: join(ctx.dataDir, 'ssh-server-cache'),
+    cacheDir,
     dataDir: ctx.dataDir,
     home: ctx.home,
     platform: ctx.platform ?? process.platform,
@@ -151,12 +166,32 @@ export async function registerModule(bus, ctx) {
     isMuxDisabled,
     onLog: message => ctx.log?.(message)
   });
+  const nodeCache = createNodeCache({
+    cacheDir,
+    dataDir: ctx.dataDir,
+    home: ctx.home,
+    platform: ctx.platform ?? process.platform,
+    sshArgsFor: sshTargetArgs,
+    configOf,
+    sshMux,
+    isMuxDisabled,
+    onLog: message => ctx.log?.(message)
+  });
+  const diagnoser = createServerDiagnoser({
+    targetOf: parseSshTarget,
+    configOf,
+    sshMux,
+    isMuxDisabled,
+    localVersion: () => serverCache.localVersion(),
+    tunnelStateOf: host => tunnels.state(host),
+    execute: ctx.sshExecute,
+    platform: ctx.platform ?? process.platform
+  });
   const prepareRemote = async host => {
     const prep = await installRemoteMax.prepare(host, 'prepare', serverCache.localVersion());
     signal.throwIfAborted();
     if (prep.google === 0) {
-      egress ||= await startEgressProxy({ home: ctx.home, dataDir: ctx.dataDir });
-      if (signal.aborted) { egress.close(); signal.throwIfAborted(); }
+      await ensureEgressReady();
       const fresh = !tunnels.active(host);
       tunnels.ensure(host);
       // ExitOnForwardFailure ends the tunnel at once if the port is taken; give it a moment to come up.
@@ -179,13 +214,158 @@ export async function registerModule(bus, ctx) {
         signal,
         onProgress: ev => {
           if (ev.phase === 'downloading') reportProgress(host, 'serverDownload', formatMbProgress(ev.bytes, ev.totalBytes));
-          else if (ev.phase === 'uploading') reportProgress(host, 'serverUpload', formatMbProgress(ev.uploadedBytes, ev.totalBytes));
+          else if (ev.phase === 'uploading') reportProgress(host, 'serverUpload', `${ev.delta ? '增量 ' : ''}${formatMbProgress(ev.uploadedBytes, ev.totalBytes)}`);
         }
       });
     } catch (error) {
       ctx.log?.(`远端服务预推送未完成，将交由原生连接处理 (${host}): ${String(error?.message || error).split('\n')[0]}`);
     }
   };
+  const ensureRemoteNode = async (host, prep) => {
+    const arch = prep?.arch;
+    if (prep?.hasNode !== 0 || (arch !== 'x64' && arch !== 'arm64')) return;
+    try {
+      await nodeCache.pushToHost(host, arch, {
+        signal,
+        onProgress: ev => {
+          if (ev.phase === 'downloading') reportProgress(host, 'nodeDownload', formatMbProgress(ev.bytes, ev.totalBytes));
+          else if (ev.phase === 'uploading') reportProgress(host, 'nodeUpload', formatMbProgress(ev.uploadedBytes, ev.totalBytes));
+        }
+      });
+    } catch (error) {
+      ctx.log?.(`远端 Node 22 预推送未完成，将交由远端安装处理 (${host}): ${String(error?.message || error).split('\n')[0]}`);
+    }
+  };
+  // Pre-stages a newer Antigravity server binary (using rsync delta when available) while the old server stays running.
+  const prestageRemoteServer = async (host, version, { background = true } = {}) => {
+    const targetVer = version || serverCache.localVersion();
+    if (!targetVer || signal.aborted) return null;
+    const prep = await installRemoteMax.prepare(host, 'prepare', targetVer).catch(() => null);
+    const arch = prep?.arch;
+    if (!prep || (arch !== 'x64' && arch !== 'arm64')) return null;
+    if (prep.hasServer === 1) return { installed: true, already: true };
+    return serverCache.pushToHost(host, targetVer, arch, {
+      signal,
+      preferDelta: true,
+      onProgress: background ? undefined : ev => {
+        if (ev.phase === 'downloading') reportProgress(host, 'serverDownload', formatMbProgress(ev.bytes, ev.totalBytes));
+        else if (ev.phase === 'uploading') reportProgress(host, 'serverUpload', `${ev.delta ? '增量 ' : ''}${formatMbProgress(ev.uploadedBytes, ev.totalBytes)}`);
+      }
+    });
+  };
+  // Verifies Google OAuth reachability (direct or via 37845 egress tunnel), auto-healing the tunnel once when needed.
+  const verifySignInTunnel = async (host, { repair = true } = {}) => {
+    let check = await installRemoteMax.checkEgress(host).catch(() => null);
+    if (!check) {
+      return { ok: false, reason: `无法连上 ${host} 检查 Google 登录网络，请先确认 SSH 连接正常。`, autoHealed: false };
+    }
+    let autoHealed = false;
+    if (check.directGoogle === 0 && check.tunnelGoogle === 0 && repair) {
+      await ensureEgressReady();
+      tunnels.restart(host);
+      await new Promise(resolve => setTimeout(resolve, 2200));
+      const retried = await installRemoteMax.checkEgress(host).catch(() => null);
+      if (retried) {
+        check = retried;
+        autoHealed = retried.tunnelGoogle === 1;
+      }
+    }
+    const reachable = check.directGoogle === 1 || check.tunnelGoogle === 1;
+    const staleProxy = check.directGoogle === 0 && check.running > 0 && check.stale > 0;
+    const reason = !reachable
+      ? '37845 出口隧道无法连通 Google（oauth2.googleapis.com），请确认本机可以访问 Google 后点「重建 37845 隧道」再试。'
+      : staleProxy
+        ? '37845 出口隧道已通，但当前远端服务启动时没有加载代理环境，建议先重新连接一次再登录。'
+        : '';
+    return {
+      ok: reachable,
+      directGoogle: check.directGoogle === 1,
+      tunnelListening: check.tunnelListening === 1,
+      tunnelGoogle: check.tunnelGoogle === 1,
+      tunnelHttp: check.tunnelHttp || '',
+      staleProxy,
+      credImport: check.credImport === 1,
+      autoHealed,
+      reason
+    };
+  };
+  const repairHostTunnel = async host => {
+    await ensureEgressReady();
+    sshMux.drop(host, { configFile: configOf(host)?.configFile || '' });
+    tunnels.restart(host);
+    await new Promise(resolve => setTimeout(resolve, 2200));
+    const check = await verifySignInTunnel(host, { repair: false });
+    relayRef?.broadcastRefresh();
+    return { ok: true, host, ...check };
+  };
+  // Sleep/wake & network-switch self-healing: purge zombie ControlMaster sockets, respawn -R 37845 tunnels, refresh open hosts.
+  let recoveryInFlight = null;
+  const recoverConnections = async (reason = 'manual', { force = false } = {}) => {
+    if (signal.aborted) return { ok: false, skipped: true };
+    if (recoveryInFlight) return recoveryInFlight;
+    if (!force && Date.now() - lastRecoveryAt < 12000) return { ok: true, skipped: true, lastRecoveryAt };
+    const openHosts = [...new Set((ctx.hubWindows?.list() || []).map(win => win.sshHost).filter(Boolean))];
+    const wantedTunnels = tunnels.wantedHosts();
+    if (!force && !openHosts.length && !wantedTunnels.length) {
+      lastRecoveryAt = Date.now();
+      return { ok: true, recovered: [], tunnelsRestarted: [], lastRecoveryAt };
+    }
+    recoveryInFlight = (async () => {
+      lastRecoveryAt = Date.now();
+      ctx.log?.(`触发 SSH 连接无感自愈 (${reason})：清理复用套接字并重建 ${wantedTunnels.length} 条出口隧道`);
+      sshMux.closeAll();
+      const tunnelsRestarted = tunnels.restartAll();
+      const targets = [...new Set([...openHosts, ...tunnelsRestarted])];
+      for (const h of targets) recoveringHosts.add(h);
+      relayRef?.broadcastRefresh();
+      try {
+        if (targets.length) await new Promise(resolve => setTimeout(resolve, 1200));
+        if (signal.aborted) return { ok: false, aborted: true };
+        const serverRows = listServers();
+        const manual = new Set(serverRows.filter(row => row.manualOnly).map(row => row.host));
+        await Promise.all(openHosts.filter(h => !manual.has(h)).map(h => checkServer(h).catch(() => null)));
+        return { ok: true, reason, recovered: targets, tunnelsRestarted, lastRecoveryAt };
+      } finally {
+        for (const h of targets) recoveringHosts.delete(h);
+        if (!signal.aborted) relayRef?.broadcastRefresh();
+        recoveryInFlight = null;
+      }
+    })();
+    return recoveryInFlight;
+  };
+  const netFingerprint = () => {
+    try {
+      const ifaces = networkInterfaces();
+      const parts = [];
+      for (const [name, addrs] of Object.entries(ifaces)) {
+        for (const item of addrs || []) {
+          if (item.internal) continue;
+          parts.push(`${name}:${item.family}:${item.address}`);
+        }
+      }
+      return parts.sort().join('|');
+    } catch {
+      return '';
+    }
+  };
+  let lastWakeTick = Date.now();
+  let lastNetFp = netFingerprint();
+  const wakeTimer = setInterval(() => {
+    if (signal.aborted) return;
+    const now = Date.now();
+    const gap = now - lastWakeTick;
+    lastWakeTick = now;
+    const fp = netFingerprint();
+    const netChanged = Boolean(fp && lastNetFp && fp !== lastNetFp);
+    lastNetFp = fp || lastNetFp;
+    if (gap > 25000) {
+      void recoverConnections('wake').catch(() => {});
+    } else if (netChanged) {
+      void recoverConnections('network-change').catch(() => {});
+    }
+  }, 10000);
+  wakeTimer.unref?.();
+  bus.onUnload('ssh-remote', () => clearInterval(wakeTimer));
   const tabsStore = createSshTabsStore({ filePath: join(ctx.dataDir, 'ssh-tabs.json') });
   // The window the user is looking at changes mid-connection (source, then the new server window), so tell all of them.
   let currentProgress = null;
@@ -211,11 +391,19 @@ export async function registerModule(bus, ctx) {
     checkRemoteStatus: host => installRemoteMax.status(host),
     prepareRemote,
     ensureRemoteServer,
+    ensureRemoteNode,
+    prestageRemoteServer,
+    localServerVersion: () => serverCache.localVersion(),
+    verifySignInTunnel,
+    recoveringHosts: () => [...recoveringHosts],
+    tunnelStateOf: host => tunnels.state(host),
+    lastRecoveryAt: () => lastRecoveryAt,
     restartStaleServer: host => installRemoteMax.prepare(host, 'restart'),
     colab,
     wslHosts,
     onProgress: reportProgress
   });
+  relayRef = relay;
 
   // Compute-unit balance for the Colab tabs, refreshed while a Colab window is open.
   let colabUsage = null;
@@ -331,11 +519,15 @@ export async function registerModule(bus, ctx) {
     if (request.method === 'sshTabs.pin') {
       return relay.pinTab(request.host || '', request.pinned !== false);
     }
-    if (request.method === 'sshTabs.upgrade' || request.method === 'sshTabs.relogin' || request.method === 'sshTabs.checkVersion') {
+    if (request.method === 'sshTabs.upgrade' || request.method === 'sshTabs.relogin' || request.method === 'sshTabs.checkVersion' || request.method === 'sshTabs.checkSignIn') {
       if (rpcCtx.sshKind === 'ssh' && (!callerHost || callerHost !== request.host)) throw Error('只能从本机窗口或该服务器自己的窗口操作');
       if (request.method === 'sshTabs.upgrade') return relay.upgrade(request.host, sourceTargetId, { scope: request.scope });
       if (request.method === 'sshTabs.checkVersion') return relay.checkVersion(request.host, { force: request.force === true });
+      if (request.method === 'sshTabs.checkSignIn') return relay.checkSignIn(request.host);
       return relay.relogin(request.host);
+    }
+    if (request.method === 'sshTabs.recover') {
+      return recoverConnections(String(request.reason || 'client'), { force: request.force === true });
     }
     if (request.method === 'sshTabs.ignoreAccount') {
       return relay.ignoreAccount(request.host || '', request.ignore !== false);
@@ -577,6 +769,13 @@ export async function registerModule(bus, ctx) {
   });
 
   bus.registerRpc('ssh-remote', 'sshServers.', async (request, rpcCtx) => {
+    const callerHost = rpcCtx.sshKind === 'ssh' ? (await rpcCtx.resolveHost()) || '' : '';
+    if (request.method === 'sshServers.diagnose' || request.method === 'sshServers.repairTunnel') {
+      const host = knownServer(request.host);
+      if (rpcCtx.sshKind === 'ssh' && callerHost !== host) throw Error('只能在本机窗口或该服务器自己的窗口操作');
+      if (request.method === 'sshServers.repairTunnel') return repairHostTunnel(host);
+      return diagnoser.diagnose(host);
+    }
     if (rpcCtx.sshKind === 'ssh') throw Error('请在本机窗口管理服务器');
     if (request.method === 'sshServers.list') return { ok: true, servers: listServers({ refreshWsl: true }) };
     if (request.method === 'sshServers.check') {
