@@ -119,15 +119,24 @@
           box-sizing: border-box;
           display: flex;
           align-items: center;
-          gap: 2px;
+          gap: 3px;
           min-width: 0;
-          padding: 0 8px;
-          background: linear-gradient(var(--secondary), var(--secondary)), var(--background);
-          border-bottom: 1px solid var(--border);
+          padding: 0 10px;
+          background: color-mix(in srgb, var(--background) 78%, transparent);
+          -webkit-backdrop-filter: blur(24px) saturate(180%);
+          backdrop-filter: blur(24px) saturate(180%);
+          border-bottom: 0.5px solid var(--border);
           color: var(--foreground);
           -webkit-app-region: drag;
           app-region: drag;
           user-select: none;
+        }
+        @media (prefers-reduced-transparency: reduce) {
+          .agy-ssh-strip, .agy-ssh-popover, .agy-ssh-dialog, .agy-ssh-ctx-menu {
+            -webkit-backdrop-filter: none !important;
+            backdrop-filter: none !important;
+            background: var(--card, var(--background)) !important;
+          }
         }
         .agy-ssh-strip[data-mac="true"] { padding-left: 84px; }
         /* Windows/Linux: the strip is a drag region, so it must end before the native caption buttons or it eats their clicks (#98).
@@ -149,9 +158,9 @@
           align-items: center;
           gap: 6px;
           height: 28px;
-          padding: 0 10px;
+          padding: 0 11px;
           border: 0;
-          border-radius: 7px;
+          border-radius: 999px;
           background: transparent;
           color: var(--muted-foreground);
           font: inherit;
@@ -161,32 +170,32 @@
           cursor: pointer;
           white-space: nowrap;
           flex-shrink: 0;
-          transition: background 110ms ease, color 110ms ease;
+          transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
         }
         .agy-ssh-tab:hover:not(:disabled) {
-          background: color-mix(in srgb, var(--background) 58%, transparent);
+          background: color-mix(in srgb, var(--foreground) 7%, transparent);
           color: var(--foreground);
         }
         .agy-ssh-tab[data-active="true"] {
-          background: var(--background);
+          background: var(--card, var(--background));
           color: var(--foreground);
           font-weight: 600;
-          box-shadow: 0 0 0 1px var(--border), 0 1px 2px rgba(0, 0, 0, 0.06);
+          box-shadow: 0 0 0 0.5px var(--border), 0 1px 3px rgba(0, 0, 0, 0.08);
         }
         .agy-ssh-tab:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
         .agy-ssh-tab-add {
           gap: 5px;
           height: 26px;
           margin-left: 4px;
-          padding-inline: 10px;
+          padding-inline: 11px;
           color: var(--primary);
           font-weight: 600;
-          background: color-mix(in srgb, var(--primary) 10%, transparent);
-          box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 30%, transparent);
+          background: color-mix(in srgb, var(--primary) 12%, transparent);
+          box-shadow: none;
         }
-        .agy-ssh-tab-add:hover:not(:disabled) { color: var(--primary); background: color-mix(in srgb, var(--primary) 17%, transparent); }
-        .agy-ssh-tab-group { display: inline-flex; align-items: center; flex: none; border-radius: 7px; }
-        .agy-ssh-tab-group:has(> .agy-ssh-tab[data-active="true"]) { background: var(--background); box-shadow: 0 0 0 1px var(--border), 0 1px 2px rgba(0, 0, 0, 0.06); }
+        .agy-ssh-tab-add:hover:not(:disabled) { color: var(--primary); background: color-mix(in srgb, var(--primary) 18%, transparent); }
+        .agy-ssh-tab-group { display: inline-flex; align-items: center; flex: none; border-radius: 999px; }
+        .agy-ssh-tab-group:has(> .agy-ssh-tab[data-active="true"]) { background: var(--card, var(--background)); box-shadow: 0 0 0 0.5px var(--border), 0 1px 3px rgba(0, 0, 0, 0.08); }
         .agy-ssh-tab-group > .agy-ssh-tab[data-active="true"] { box-shadow: none; }
         .agy-ssh-tab-group > .agy-ssh-tab { padding-right: 4px; }
         .agy-ssh-tab-name { max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
@@ -318,49 +327,52 @@
         .agy-ssh-popover {
           position: fixed;
           z-index: 2147482601;
-          width: min(340px, 92vw);
-          border-radius: 12px;
-          border: 1px solid var(--border);
-          background: var(--popover, var(--card, var(--background)));
-          -webkit-backdrop-filter: blur(18px);
-          backdrop-filter: blur(18px);
+          width: min(350px, 92vw);
+          border-radius: 18px;
+          border: 0.5px solid var(--border);
+          background: color-mix(in srgb, var(--popover, var(--card, var(--background))) 86%, transparent);
+          -webkit-backdrop-filter: blur(24px) saturate(180%);
+          backdrop-filter: blur(24px) saturate(180%);
           color: var(--foreground);
-          box-shadow: 0 14px 38px rgba(0, 0, 0, 0.24);
-          padding: 10px;
+          box-shadow: 0 18px 48px rgba(0, 0, 0, 0.2);
+          padding: 12px;
           display: flex;
           flex-direction: column;
-          gap: 8px;
+          gap: 10px;
           font-size: 12.5px;
           -webkit-app-region: no-drag;
           app-region: no-drag;
         }
         .agy-ssh-pop-input {
           width: 100%;
-          height: 31px;
-          padding: 0 9px;
-          border-radius: 7px;
-          border: 1px solid var(--border);
-          background: var(--background);
+          height: 34px;
+          padding: 0 11px;
+          border-radius: 10px;
+          border: 0;
+          background: color-mix(in srgb, var(--secondary) 75%, transparent);
           color: var(--foreground);
           font: inherit;
-          font-size: 12px;
+          font-size: 12.5px;
           outline: none;
         }
-        .agy-ssh-pop-input:focus { border-color: var(--primary); }
+        .agy-ssh-pop-input:focus { box-shadow: inset 0 0 0 2px var(--primary); background: var(--background); }
         .agy-ssh-pop-btn {
-          height: 31px;
-          padding: 0 11px;
-          border-radius: 7px;
-          border: 1px solid var(--primary);
+          height: 34px;
+          padding: 0 13px;
+          border-radius: 10px;
+          border: 0;
           background: var(--primary);
-          color: var(--primary-foreground);
+          color: var(--primary-foreground, #ffffff);
           font: inherit;
-          font-size: 12px;
-          font-weight: 500;
+          font-size: 12.5px;
+          font-weight: 600;
           cursor: pointer;
           white-space: nowrap;
+          transition: opacity 140ms ease, transform 120ms ease;
         }
-        .agy-ssh-pop-btn:disabled { opacity: 0.5; cursor: default; }
+        .agy-ssh-pop-btn:hover:not(:disabled) { opacity: 0.9; }
+        .agy-ssh-pop-btn:active:not(:disabled) { transform: scale(0.97); }
+        .agy-ssh-pop-btn:disabled { opacity: 0.45; cursor: default; }
         .agy-ssh-host-list {
           display: flex;
           flex-direction: column;
@@ -411,19 +423,17 @@
           width: min(560px, 94vw);
           max-height: 92vh;
           overflow-y: auto;
-          border-radius: 14px;
-          border: 1px solid var(--border);
-          background: var(--popover, var(--card, var(--background)));
-          -webkit-backdrop-filter: blur(18px);
-          backdrop-filter: blur(18px);
+          border-radius: 22px;
+          border: 0.5px solid var(--border);
+          background: var(--card, var(--background));
           color: var(--foreground);
-          box-shadow: 0 24px 64px rgba(0, 0, 0, 0.32);
+          box-shadow: 0 24px 64px rgba(0, 0, 0, 0.28);
           font-size: 12.5px;
         }
-        .agy-ssh-dialog-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px 18px 4px; }
-        .agy-ssh-dialog-title { margin: 0; font-size: 15px; font-weight: 600; }
+        .agy-ssh-dialog-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 18px 20px 6px; }
+        .agy-ssh-dialog-title { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
         .agy-ssh-dialog-sub { margin: 3px 0 0; color: var(--muted-foreground); font-size: 12px; }
-        .agy-ssh-dialog-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 14px; padding: 12px 18px 16px; }
+        .agy-ssh-dialog-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 14px; padding: 12px 20px 18px; }
         .agy-ssh-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
         .agy-ssh-dialog .agy-ssh-pop-input { box-sizing: border-box; }
         .agy-ssh-field[data-wide] { grid-column: 1 / -1; }
@@ -431,30 +441,33 @@
         .agy-ssh-field-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
         .agy-ssh-hint { color: var(--muted-foreground); font-size: 11.5px; }
         .agy-ssh-host-port { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) 92px; gap: 14px; }
-        .agy-ssh-seg { display: inline-flex; padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--background); }
+        .agy-ssh-seg { display: inline-flex; padding: 3px; border: 0; border-radius: 10px; background: color-mix(in srgb, var(--secondary) 75%, transparent); gap: 2px; }
         .agy-ssh-seg > button {
-          height: 26px;
+          height: 28px;
           padding: 0 14px;
           border: 0;
-          border-radius: 6px;
-          background: transparent;
-          color: var(--foreground);
-          font: inherit;
-          font-size: 12px;
-          cursor: pointer;
-        }
-        .agy-ssh-seg > button[aria-checked="true"] { background: var(--primary); color: var(--primary-foreground); }
-        .agy-ssh-seg > button:focus-visible, .agy-ssh-link-btn:focus-visible, .agy-ssh-btn-ghost:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
-        .agy-ssh-dialog-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--border); }
-        .agy-ssh-btn-ghost {
-          height: 31px;
-          padding: 0 13px;
           border-radius: 7px;
-          border: 1px solid var(--border);
-          background: var(--secondary);
+          background: transparent;
+          color: var(--muted-foreground);
+          font: inherit;
+          font-size: 12.5px;
+          font-weight: 500;
+          cursor: pointer;
+          transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+        }
+        .agy-ssh-seg > button[aria-checked="true"] { background: var(--background); color: var(--foreground); font-weight: 600; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
+        .agy-ssh-seg > button:focus-visible, .agy-ssh-link-btn:focus-visible, .agy-ssh-btn-ghost:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+        .agy-ssh-dialog-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 20px; border-top: 0.5px solid var(--border); }
+        .agy-ssh-btn-ghost {
+          height: 34px;
+          padding: 0 14px;
+          border-radius: 10px;
+          border: 0;
+          background: color-mix(in srgb, var(--secondary) 80%, transparent);
           color: var(--foreground);
           font: inherit;
-          font-size: 12px;
+          font-size: 12.5px;
+          font-weight: 500;
           cursor: pointer;
           white-space: nowrap;
         }
@@ -462,19 +475,19 @@
         .agy-ssh-ctx-menu {
           position: fixed;
           z-index: 2147482650;
-          min-width: 196px;
-          padding: 4px;
-          border-radius: 10px;
-          border: 1px solid var(--border);
-          background: var(--popover, var(--card, var(--background)));
-          -webkit-backdrop-filter: blur(18px);
-          backdrop-filter: blur(18px);
+          min-width: 200px;
+          padding: 5px;
+          border-radius: 14px;
+          border: 0.5px solid var(--border);
+          background: color-mix(in srgb, var(--popover, var(--card, var(--background))) 86%, transparent);
+          -webkit-backdrop-filter: blur(24px) saturate(180%);
+          backdrop-filter: blur(24px) saturate(180%);
           color: var(--foreground);
-          box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
+          box-shadow: 0 16px 40px rgba(0, 0, 0, 0.22);
           display: flex;
           flex-direction: column;
           gap: 1px;
-          font-size: 12px;
+          font-size: 12.5px;
           -webkit-app-region: no-drag;
           app-region: no-drag;
         }
@@ -484,25 +497,25 @@
           justify-content: space-between;
           gap: 8px;
           width: 100%;
-          padding: 6px 9px;
+          padding: 7px 10px;
           border: 0;
-          border-radius: 6px;
+          border-radius: 8px;
           background: transparent;
           color: var(--foreground);
           font: inherit;
-          font-size: 12px;
+          font-size: 12.5px;
           text-align: left;
           cursor: pointer;
         }
-        .agy-ssh-ctx-item:hover:not(:disabled) { background: var(--secondary); }
+        .agy-ssh-ctx-item:hover:not(:disabled) { background: color-mix(in srgb, var(--foreground) 7%, transparent); }
         .agy-ssh-ctx-item:disabled { opacity: 0.45; cursor: default; }
-        .agy-ssh-ctx-danger { color: var(--error, #ef4444); }
+        .agy-ssh-ctx-danger { color: color-mix(in srgb, var(--error, #ef4444) 82%, var(--foreground)); }
         .agy-skill-dialog { width: min(680px, 94vw); }
-        .agy-skill-body { display: flex; flex-direction: column; gap: 8px; padding: 10px 18px 14px; }
+        .agy-skill-body { display: flex; flex-direction: column; gap: 10px; padding: 12px 20px 16px; }
         .agy-skill-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-        .agy-skill-tools .agy-ssh-pop-input { flex: 1 1 180px; width: auto; height: 29px; box-sizing: border-box; }
-        .agy-skill-list { max-height: min(52vh, 460px); overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; }
-        .agy-skill-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto auto; gap: 4px 10px; align-items: center; padding: 7px 10px; border-bottom: 1px solid var(--border); cursor: pointer; }
+        .agy-skill-tools .agy-ssh-pop-input { flex: 1 1 180px; width: auto; height: 32px; box-sizing: border-box; }
+        .agy-skill-list { max-height: min(52vh, 460px); overflow-y: auto; border: 0.5px solid var(--border); border-radius: 14px; background: var(--background); }
+        .agy-skill-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto auto; gap: 4px 10px; align-items: center; padding: 9px 12px; border-bottom: 0.5px solid var(--border); cursor: pointer; }
         .agy-skill-row:last-child { border-bottom: 0; }
         .agy-skill-row:hover { background: color-mix(in srgb, var(--foreground) 5%, transparent); }
         .agy-skill-row input { margin: 0; accent-color: var(--primary); }
@@ -510,19 +523,19 @@
         .agy-skill-desc { grid-column: 2 / -1; color: var(--muted-foreground); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .agy-skill-size { color: var(--muted-foreground); font-size: 11px; white-space: nowrap; }
         .agy-skill-size[data-big] { color: var(--warning, #ac830b); font-weight: 600; }
-        .agy-skill-progress { display: flex; flex-direction: column; gap: 6px; padding: 9px 11px; border-radius: 9px; background: color-mix(in srgb, var(--primary, #3b82f6) 10%, transparent); border: 1px solid color-mix(in srgb, var(--primary, #3b82f6) 26%, transparent); font-size: 12px; }
-        .agy-skill-progress-head { display: flex; align-items: center; gap: 7px; color: var(--primary, #3b82f6); font-weight: 500; }
-        .agy-skill-progress-track { height: 5px; border-radius: 999px; background: color-mix(in srgb, var(--primary, #3b82f6) 18%, transparent); overflow: hidden; }
-        .agy-skill-progress-fill { height: 100%; border-radius: 999px; background: var(--primary, #3b82f6); transition: width 0.25s ease; }
-        .agy-ssh-chip[data-state="different"] { color: var(--warning, #ac830b); background: color-mix(in srgb, var(--warning, #ac830b) 14%, transparent); }
-        .agy-srv-panel { width: min(560px, 94vw); max-height: calc(100vh - ${STRIP_H + 24}px); overflow-y: auto; box-sizing: border-box; padding: 12px; gap: 10px; }
-        .agy-srv-panel-head { display: flex; align-items: center; justify-content: space-between; font-size: 13.5px; }
-        .agy-srv { display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; color: var(--foreground); }
+        .agy-skill-progress { display: flex; flex-direction: column; gap: 6px; padding: 10px 13px; border-radius: 12px; background: color-mix(in srgb, var(--primary, #0071ec) 10%, transparent); border: 0; font-size: 12px; }
+        .agy-skill-progress-head { display: flex; align-items: center; gap: 7px; color: var(--primary); font-weight: 600; }
+        .agy-skill-progress-track { height: 5px; border-radius: 999px; background: color-mix(in srgb, var(--primary, #0071ec) 18%, transparent); overflow: hidden; }
+        .agy-skill-progress-fill { height: 100%; border-radius: 999px; background: var(--primary, #0071ec); transition: width 0.25s ease; }
+        .agy-ssh-chip[data-state="different"] { color: color-mix(in srgb, var(--warning, #ff9500) 80%, var(--foreground)); background: color-mix(in srgb, var(--warning, #ff9500) 15%, transparent); }
+        .agy-srv-panel { width: min(580px, 94vw); max-height: calc(100vh - ${STRIP_H + 24}px); overflow-y: auto; box-sizing: border-box; padding: 16px; gap: 12px; }
+        .agy-srv-panel-head { display: flex; align-items: center; justify-content: space-between; font-size: 14.5px; }
+        .agy-srv { display: flex; flex-direction: column; gap: 10px; font-size: 12.5px; color: var(--foreground); }
         .agy-srv-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-        .agy-srv-bar .agy-ssh-pop-input { flex: 1 1 160px; width: auto; height: 29px; box-sizing: border-box; }
-        .agy-srv-bar .agy-ssh-pop-btn, .agy-srv-bar .agy-ssh-btn-ghost { height: 29px; }
+        .agy-srv-bar .agy-ssh-pop-input { flex: 1 1 160px; width: auto; height: 32px; box-sizing: border-box; }
+        .agy-srv-bar .agy-ssh-pop-btn, .agy-srv-bar .agy-ssh-btn-ghost { height: 32px; }
         .agy-srv-note { color: var(--muted-foreground); font-size: 11.5px; line-height: 1.5; }
-        .agy-srv-row { display: flex; flex-direction: column; gap: 4px; padding: 9px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--card, var(--background)); }
+        .agy-srv-row { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border: 0.5px solid var(--border); border-radius: 14px; background: var(--card, var(--background)); }
         .agy-srv-row[data-dim] { opacity: 0.62; }
         .agy-srv-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
         .agy-srv-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -127,13 +127,13 @@
           will-change:auto;
         }
         .agy-mem-dock-pill{
-          display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 7px;border-radius:6px;
-          border:1px solid color-mix(in srgb,var(--agy-orb-accent,#10b981) 42%,var(--border,#3f3f46));
-          background:color-mix(in srgb,var(--agy-orb-accent,#10b981) 12%,transparent);
+          display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border-radius:999px;
+          border:0;
+          background:color-mix(in srgb,var(--agy-orb-accent,#34c759) 14%,transparent);
           color:var(--foreground);font:inherit;font-size:12px;font-variant-numeric:tabular-nums;cursor:pointer;
           transition:background-color 140ms ease,transform 120ms ease;
         }
-        .agy-mem-dock-pill:hover{background:color-mix(in srgb,var(--agy-orb-accent,#10b981) 20%,transparent)}
+        .agy-mem-dock-pill:hover{background:color-mix(in srgb,var(--agy-orb-accent,#34c759) 22%,transparent)}
         .agy-mem-dock-pill:active{transform:scale(.96)}
       `;
       doc.head.appendChild(styleEl);
@@ -570,10 +570,10 @@
         h('div', { className: 'pt-grid2', 'data-testid': 'agy-memory-breakdown-grid' },
           ...breakdownCards.map(item => {
             const pct = totalMb > 0 ? Math.min(100, Math.round((item.mb / totalMb) * 100)) : 0;
-            return h('section', { key: item.key, className: 'pt-card', style: { padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 8 } },
+            return h('section', { key: item.key, className: 'pt-card', style: { padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: 9 } },
               h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 } },
-                h('span', { style: { fontSize: 13, fontWeight: 600 } }, item.title),
-                h('span', { className: 'tabular-nums', style: { fontSize: 15, fontWeight: 600 } }, formatMemDetail(item.mb))),
+                h('span', { style: { fontSize: 13.5, fontWeight: 600 } }, item.title),
+                h('span', { className: 'tabular-nums', style: { fontSize: 15.5, fontWeight: 600 } }, formatMemDetail(item.mb))),
               h('div', { className: 'pt-bar' },
                 h('span', { className: 'pt-fill', style: { width: `${pct}%`, background: item.color } })),
               h('div', { className: 'pt-muted' }, item.desc));
@@ -597,7 +597,7 @@
                   h('td', { className: 'tabular-nums' }, String(o.pid)),
                   h('td', { className: 'pt-muted' }, o.label),
                   h('td', { className: 'tabular-nums pt-muted' }, o.etime || '-'),
-                  h('td', { className: 'numeric tabular-nums', style: { color: '#ef4444', fontWeight: 600 } }, formatMemDetail(o.rssMb)))))))),
+                  h('td', { className: 'numeric tabular-nums', style: { color: 'var(--pt-error-text, var(--error))', fontWeight: 600 } }, formatMemDetail(o.rssMb)))))))),
 
         // 4. Top Active Processes Table
         card(
