@@ -663,3 +663,121 @@ test('provision installs Max only once the window is on its host, and says when 
     f.clean();
   }
 });
+
+test('server manager opens on the local window and reports a missing or disabled handler', async t => {
+  const f = makeTempFixture();
+  t.after(f.clean);
+  let opened = false;
+  const calls = [];
+  const relay = createWindowRelay({
+    hubWindows: {
+      list: () => [{ targetId: 'local', sshKind: 'local' }, { targetId: 'remote', sshHost: 'gpu' }],
+      cdpSend: async () => ({}),
+      evalIn: async (id, expr) => {
+        if (expr.includes('__agyOpenServerManager')) { calls.push([id, expr]); return opened; }
+      }
+    },
+    tabsStore: createSshTabsStore({ filePath: f.tabsFile }),
+    validateDestination: validateSshDestination, home: f.home, userDataDir: f.userDataDir
+  });
+  const open = () => relay.switchTo({ sourceTargetId: 'remote', callerHost: 'gpu', openManager: 'hidden' });
+  await assert.rejects(open(), /尚未就绪/);
+  opened = true;
+  assert.equal((await open()).ok, true);
+  assert.deepEqual(calls.at(-1), ['local', 'globalThis.__agyOpenServerManager?.("hidden")']);
+});
+
+test('sidebar shares one probe with the manager, skips paid or ambiguous hosts, and limits status to visible rows', async t => {
+  const { registerModule } = await import('../plugins/ssh-remote/service.mjs');
+  const f = makeTempFixture();
+  t.after(f.clean);
+  const handlers = new Map(), hooks = new Map(), unload = [];
+  const calls = [], broadcasts = [];
+  const aliases = ['gpu', 'paid', 'custom', 'recent', 'secret'];
+  writeFileSync(join(f.home, '.ssh/config'), 'Host gpu\nHost paid\n ProxyCommand paid-machine\nHost custom\nHost secret\n');
+  writeFileSync(join(f.userDataDir, 'ssh_windows.json'), JSON.stringify({ windows: [{ host: 'custom' }, { host: 'recent' }] }));
+  writeFileSync(join(f.userDataDir, 'app_storage.json'), JSON.stringify({ 'ssh.recentConnections': [{ host: 'custom', configFile: '/custom' }] }));
+  writeFileSync(join(f.root, 'ssh-servers.json'), JSON.stringify({
+    hidden: ['secret', 'deleted'], checks: { deleted: { status: 'online' }, paid: { status: 'off', message: 'private' } }
+  }));
+  const windows = aliases.map(host => ({ targetId: host, sshKind: 'ssh', sshHost: host })).filter(w => w.sshHost !== 'secret');
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  await registerModule({
+    registerRpc: (_, prefix, fn) => handlers.set(prefix, fn),
+    on: (event, _, fn) => hooks.set(event, fn),
+    onUnload: (_, fn) => unload.push(fn)
+  }, {
+    home: f.home, userDataDir: f.userDataDir, dataDir: f.root, pluginRoot: CORE_DIR,
+    settings: { get: () => ({}) },
+    hubWindows: {
+      list: () => windows,
+      evalIn: async (_, expr) => { if (expr.includes('__agySshTabsRefresh')) broadcasts.push(expr); }
+    },
+    sshExecute: async (_, args) => {
+      calls.push(args.at(-2));
+      await pending;
+      const encoded = Buffer.from('OK\nGPU,A100,70,100,1000\nMEM,2000,500\n').toString('base64');
+      return { stdout: 'AGY_MAX_PREP=' + JSON.stringify(encoded) };
+    }
+  });
+  t.after(() => unload.forEach(fn => fn()));
+  const local = { sshKind: 'local', resolveHost: async () => '' };
+  const list = () => handlers.get('sshTabs.')({ method: 'sshTabs.list' }, local);
+  const check = (host, automatic) => handlers.get('sshServers.')({ method: 'sshServers.check', host, automatic }, local);
+  assert.deepEqual(hooks.get('window.purge')(['other']), ['other', 'agy-ssh-servers-collapsed']);
+  await Promise.all([list(), list()]);
+  const manual = check('gpu', false);
+  finish();
+  await manual;
+  await Promise.all(aliases.map(host => check(host, true)));
+  const snapshot = await list();
+  assert.deepEqual(calls, ['gpu']);
+  assert.ok(broadcasts.length);
+  assert.equal(snapshot.hiddenCount, 1);
+  assert.equal(snapshot.checks.gpu.gpuUtil, 70);
+  assert.equal(snapshot.checks.gpu.memPct, 75);
+  assert.equal(snapshot.checks.paid.message, undefined);
+  assert.equal(snapshot.checks.deleted, undefined);
+  assert.equal(parseSshConfigHosts('Host *\n ProxyCommand paid\nHost gpu')[0].proxyCommand, true);
+  assert.equal(parseSshConfigHosts('Include hosts/*.conf\nHost gpu')[0].proxyCommand, true);
+});
+
+test('provision retries loading windows and runs again after a server change or a reused port', async t => {
+  const { registerModule } = await import('../plugins/ssh-remote/service.mjs');
+  const f = makeTempFixture();
+  t.after(f.clean);
+  const hooks = new Map(), unload = [];
+  const win = { targetId: 'one', sshHost: 'training', sshKind: 'ssh', origin: 'http://localhost:4000' };
+  let ready = false, installs = 0;
+  await registerModule({
+    registerRpc() {}, on: (event, _, fn) => hooks.set(event, fn), onUnload: (_, fn) => unload.push(fn)
+  }, {
+    home: f.home, userDataDir: f.userDataDir, dataDir: f.root, pluginRoot: CORE_DIR,
+    settings: { get: () => ({}) }, skillSync: { status: async () => ({ skills: [] }) },
+    hubWindows: {
+      list: () => [win],
+      evalIn: async (_, expr) => ready && expr.includes('getState') ? win.sshHost : null
+    },
+    sshExecute: async (_, args) => {
+      if (args.at(-1).startsWith('sh -s --')) return { stdout: 'AGY_MAX_PREP={"node":"system","google":1}' };
+      installs++;
+      return { stdout: 'AGY_MAX_REMOTE={"version":"1.6.1","enabled":true}' };
+    }
+  });
+  t.after(() => unload.forEach(fn => fn()));
+  const changed = async () => { hooks.get('hubWindows.changed')(); await new Promise(resolve => setImmediate(resolve)); };
+  await changed();
+  assert.equal(installs, 0);
+  ready = true;
+  await changed();
+  await changed();
+  assert.equal(installs, 1);
+  win.origin = 'http://localhost:5000';
+  await changed();
+  win.origin = 'http://localhost:4000';
+  await changed();
+  win.sshHost = 'another';
+  await changed();
+  assert.equal(installs, 4);
+});

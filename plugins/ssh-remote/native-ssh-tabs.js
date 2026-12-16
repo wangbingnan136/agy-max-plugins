@@ -1505,7 +1505,9 @@
       closePopups();
       // The manager's requests are refused from server windows, so it opens in the local window.
       if (data.currentHost || currentSshHostFromWindow()) {
-        void env.request('sshTabs.switch', { host: '', openManager: hidden ? 'hidden' : 'list' }, 90000).catch(() => {});
+        void env.request('sshTabs.switch', { host: '', openManager: hidden ? 'hidden' : 'list' }, 90000).catch(error => {
+          env.notify?.({ title: env.uiText('无法打开本机服务器管理页', 'Could not open the local server manager'), message: error.message });
+        });
       } else {
         managerOpen = { hidden };
       }
@@ -2486,10 +2488,10 @@
         } catch (err) { if (live.current.mounted) setLoadError(err?.message || String(err)); }
       };
       const patchRow = (host, patch) => setRows(prev => prev?.map(row => row.host === host ? { ...row, ...patch } : row));
-      const checkOne = async host => {
+      const checkOne = async (host, automatic = false, batchCheck = false) => {
         setChecking(prev => new Set(prev).add(host));
         try {
-          const res = await env.request('sshServers.check', { host }, 45000);
+          const res = await env.request('sshServers.check', { host, automatic, batchCheck }, 45000);
           if (live.current.mounted) patchRow(host, { check: res.check });
         } catch (err) {
           if (live.current.mounted) patchRow(host, { check: { status: 'error', message: err?.message || String(err), at: Date.now() } });
@@ -2505,7 +2507,7 @@
         const queue = [...hosts];
         const worker = async () => {
           while (queue.length && live.current.mounted) {
-            await checkOne(queue.shift());
+            await checkOne(queue.shift(), quiet, true);
             done++;
             if (!quiet && live.current.mounted) setBatch({ done, total: hosts.length });
           }
@@ -2522,7 +2524,7 @@
         const timer = setInterval(() => {
           const online = (live.current.rows || []).filter(row => !row.hidden && !row.manualOnly && row.check?.status === 'online').map(row => row.host);
           void checkMany(online, { quiet: true });
-        }, 60000);
+        }, 300000);
         return () => { live.current.mounted = false; clearInterval(timer); };
       }, []);
 
@@ -2597,7 +2599,7 @@
           ? (row.wsl
             ? uiText('未检测（本机 WSL，点「检测」或「连接」时自动配置 SSH 通道）', 'Not checked (local WSL; SSH bridge is set up on Check or Connect)')
             : row.manualOnly
-              ? uiText('未检测（经 ProxyCommand 连接，可能开机计费，只在你点「检测」时才连）', 'Not checked (uses a ProxyCommand that may start a paid machine; checked only on request)')
+              ? uiText('未检测（可能使用代理或自定义配置，只在你点「检测」时才连）', 'Not checked (possible proxy or custom configuration; checked only on request)')
               : uiText('未检测', 'Not checked'))
           : uiText(`${zh}，${age}检测`, `${en}, checked ${age}`);
         const running = check?.convs?.filter(conv => conv.state === 'running').length || 0;
@@ -2690,8 +2692,8 @@
           )
         ),
         h('div', { className: 'agy-srv-note' }, uiText(
-          '「检测」只读：一次 SSH 看在线状态、GPU、内存、磁盘和最近 5 个 Antigravity 对话，不改服务器上的东西。用 ProxyCommand 连接的（比如 Colab）不参与「检测全部」，免得开机计费。隐藏只影响 Max 的列表。',
-          '"Check" is read-only: one SSH call for status, GPUs, memory, disks and the latest 5 Antigravity conversations. Servers behind a ProxyCommand (e.g. Colab) are skipped by "Check all" so no paid machine starts. Hiding only affects Max\'s lists.')),
+          '「检测」只读：一次 SSH 看在线状态、GPU、内存、磁盘和最近 5 个 Antigravity 对话，不改服务器上的东西。Colab、使用代理或配置来源不明的服务器只支持单独检测，以免自动开机计费。隐藏只影响 Max 的列表。',
+          '"Check" is read-only: one SSH call for status, GPUs, memory, disks and the latest 5 Antigravity conversations. Check Colab, proxied servers and unknown configurations individually to avoid starting paid machines. Hiding only affects Max\'s lists.')),
         shown.length ? h('div', { className: 'agy-srv-list' }, shown.map(renderRow)) : h('div', { className: 'agy-srv-note' }, showHidden ? uiText('没有隐藏的服务器。', 'No hidden servers.') : uiText('没有匹配的服务器。', 'No matching servers.'))
       );
     }
@@ -2821,7 +2823,13 @@
       });
       emit();
     };
-    globalThis.__agyOpenServerManager = mode => { closePopups(); managerOpen = { hidden: mode === 'hidden' }; emit(); };
+    globalThis.__agyOpenServerManager = mode => {
+      if (!enabled || disposed || data.currentHost || currentSshHostFromWindow()) return false;
+      closePopups();
+      managerOpen = { hidden: mode === 'hidden' };
+      emit();
+      return true;
+    };
     globalThis.__agySshTabsProgress = update => setProgress(String(update?.host || ''), String(update?.stage || ''));
     globalThis.__agySshCleanupWarning = message => env.notify?.({
       title: env.uiText('SSH 卸载保留了部分数据', 'Some SSH data was kept during uninstall'), message

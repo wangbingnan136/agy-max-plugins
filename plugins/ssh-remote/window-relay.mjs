@@ -40,6 +40,9 @@ export function writeJsonAtomic(filePath, data) {
 export function parseSshConfigHosts(content = '') {
   const lines = String(content || '').split(/\r?\n/);
   const hosts = [];
+  // Includes, conditional blocks and wildcard proxies can affect more than one alias.
+  // Leave ambiguous configurations to explicit checks instead of starting a paid proxy.
+  let indirectProxy = false;
   let current = null;
   const flush = () => {
     if (current && current.aliases.length) {
@@ -63,6 +66,8 @@ export function parseSshConfigHosts(content = '') {
     if (!m) continue;
     const key = m[1].toLowerCase();
     const val = m[2].trim().replace(/^"(.*)"$/, '$1');
+    if (key === 'include' || (key === 'proxycommand' && !/^none$/i.test(val)
+      && (!current || current.aliases.some(alias => /[*?!]/.test(alias))))) indirectProxy = true;
     if (key === 'host') {
       flush();
       current = { aliases: val.split(/\s+/).filter(Boolean), hostName: '', user: '', port: 0, proxyCommand: false };
@@ -94,7 +99,7 @@ export function parseSshConfigHosts(content = '') {
       proxyCommand: prev.proxyCommand || item.proxyCommand
     } : item);
   }
-  return [...merged.values()].map(({ hostName, port, ...item }) => ({ ...item, host: hostName || item.alias, port: port || 22 }));
+  return [...merged.values()].map(({ hostName, port, ...item }) => ({ ...item, host: hostName || item.alias, port: port || 22, proxyCommand: indirectProxy || item.proxyCommand }));
 }
 
 export function listLocalSshConfigHosts({ home = homedir() } = {}) {
@@ -113,7 +118,11 @@ export function readRecentAppSshHosts(userDataDir) {
   const seen = new Set();
   const pushHost = (host, configFile = '') => {
     const h = typeof host === 'string' ? host.trim() : '';
-    if (!h || h.length > 255 || seen.has(h)) return;
+    if (!h || h.length > 255) return;
+    if (seen.has(h)) {
+      if (typeof configFile === 'string' && configFile.trim()) out.find(row => row.host === h).configFile ||= configFile.trim();
+      return;
+    }
     seen.add(h);
     out.push({
       host: h,
@@ -372,7 +381,8 @@ export function createWindowRelay({
     const wslHostMap = new Map((wslHosts?.describe() || []).filter(item => !configAliases.has(item.alias)).map(item => [item.alias, item]));
     const runningHosts = [...colabHosts.values()].filter(host => host.running).map(host => host.alias);
     // A running Colab host needs a shutdown button even after its window closes.
-    const visibleSaved = saved.filter(t => t.pinned || openHosts.has(t.host) || connectingHosts.has(t.host) || colabHosts.get(t.host)?.running);
+    const hidden = new Set(hiddenHosts());
+    const visibleSaved = saved.filter(t => (t.pinned && !hidden.has(t.host)) || openHosts.has(t.host) || connectingHosts.has(t.host) || colabHosts.get(t.host)?.running);
     const seen = new Set(visibleSaved.map(t => t.host));
     for (const h of [...connectingHosts, ...runningHosts]) {
       if (!seen.has(h)) {
@@ -401,7 +411,6 @@ export function createWindowRelay({
       };
     });
 
-    const hidden = new Set(hiddenHosts());
     const recentHosts = readRecentAppSshHosts(userDataDir);
     const candidateMap = new Map();
     for (const r of recentHosts) {
@@ -455,7 +464,7 @@ export function createWindowRelay({
       localEmail: (localWin && emails.get(localWin.targetId)) || '',
       tabs,
       availableHosts: [...candidateMap.values()].filter(item => item.open || !hidden.has(item.host)),
-      hiddenCount: hidden.size
+      hiddenCount: [...hidden].filter(host => candidateMap.has(host)).length
     };
   }
 
@@ -505,7 +514,11 @@ export function createWindowRelay({
       if (localWin) {
         await hubWindows.cdpSend(localWin.targetId, 'Page.bringToFront').catch(() => {});
         // A server window asked for the server manager, which only the local window may run.
-        if (openManager) await hubWindows.evalIn(localWin.targetId, `globalThis.__agyOpenServerManager?.(${JSON.stringify(openManager === 'hidden' ? 'hidden' : 'list')})`).catch(() => {});
+        if (openManager) {
+          const mode = openManager === 'hidden' ? 'hidden' : 'list';
+          const opened = await hubWindows.evalIn(localWin.targetId, `globalThis.__agyOpenServerManager?.(${JSON.stringify(mode)})`);
+          if (!opened) throw Error('本机服务器管理页尚未就绪，请稍后重试');
+        }
       }
       if (!localWin) throw Error('未找到本机窗口');
       broadcastRefresh();

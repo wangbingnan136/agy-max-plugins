@@ -56,6 +56,7 @@ export async function registerModule(bus, ctx) {
   });
   bus.onUnload('ssh-remote', () => { void remoteBridge.close(); });
   // A window is remote when its own SSH bootstrap says so; the core never parses SSH titles itself.
+  bus.on('window.purge', 'ssh-remote', (keys = []) => [...keys, 'agy-ssh-servers-collapsed']);
   bus.on('window.classify', 'ssh-remote', async (current, { probe, evaluate }) => {
     const value = await evaluate(`(async()=>{let host='';const ssh=globalThis.sshRemote;if(ssh?.kind==='ssh'&&typeof ssh.getState==='function'){try{const st=await ssh.getState();if(typeof st?.currentHost==='string')host=st.currentHost.trim();}catch{}}return{kind:ssh?.kind||'',host};})()`).catch(() => null);
     const host = String(value?.host || '').trim() || parseSshWindowTitle(probe?.title || '');
@@ -82,6 +83,7 @@ export async function registerModule(bus, ctx) {
   };
   let installedBundle;
   const installRemoteMax = createRemoteMaxInstaller({
+    execute: ctx.sshExecute,
     targetOf: parseSshTarget,
     configOf,
     installedBundle: () => {
@@ -217,17 +219,22 @@ export async function registerModule(bus, ctx) {
 
   // Keyed by window and server address: native Reconnect reuses the window, while a new server
   // (a fresh Colab runtime, a restarted service) listens on another port and needs Max again.
-  const provisioned = new Set();
+  const provisioned = new Map();
   const provisionWindows = () => {
-    for (const { sshHost, targetId, origin } of ctx.hubWindows?.list() || []) {
-      const key = `${targetId} ${origin || ''}`;
-      if (!sshHost || provisioned.has(key)) continue;
-      provisioned.add(key);
+    const windows = ctx.hubWindows?.list() || [];
+    const live = new Set(windows.filter(w => w.sshHost).map(w => w.targetId));
+    for (const id of provisioned.keys()) if (!live.has(id)) provisioned.delete(id);
+    for (const { sshHost, targetId, origin } of windows) {
+      const key = JSON.stringify([sshHost, origin || '']);
+      if (!sshHost || provisioned.get(targetId) === key) continue;
+      provisioned.set(targetId, key);
       void relay.provision(sshHost, targetId).then(started => {
         // A window that was still loading is tried again on the next window change or list request.
-        if (started === false) provisioned.delete(key);
+        if (provisioned.get(targetId) !== key) return;
+        if (started === false) provisioned.delete(targetId);
         else return offerSkills(sshHost, targetId);
       }, error => {
+        if (provisioned.get(targetId) !== key) return;
         const message = String(error?.message || error).split('\n')[0];
         void ctx.hubWindows.evalIn(targetId, `globalThis.__agySshTabsUpgradeResult?.(${JSON.stringify({ scope: 'max', error: message })})`).catch(() => {});
         return offerSkills(sshHost, targetId);
@@ -245,8 +252,9 @@ export async function registerModule(bus, ctx) {
 
     if (request.method === 'sshTabs.list') {
       provisionWindows();
+      const snapshot = relay.snapshot(callerHost);
       refreshOpenChecks();
-      return { ...relay.snapshot(callerHost), progress: currentProgress, skillSyncs: [...activeSkillSyncs.values()], colabUsage, checks: checkSummaries(), localCpu: localCpu() };
+      return { ...snapshot, progress: currentProgress, skillSyncs: [...activeSkillSyncs.values()], colabUsage, checks: checkSummaries(snapshot), localCpu: localCpu() };
     }
     if (request.method === 'sshTabs.switch') {
       return relay.switchTo({
@@ -351,7 +359,14 @@ export async function registerModule(bus, ctx) {
       manualOnly: c.proxyCommand
     }]));
     for (const recent of readRecentAppSshHosts(userDataDir)) {
-      if (!rows.has(recent.host)) rows.set(recent.host, { host: recent.host, detail: '', inConfig: false, manualOnly: Boolean(recent.configFile) });
+      const row = rows.get(recent.host);
+      if (row) row.manualOnly ||= Boolean(recent.configFile);
+      // Recent aliases absent from the parsed config can come from Include or wildcard blocks.
+      else rows.set(recent.host, { host: recent.host, detail: '', inConfig: false, manualOnly: true });
+    }
+    for (const { alias, gpu } of colab.describe()) {
+      const row = rows.get(alias) || { host: alias, detail: `Colab ${gpu}`, inConfig: false };
+      rows.set(alias, { ...row, manualOnly: true });
     }
     for (const item of wslHosts.describe({ force: refreshWsl })) {
       if (rows.get(item.alias)?.inConfig) continue;
@@ -367,23 +382,36 @@ export async function registerModule(bus, ctx) {
       ...row, hidden: hidden.includes(row.host), note: notes[row.host] || '', open: open.has(row.host), check: checks[row.host] || null
     }));
   };
-  const checkServer = async host => {
-    const result = await installRemoteMax.probe(host).then(parseServerProbe, probeFailure);
-    const check = { ...result, at: Date.now() };
-    servers.saveCheck(host, check);
-    return check;
+  const pendingChecks = new Map();
+  const checkFresh = check => Date.now() - (check?.at || 0) < 300000;
+  let unloaded = false;
+  bus.onUnload('ssh-remote', () => { unloaded = true; });
+  const checkServer = host => {
+    if (pendingChecks.has(host)) return pendingChecks.get(host);
+    const task = installRemoteMax.probe(host).then(parseServerProbe, probeFailure).then(result => {
+      const check = { ...result, at: Date.now() };
+      if (!unloaded) {
+        servers.saveCheck(host, check);
+        relay.broadcastRefresh();
+      }
+      return check;
+    }).finally(() => pendingChecks.delete(host));
+    pendingChecks.set(host, task);
+    return task;
   };
   // Sidebar rows show these numbers. Titles and messages stay out: server windows read this list too.
-  const checkSummaries = () => {
-    const out = {};
+  const checkSummaries = ({ tabs, availableHosts }) => {
+    const visible = new Set([...tabs, ...availableHosts].map(row => row.host));
+    const out = Object.create(null);
     for (const [host, check] of Object.entries(servers.get().checks || {})) {
-      const gpu = (check.gpus || []).reduce((top, item) => (!top || item.util > top.util ? item : top), null);
+      if (!visible.has(host) || !check || !['online', 'off', 'auth', 'hostkey', 'error'].includes(check.status)) continue;
+      const gpu = (Array.isArray(check.gpus) ? check.gpus : []).filter(item => Number.isFinite(item?.util)).reduce((top, item) => (!top || item.util > top.util ? item : top), null);
       out[host] = {
         status: check.status,
-        at: check.at,
+        at: Number(check.at) || 0,
         ...(gpu ? { gpuUtil: gpu.util } : {}),
         ...(check.mem?.totalMb ? { memPct: Math.round(100 * (1 - check.mem.availMb / check.mem.totalMb)) } : {}),
-        running: (check.convs || []).filter(conv => conv.state === 'running').length
+        running: (Array.isArray(check.convs) ? check.convs : []).filter(conv => conv?.state === 'running').length
       };
     }
     return out;
@@ -391,13 +419,11 @@ export async function registerModule(bus, ctx) {
   // Connected servers are reachable, so their numbers are refreshed every 5 minutes while any window asks for the list.
   const localCpu = createCpuMeter();
   localCpu(); // baseline now, so the first list call already has a number
-  const refreshingChecks = new Set();
   const refreshOpenChecks = () => {
-    const { checks } = servers.get();
+    if (!ctx.hubWindows?.list?.()?.some(win => win.sshHost)) return;
     for (const row of listServers()) {
-      if (!row.open || row.manualOnly || refreshingChecks.has(row.host) || Date.now() - (checks[row.host]?.at || 0) < 300000) continue;
-      refreshingChecks.add(row.host);
-      void checkServer(row.host).catch(() => {}).finally(() => { refreshingChecks.delete(row.host); relay.broadcastRefresh(); });
+      if (!row.open || row.hidden || row.manualOnly || checkFresh(row.check)) continue;
+      void checkServer(row.host).catch(() => {});
     }
   };
   const knownServer = host => {
@@ -494,7 +520,11 @@ export async function registerModule(bus, ctx) {
     if (rpcCtx.sshKind === 'ssh') throw Error('请在本机窗口管理服务器');
     if (request.method === 'sshServers.list') return { ok: true, servers: listServers({ refreshWsl: true }) };
     if (request.method === 'sshServers.check') {
-      const host = knownServer(request.host);
+      const host = validateSshDestination(request.host);
+      const row = listServers().find(item => item.host === host);
+      if (!row) throw Error('不认识这台服务器');
+      if ((request.automatic || request.batchCheck) && (row.manualOnly || row.hidden)) return { ok: true, check: row.check };
+      if (request.automatic && checkFresh(row.check)) return { ok: true, check: row.check };
       if (!isUserConfigHost(host) && wslHosts.isHost(host)) {
         try {
           const prepared = await wslHosts.prepareHost(host, { allowMissingSshd: true });

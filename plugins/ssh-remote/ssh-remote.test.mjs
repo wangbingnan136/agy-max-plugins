@@ -85,6 +85,8 @@ test('sshSkills.sync starts in the background immediately, exposes active job in
       dataDir: root,
       home: root,
       skillSync: mockSkillSync,
+      userDataDir: root,
+      sshExecute: async () => ({ stdout: 'AGY_MAX_PREP="T0s="' }),
       settings: { get: () => ({ sshCommandPaste: true, sshServerTabs: true }) },
       hubWindows: {
         list: () => [
@@ -390,7 +392,7 @@ test('sidebar lists local first, shows GPU and running tasks, and switches with 
     mod.sync({ enabled: true });
     await mod.refresh();
     const tree = render(roots.get('ssh-servers'));
-    return { mod, tree, all, text, requests, keydown };
+    return { mod, tree, all, text, requests, keydown, sidebar: () => render(roots.get('ssh-servers')) };
   };
 
   const local = await run('');
@@ -402,6 +404,13 @@ test('sidebar lists local first, shows GPU and running tasks, and switches with 
   assert.match(local.text(rows[1]), /2 在跑/);
   assert.match(local.text(rows[2]), /a@10\.0\.0\.2/);
   assert.match(local.text(local.tree), /已隐藏 3 台/);
+  assert.equal(local.all(rows[0], n => n.props?.['data-error'] !== undefined).length, 0);
+  for (const event of [{ isComposing: true }, { repeat: true }, { target: { isContentEditable: true } }, { target: { closest: () => true } }]) {
+    local.keydown({ ...event, metaKey: true, code: 'Digit2', preventDefault: () => assert.fail('shortcut should be left to the host') });
+  }
+  local.all(local.tree, n => n.props?.className === 'agy-ssh-sec-title')[0].props.onClick();
+  local.all(local.sidebar(), n => n.props?.['aria-label'] === '搜索服务器')[0].props.onClick();
+  assert.equal(local.all(local.sidebar(), n => n.tag === 'input').length, 1);
   local.keydown({ metaKey: true, code: 'Digit2', preventDefault() {} });
   assert.ok(local.requests.some(r => r.method === 'sshTabs.switch' && r.params.host === 'gpu-box'));
   local.mod.dispose();
