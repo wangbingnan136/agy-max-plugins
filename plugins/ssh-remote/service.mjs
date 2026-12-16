@@ -234,14 +234,16 @@ export async function registerModule(bus, ctx) {
     const sourceTargetId = rpcCtx.clientId || '';
 
     if (request.method === 'sshTabs.list') {
-      return { ...relay.snapshot(callerHost), progress: currentProgress, skillSyncs: [...activeSkillSyncs.values()], colabUsage };
+      refreshOpenChecks();
+      return { ...relay.snapshot(callerHost), progress: currentProgress, skillSyncs: [...activeSkillSyncs.values()], colabUsage, checks: checkSummaries() };
     }
     if (request.method === 'sshTabs.switch') {
       return relay.switchTo({
         sourceTargetId,
         callerHost,
         targetHost: request.host || '',
-        gpu: request.gpu
+        gpu: request.gpu,
+        openManager: request.openManager === 'hidden' ? 'hidden' : request.openManager ? 'list' : ''
       });
     }
     if (request.method === 'sshTabs.close') {
@@ -353,6 +355,37 @@ export async function registerModule(bus, ctx) {
     return [...rows.values()].map(row => ({
       ...row, hidden: hidden.includes(row.host), note: notes[row.host] || '', open: open.has(row.host), check: checks[row.host] || null
     }));
+  };
+  const checkServer = async host => {
+    const result = await installRemoteMax.probe(host).then(parseServerProbe, probeFailure);
+    const check = { ...result, at: Date.now() };
+    servers.saveCheck(host, check);
+    return check;
+  };
+  // Sidebar rows show these numbers. Titles and messages stay out: server windows read this list too.
+  const checkSummaries = () => {
+    const out = {};
+    for (const [host, check] of Object.entries(servers.get().checks || {})) {
+      const gpu = (check.gpus || []).reduce((top, item) => (!top || item.util > top.util ? item : top), null);
+      out[host] = {
+        status: check.status,
+        at: check.at,
+        ...(gpu ? { gpuUtil: gpu.util } : {}),
+        ...(check.mem?.totalMb ? { memPct: Math.round(100 * (1 - check.mem.availMb / check.mem.totalMb)) } : {}),
+        running: (check.convs || []).filter(conv => conv.state === 'running').length
+      };
+    }
+    return out;
+  };
+  // Connected servers are reachable, so their numbers are refreshed every 5 minutes while any window asks for the list.
+  const refreshingChecks = new Set();
+  const refreshOpenChecks = () => {
+    const { checks } = servers.get();
+    for (const row of listServers()) {
+      if (!row.open || row.manualOnly || refreshingChecks.has(row.host) || Date.now() - (checks[row.host]?.at || 0) < 300000) continue;
+      refreshingChecks.add(row.host);
+      void checkServer(row.host).catch(() => {}).finally(() => { refreshingChecks.delete(row.host); relay.broadcastRefresh(); });
+    }
   };
   const knownServer = host => {
     const clean = validateSshDestination(host);
@@ -475,10 +508,7 @@ export async function registerModule(bus, ctx) {
           };
         }
       }
-      const result = await installRemoteMax.probe(host).then(parseServerProbe, probeFailure);
-      const check = { ...result, at: Date.now() };
-      servers.saveCheck(host, check);
-      return { ok: true, check };
+      return { ok: true, check: await checkServer(host) };
     }
     if (request.method === 'sshServers.hide') {
       const hosts = (Array.isArray(request.hosts) ? request.hosts : []).filter(host => typeof host === 'string' && host.length <= 255).slice(0, 1000);

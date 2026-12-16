@@ -341,6 +341,12 @@ export function createWindowRelay({
       } else {
         const isMax = await hubWindows.evalIn(targetId, 'globalThis.electronNative?.isMaximized?.()').catch(() => false);
         if (isMax) await hubWindows.evalIn(targetId, 'globalThis.electronNative?.unmaximize?.()');
+        // Electron has no Browser.setWindowBounds, but lets a page move its own window; size first so the move is not clamped.
+        if (bounds.width >= 320 && bounds.height >= 240) {
+          const [left, top, width, height] = [bounds.left, bounds.top, bounds.width, bounds.height].map(Math.round);
+          await hubWindows.evalIn(targetId, `resizeTo(${width},${height});moveTo(${left},${top})`);
+          return true;
+        }
       }
     } catch {}
     return false;
@@ -448,7 +454,8 @@ export function createWindowRelay({
       localOpen: Boolean(localWin),
       localEmail: (localWin && emails.get(localWin.targetId)) || '',
       tabs,
-      availableHosts: [...candidateMap.values()].filter(item => item.open || !hidden.has(item.host))
+      availableHosts: [...candidateMap.values()].filter(item => item.open || !hidden.has(item.host)),
+      hiddenCount: hidden.size
     };
   }
 
@@ -474,7 +481,7 @@ export function createWindowRelay({
     return null;
   }
 
-  async function switchTo({ sourceTargetId, callerHost = '', targetHost = '', gpu }) {
+  async function switchTo({ sourceTargetId, callerHost = '', targetHost = '', gpu, openManager = '' }) {
     const wantLocal = !targetHost || targetHost === 'local';
     const destHost = wantLocal ? '' : validateDestination(targetHost);
     if (callerHost === destHost && sourceTargetId) {
@@ -497,6 +504,8 @@ export function createWindowRelay({
       }
       if (localWin) {
         await hubWindows.cdpSend(localWin.targetId, 'Page.bringToFront').catch(() => {});
+        // A server window asked for the server manager, which only the local window may run.
+        if (openManager) await hubWindows.evalIn(localWin.targetId, `globalThis.__agyOpenServerManager?.(${JSON.stringify(openManager === 'hidden' ? 'hidden' : 'list')})`).catch(() => {});
       }
       if (!localWin) throw Error('未找到本机窗口');
       broadcastRefresh();
