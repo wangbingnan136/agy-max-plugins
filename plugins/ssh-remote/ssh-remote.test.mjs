@@ -16,10 +16,10 @@ test('ssh-remote package is installed by default and owns native-ssh-tabs.js', (
   assert.deepEqual(SSH_REMOTE_KEYS, ['sshServerTabs', 'sshCommandPaste']);
 });
 
-test('server strip ends before the Windows caption buttons instead of padding over them (#98)', () => {
+test('server list lives in the sidebar, so the host is never pushed down or its caption buttons resized (#98)', () => {
   const source = readFileSync(join(import.meta.dirname, 'native-ssh-tabs.js'), 'utf8');
-  assert.match(source, /\.agy-ssh-strip:not\(\[data-mac="true"\]\) \{ right: max\(138px,/);
-  assert.doesNotMatch(source, /padding: 0 calc\(100vw - env\(titlebar-area/);
+  assert.doesNotMatch(source, /data-agy-ssh-strip|padding-top|setTitleBarOverlay/);
+  assert.match(source, /renderRoot\('ssh-servers'/);
 });
 
 test('add-server form requests skip the paste switch, and an unsafe jump host is refused before ssh runs', async () => {
@@ -142,8 +142,10 @@ test('native-ssh-tabs distinguishes Max-only, server-only, both, and up-to-date 
   const vm = await import('node:vm');
   const source = readFileSync(join(import.meta.dirname, 'native-ssh-tabs.js'), 'utf8');
 
-  function mountWithTab(tab) {
+  function mountWithTab(tab, extra = {}) {
     let rendered = null;
+    const roots = new Map();
+    const docListeners = new Map();
     const requests = [];
     const notices = [];
     const effects = [];
@@ -194,7 +196,10 @@ test('native-ssh-tabs distinguishes Max-only, server-only, both, and up-to-date 
       body: { appendChild() {} },
       documentElement: { attrs: new Set(), hasAttribute(k) { return this.attrs.has(k); }, setAttribute(k) { this.attrs.add(k); }, removeAttribute(k) { this.attrs.delete(k); } },
       createElement: () => ({ isConnected: true, setAttribute() {}, remove() {} }),
-      querySelector: () => null
+      querySelector: sel => (sel.includes('role="navigation"') ? { querySelector: inner => (inner.includes('sidebar-navigation-items') ? { parentElement: {} } : null) } : null),
+      querySelectorAll: () => [],
+      addEventListener(k, fn) { docListeners.set(k, fn); },
+      removeEventListener() {}
     };
     let rootElement = null;
     const ctx = vm.createContext({
@@ -207,7 +212,7 @@ test('native-ssh-tabs distinguishes Max-only, server-only, both, and up-to-date 
       window: { innerWidth: 1280, innerHeight: 800, addEventListener(k, fn) { listeners.set(k, fn); }, removeEventListener() {} },
       navigator: { userAgent: 'Antigravity/2.39.0' },
       __agyNativeAdapter: { version: '1.4.10' },
-      setTimeout, clearTimeout, Promise, Map, Set, Object, Array, Number, String, Boolean, Math, Date, Error, JSON
+      setTimeout, clearTimeout, setInterval, clearInterval, Promise, Map, Set, Object, Array, Number, String, Boolean, Math, Date, Error, JSON
     });
     vm.runInContext(source, ctx);
 
@@ -216,16 +221,18 @@ test('native-ssh-tabs distinguishes Max-only, server-only, both, and up-to-date 
       uiText: zh => zh,
       options: () => ({ sshServerTabs: true }),
       notify: msg => notices.push(msg),
+      renderRoot: (key, _parent, _before, _source, element) => roots.set(key, element),
+      dropRoot: key => roots.delete(key),
       request: async (method, params) => {
         requests.push({ method, params });
-        if (method === 'sshTabs.list') return { ok: true, currentHost: '', localOpen: true, localEmail: '', tabs: [tab], availableHosts: [] };
+        if (method === 'sshTabs.list') return { ok: true, currentHost: '', localOpen: true, localEmail: '', tabs: [tab], availableHosts: [], ...extra };
         if (method === 'sshTabs.checkVersion') return { ok: true, host: tab.host, serverVersion: tab.serverVersion, maxVersion: tab.maxVersion, maxEnabled: tab.maxEnabled !== false };
         if (method === 'sshTabs.upgrade') return { ok: true, scope: params.scope, version: '1.4.10' };
         return { ok: true };
       }
     });
-    const rerender = () => { rendered = renderNode(rootElement); return rendered; };
-    return { mod, rerender, findAll, textOf, requests, notices, effects };
+    const rerender = () => { rendered = [renderNode(rootElement, 'r'), ...[...roots].map(([key, el]) => renderNode(el, key))]; return rendered; };
+    return { mod, rerender, findAll, textOf, requests, notices, effects, keydown: ev => docListeners.get('keydown')?.({ preventDefault() {}, ...ev }) };
   }
 
   // 1. Max-only outdated (server 2.39.0 == 2.39.0, Max 1.4.7 -> 1.4.10)
@@ -311,4 +318,98 @@ test('native-ssh-tabs distinguishes Max-only, server-only, both, and up-to-date 
     assert.equal(m.findAll(tree, n => n.props?.['data-testid'] === 'agy-ssh-tab-badge').length, 0);
     m.mod.dispose();
   }
+});
+
+test('sidebar lists local first, shows GPU and running tasks, and switches with the number shortcuts', async () => {
+  const vm = await import('node:vm');
+  const source = readFileSync(join(import.meta.dirname, 'native-ssh-tabs.js'), 'utf8');
+  const run = async currentHost => {
+    const roots = new Map();
+    const requests = [];
+    let keydown = null;
+    const R = {
+      Fragment: Symbol.for('react.fragment'),
+      createElement(type, props, ...children) { return { type, props: props || {}, children: children.flat() }; },
+      useState: init => [typeof init === 'function' ? init() : init, () => {}],
+      useEffect() {}, useRef: v => ({ current: v }), useMemo: fn => fn(), useCallback: fn => fn
+    };
+    const render = node => {
+      if (node == null || typeof node === 'boolean') return null;
+      if (typeof node === 'string' || typeof node === 'number') return String(node);
+      if (Array.isArray(node)) return node.map(render).filter(x => x !== null);
+      if (typeof node.type === 'function') return render(node.type({ ...node.props, children: node.children }));
+      return { tag: node.type, props: node.props, children: render(node.children) };
+    };
+    const all = (tree, pred, out = []) => {
+      if (!tree || typeof tree === 'string') return out;
+      if (Array.isArray(tree)) { for (const c of tree) all(c, pred, out); return out; }
+      if (pred(tree)) out.push(tree);
+      all(tree.children, pred, out);
+      return out;
+    };
+    const text = t => (!t ? '' : typeof t === 'string' ? t : Array.isArray(t) ? t.map(text).join('') : text(t.children));
+    const doc = {
+      title: currentHost ? `Antigravity (SSH: ${currentHost})` : 'Antigravity',
+      head: { appendChild() {} },
+      body: { appendChild() {} },
+      documentElement: { hasAttribute: () => false, setAttribute() {}, removeAttribute() {} },
+      createElement: () => ({ isConnected: true, setAttribute() {}, remove() {} }),
+      querySelector: sel => (sel.includes('role="navigation"') ? { querySelector: () => ({ parentElement: {} }) } : null),
+      querySelectorAll: () => [],
+      addEventListener(kind, fn) { if (kind === 'keydown') keydown = fn; },
+      removeEventListener() {}
+    };
+    const ctx = vm.createContext({
+      React: R,
+      ReactDOM: { createRoot: () => ({ render() {}, unmount() {} }), createPortal: el => el },
+      document: doc,
+      window: { innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {} },
+      navigator: { userAgent: 'Antigravity/2.41.1' },
+      setTimeout, clearTimeout, setInterval, clearInterval, Promise, Map, Set, Object, Array, Number, String, Boolean, Math, Date, Error, JSON, RegExp
+    });
+    vm.runInContext(source, ctx);
+    const mod = ctx.__agyCreateSshProjects({
+      isMac: true,
+      uiText: zh => zh,
+      options: () => ({ sshServerTabs: true }),
+      renderRoot: (key, _p, _b, _s, element) => roots.set(key, element),
+      dropRoot: key => roots.delete(key),
+      request: async (method, params) => {
+        requests.push({ method, params });
+        if (method === 'sshTabs.list') {
+          return {
+            ok: true, currentHost, localOpen: true, localEmail: '', hiddenCount: 3, localCpu: 37,
+            tabs: [{ host: 'gpu-box', open: true }],
+            availableHosts: [{ host: 'idle-box', detail: 'a@10.0.0.2', open: false }, { host: 'gpu-box', detail: 'root@10.0.0.1', open: true }],
+            checks: { 'gpu-box': { status: 'online', gpuUtil: 87, running: 2, at: Date.now() } }
+          };
+        }
+        return { ok: true };
+      }
+    });
+    mod.sync({ enabled: true });
+    await mod.refresh();
+    const tree = render(roots.get('ssh-servers'));
+    return { mod, tree, all, text, requests, keydown };
+  };
+
+  const local = await run('');
+  const rows = local.all(local.tree, n => n.props?.['data-testid'] === 'agy-ssh-row');
+  assert.deepEqual(rows.map(row => row.props['data-host']), ['', 'gpu-box', 'idle-box']);
+  assert.equal(rows[0].props['data-current'], 'true');
+  assert.match(local.text(rows[0]), /CPU 37%/);
+  assert.match(local.text(rows[1]), /GPU 87%/);
+  assert.match(local.text(rows[1]), /2 在跑/);
+  assert.match(local.text(rows[2]), /a@10\.0\.0\.2/);
+  assert.match(local.text(local.tree), /已隐藏 3 台/);
+  local.keydown({ metaKey: true, code: 'Digit2', preventDefault() {} });
+  assert.ok(local.requests.some(r => r.method === 'sshTabs.switch' && r.params.host === 'gpu-box'));
+  local.mod.dispose();
+
+  // A server window cannot run the manager itself: it asks the local window to open it.
+  const remote = await run('gpu-box');
+  const manage = remote.all(remote.tree, n => n.props?.['data-testid'] === 'agy-ssh-tab-manage')[0];
+  manage.props.onClick();
+  assert.ok(remote.requests.some(r => r.method === 'sshTabs.switch' && r.params.host === '' && r.params.openManager === 'list'));
+  remote.mod.dispose();
 });

@@ -185,6 +185,42 @@ test('window relay aligns target window bounds, switches in place without minimi
   }
 });
 
+test('switching moves the target window from the page when Electron lacks Browser.setWindowBounds', async () => {
+  const f = makeTempFixture();
+  try {
+    const evals = [];
+    const hubWindows = {
+      list: () => [
+        { targetId: 'win-local', sshHost: '', sshKind: 'local' },
+        { targetId: 'win-gpu', sshHost: 'gpu-box', sshKind: 'ssh' }
+      ],
+      cdpSend: async (targetId, method) => {
+        if (method.startsWith('Browser.')) throw Error(`'${method}' wasn't found`);
+        return {};
+      },
+      evalIn: async (targetId, expr) => {
+        evals.push({ targetId, expr });
+        if (expr.includes('outerWidth')) return { left: 165.4, top: 364, width: 2603, height: 988, windowState: 'normal' };
+        return null;
+      },
+      pollNow: async () => {}
+    };
+    const relay = createWindowRelay({
+      hubWindows,
+      tabsStore: createSshTabsStore({ filePath: f.tabsFile }),
+      validateDestination: validateSshDestination,
+      home: f.home,
+      userDataDir: f.userDataDir,
+      sleep: async () => {}
+    });
+    const res = await relay.switchTo({ sourceTargetId: 'win-local', callerHost: '', targetHost: 'gpu-box' });
+    assert.equal(res.reused, true);
+    assert.ok(evals.some(e => e.targetId === 'win-gpu' && e.expr === 'resizeTo(2603,988);moveTo(165,364)'));
+  } finally {
+    f.clean();
+  }
+});
+
 test('server tabs report each window\'s signed-in account, the running server version, and remembered account ignores', async () => {
   const f = makeTempFixture();
   try {
@@ -589,4 +625,41 @@ test('SSH plugin sync uploads only missing or strictly older plugins', async () 
   });
   await sync('mock');
   assert.deepEqual(sent, ['old', 'missing']);
+});
+
+test('provision installs Max only once the window is on its host, and says when it did not start', async () => {
+  const f = makeTempFixture();
+  try {
+    let nativeHost = new Error('Execution context was destroyed');
+    const synced = [];
+    const hubWindows = {
+      list: () => [{ targetId: 'w1', sshHost: 'colab-a', sshKind: 'ssh' }],
+      evalIn: async (_targetId, expr) => {
+        if (!expr.includes('getState')) return null;
+        if (nativeHost instanceof Error) throw nativeHost;
+        return nativeHost;
+      },
+      cdpSend: async () => ({}),
+      pollNow: async () => {}
+    };
+    const relay = createWindowRelay({
+      hubWindows,
+      tabsStore: createSshTabsStore({ filePath: f.tabsFile }),
+      validateDestination: validateSshDestination,
+      home: f.home,
+      userDataDir: f.userDataDir,
+      syncRemote: async host => { synced.push(host); return { version: '1.6.1', enabled: true }; },
+      sleep: async () => {}
+    });
+    // Still loading (a fresh Colab runtime reconnecting in the same window): the caller retries later.
+    assert.equal(await relay.provision('colab-a', 'w1'), false);
+    nativeHost = 'other-host';
+    assert.equal(await relay.provision('colab-a', 'w1'), false);
+    assert.deepEqual(synced, []);
+    nativeHost = 'colab-a';
+    assert.equal(await relay.provision('colab-a', 'w1'), true);
+    assert.deepEqual(synced, ['colab-a']);
+  } finally {
+    f.clean();
+  }
 });

@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SERVER_PROBE_SCRIPT, conversationState, createServerStore, parseServerProbe, probeFailure } from '../plugins/ssh-remote/servers.mjs';
+import { SERVER_PROBE_SCRIPT, conversationState, createCpuMeter, createServerStore, parseServerProbe, probeFailure } from '../plugins/ssh-remote/servers.mjs';
 import { unreachableError } from '../plugins/ssh-remote/remote-max.mjs';
 import { createSshTabsStore, createWindowRelay } from '../plugins/ssh-remote/window-relay.mjs';
 import { validateSshDestination } from '../plugins/ssh-remote/lib/ssh-remote.mjs';
@@ -78,4 +78,19 @@ test('the probe script is valid sh and the hidden list keeps servers out of the 
     writeFileSync(join(root, 'app_storage.json'), JSON.stringify({ 'ssh.recentHosts': ['old-gpu', 'gpu'] }));
     assert.deepEqual(relay.snapshot().availableHosts.map(item => item.host), ['gpu']);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('local CPU meter reports use between reads and ignores reads within a second', () => {
+  const core = (busy, idle) => ({ times: { user: busy, nice: 0, sys: 0, idle, irq: 0 } });
+  const samples = [
+    [core(1000, 9000), core(1000, 9000)],
+    [core(1100, 9000), core(1100, 9000)], // 200 ms of CPU time for 2 cores: too soon, no new baseline
+    [core(1750, 9250), core(1750, 9250)], // 1000 ms more per core, 750 of them busy
+    [core(1750, 10250), core(1750, 10250)] // a second of idle
+  ];
+  const meter = createCpuMeter(() => samples.shift());
+  assert.equal(meter(), null, 'the first read has nothing to compare with');
+  assert.equal(meter(), null);
+  assert.equal(meter(), 75);
+  assert.equal(meter(), 0);
 });

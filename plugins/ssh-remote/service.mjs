@@ -2,7 +2,7 @@ import { lstatSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createSshTabsStore, createWindowRelay, listLocalSshConfigHosts, readRecentAppSshHosts } from './window-relay.mjs';
-import { createServerStore, parseServerProbe, probeFailure } from './servers.mjs';
+import { createCpuMeter, createServerStore, parseServerProbe, probeFailure } from './servers.mjs';
 import { createSkillSync } from './skills.mjs';
 import { createEgressTunnels, startEgressProxy } from './remote-egress.mjs';
 import { installSshKey, markSshConfig, probeHostKey } from './ssh-key.mjs';
@@ -215,18 +215,28 @@ export async function registerModule(bus, ctx) {
     for (const host of colab.describe()) colab.dropKeepAlive(host.alias);
   });
 
-  // Keyed by window: a reconnect after an upgrade opens a new window and is checked again.
+  // Keyed by window and server address: native Reconnect reuses the window, while a new server
+  // (a fresh Colab runtime, a restarted service) listens on another port and needs Max again.
   const provisioned = new Set();
-  bus.on('hubWindows.changed', 'ssh-remote', () => {
-    relay.broadcastRefresh();
-    for (const { sshHost, targetId } of ctx.hubWindows?.list() || []) {
-      if (!sshHost || provisioned.has(targetId)) continue;
-      provisioned.add(targetId);
-      void relay.provision(sshHost, targetId).catch(error => {
+  const provisionWindows = () => {
+    for (const { sshHost, targetId, origin } of ctx.hubWindows?.list() || []) {
+      const key = `${targetId} ${origin || ''}`;
+      if (!sshHost || provisioned.has(key)) continue;
+      provisioned.add(key);
+      void relay.provision(sshHost, targetId).then(started => {
+        // A window that was still loading is tried again on the next window change or list request.
+        if (started === false) provisioned.delete(key);
+        else return offerSkills(sshHost, targetId);
+      }, error => {
         const message = String(error?.message || error).split('\n')[0];
         void ctx.hubWindows.evalIn(targetId, `globalThis.__agySshTabsUpgradeResult?.(${JSON.stringify({ scope: 'max', error: message })})`).catch(() => {});
-      }).finally(() => offerSkills(sshHost, targetId).catch(() => {}));
+        return offerSkills(sshHost, targetId);
+      }).catch(() => {});
     }
+  };
+  bus.on('hubWindows.changed', 'ssh-remote', () => {
+    relay.broadcastRefresh();
+    provisionWindows();
   });
 
   bus.registerRpc('ssh-remote', 'sshTabs.', async (request, rpcCtx) => {
@@ -234,14 +244,17 @@ export async function registerModule(bus, ctx) {
     const sourceTargetId = rpcCtx.clientId || '';
 
     if (request.method === 'sshTabs.list') {
-      return { ...relay.snapshot(callerHost), progress: currentProgress, skillSyncs: [...activeSkillSyncs.values()], colabUsage };
+      provisionWindows();
+      refreshOpenChecks();
+      return { ...relay.snapshot(callerHost), progress: currentProgress, skillSyncs: [...activeSkillSyncs.values()], colabUsage, checks: checkSummaries(), localCpu: localCpu() };
     }
     if (request.method === 'sshTabs.switch') {
       return relay.switchTo({
         sourceTargetId,
         callerHost,
         targetHost: request.host || '',
-        gpu: request.gpu
+        gpu: request.gpu,
+        openManager: request.openManager === 'hidden' ? 'hidden' : request.openManager ? 'list' : ''
       });
     }
     if (request.method === 'sshTabs.close') {
@@ -353,6 +366,39 @@ export async function registerModule(bus, ctx) {
     return [...rows.values()].map(row => ({
       ...row, hidden: hidden.includes(row.host), note: notes[row.host] || '', open: open.has(row.host), check: checks[row.host] || null
     }));
+  };
+  const checkServer = async host => {
+    const result = await installRemoteMax.probe(host).then(parseServerProbe, probeFailure);
+    const check = { ...result, at: Date.now() };
+    servers.saveCheck(host, check);
+    return check;
+  };
+  // Sidebar rows show these numbers. Titles and messages stay out: server windows read this list too.
+  const checkSummaries = () => {
+    const out = {};
+    for (const [host, check] of Object.entries(servers.get().checks || {})) {
+      const gpu = (check.gpus || []).reduce((top, item) => (!top || item.util > top.util ? item : top), null);
+      out[host] = {
+        status: check.status,
+        at: check.at,
+        ...(gpu ? { gpuUtil: gpu.util } : {}),
+        ...(check.mem?.totalMb ? { memPct: Math.round(100 * (1 - check.mem.availMb / check.mem.totalMb)) } : {}),
+        running: (check.convs || []).filter(conv => conv.state === 'running').length
+      };
+    }
+    return out;
+  };
+  // Connected servers are reachable, so their numbers are refreshed every 5 minutes while any window asks for the list.
+  const localCpu = createCpuMeter();
+  localCpu(); // baseline now, so the first list call already has a number
+  const refreshingChecks = new Set();
+  const refreshOpenChecks = () => {
+    const { checks } = servers.get();
+    for (const row of listServers()) {
+      if (!row.open || row.manualOnly || refreshingChecks.has(row.host) || Date.now() - (checks[row.host]?.at || 0) < 300000) continue;
+      refreshingChecks.add(row.host);
+      void checkServer(row.host).catch(() => {}).finally(() => { refreshingChecks.delete(row.host); relay.broadcastRefresh(); });
+    }
   };
   const knownServer = host => {
     const clean = validateSshDestination(host);
@@ -475,10 +521,7 @@ export async function registerModule(bus, ctx) {
           };
         }
       }
-      const result = await installRemoteMax.probe(host).then(parseServerProbe, probeFailure);
-      const check = { ...result, at: Date.now() };
-      servers.saveCheck(host, check);
-      return { ok: true, check };
+      return { ok: true, check: await checkServer(host) };
     }
     if (request.method === 'sshServers.hide') {
       const hosts = (Array.isArray(request.hosts) ? request.hosts : []).filter(host => typeof host === 'string' && host.length <= 255).slice(0, 1000);
