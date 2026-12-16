@@ -215,18 +215,28 @@ export async function registerModule(bus, ctx) {
     for (const host of colab.describe()) colab.dropKeepAlive(host.alias);
   });
 
-  // Keyed by window: a reconnect after an upgrade opens a new window and is checked again.
+  // Keyed by window and server address: native Reconnect reuses the window, while a new server
+  // (a fresh Colab runtime, a restarted service) listens on another port and needs Max again.
   const provisioned = new Set();
-  bus.on('hubWindows.changed', 'ssh-remote', () => {
-    relay.broadcastRefresh();
-    for (const { sshHost, targetId } of ctx.hubWindows?.list() || []) {
-      if (!sshHost || provisioned.has(targetId)) continue;
-      provisioned.add(targetId);
-      void relay.provision(sshHost, targetId).catch(error => {
+  const provisionWindows = () => {
+    for (const { sshHost, targetId, origin } of ctx.hubWindows?.list() || []) {
+      const key = `${targetId} ${origin || ''}`;
+      if (!sshHost || provisioned.has(key)) continue;
+      provisioned.add(key);
+      void relay.provision(sshHost, targetId).then(started => {
+        // A window that was still loading is tried again on the next window change or list request.
+        if (started === false) provisioned.delete(key);
+        else return offerSkills(sshHost, targetId);
+      }, error => {
         const message = String(error?.message || error).split('\n')[0];
         void ctx.hubWindows.evalIn(targetId, `globalThis.__agySshTabsUpgradeResult?.(${JSON.stringify({ scope: 'max', error: message })})`).catch(() => {});
-      }).finally(() => offerSkills(sshHost, targetId).catch(() => {}));
+        return offerSkills(sshHost, targetId);
+      }).catch(() => {});
     }
+  };
+  bus.on('hubWindows.changed', 'ssh-remote', () => {
+    relay.broadcastRefresh();
+    provisionWindows();
   });
 
   bus.registerRpc('ssh-remote', 'sshTabs.', async (request, rpcCtx) => {
@@ -234,6 +244,7 @@ export async function registerModule(bus, ctx) {
     const sourceTargetId = rpcCtx.clientId || '';
 
     if (request.method === 'sshTabs.list') {
+      provisionWindows();
       refreshOpenChecks();
       return { ...relay.snapshot(callerHost), progress: currentProgress, skillSyncs: [...activeSkillSyncs.values()], colabUsage, checks: checkSummaries(), localCpu: localCpu() };
     }

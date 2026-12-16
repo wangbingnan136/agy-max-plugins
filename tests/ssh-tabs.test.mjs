@@ -626,3 +626,40 @@ test('SSH plugin sync uploads only missing or strictly older plugins', async () 
   await sync('mock');
   assert.deepEqual(sent, ['old', 'missing']);
 });
+
+test('provision installs Max only once the window is on its host, and says when it did not start', async () => {
+  const f = makeTempFixture();
+  try {
+    let nativeHost = new Error('Execution context was destroyed');
+    const synced = [];
+    const hubWindows = {
+      list: () => [{ targetId: 'w1', sshHost: 'colab-a', sshKind: 'ssh' }],
+      evalIn: async (_targetId, expr) => {
+        if (!expr.includes('getState')) return null;
+        if (nativeHost instanceof Error) throw nativeHost;
+        return nativeHost;
+      },
+      cdpSend: async () => ({}),
+      pollNow: async () => {}
+    };
+    const relay = createWindowRelay({
+      hubWindows,
+      tabsStore: createSshTabsStore({ filePath: f.tabsFile }),
+      validateDestination: validateSshDestination,
+      home: f.home,
+      userDataDir: f.userDataDir,
+      syncRemote: async host => { synced.push(host); return { version: '1.6.1', enabled: true }; },
+      sleep: async () => {}
+    });
+    // Still loading (a fresh Colab runtime reconnecting in the same window): the caller retries later.
+    assert.equal(await relay.provision('colab-a', 'w1'), false);
+    nativeHost = 'other-host';
+    assert.equal(await relay.provision('colab-a', 'w1'), false);
+    assert.deepEqual(synced, []);
+    nativeHost = 'colab-a';
+    assert.equal(await relay.provision('colab-a', 'w1'), true);
+    assert.deepEqual(synced, ['colab-a']);
+  } finally {
+    f.clean();
+  }
+});

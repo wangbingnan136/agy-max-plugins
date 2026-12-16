@@ -663,17 +663,19 @@ export function createWindowRelay({
     return { ok: true, host: targetHost, pinned: Boolean(pinned) };
   }
 
+  // false: the window is not ready (still loading, or not yet on this host), so the caller may try again later.
   async function provision(host, targetId) {
     const target = findHostWindow(validateDestination(host));
-    if (!target || target.sshKind !== 'ssh' || target.targetId !== targetId || !syncRemote) return;
-    const nativeHost = await hubWindows.evalIn(targetId, 'globalThis.sshRemote?.getState?.().then(state => state.currentHost)');
-    if (nativeHost !== host) return;
+    if (!target || target.sshKind !== 'ssh' || target.targetId !== targetId || !syncRemote) return false;
+    const nativeHost = await hubWindows.evalIn(targetId, 'globalThis.sshRemote?.getState?.().then(state => state.currentHost)').catch(() => null);
+    if (nativeHost !== host) return false;
     onProgress(host, 'sync');
     try {
       await setUpServer(host, targetId);
     } finally {
       onProgress(host, 'done');
     }
+    return true;
   }
 
   function applyRemoteStatus(host, status, { clearMissing = false } = {}) {
