@@ -254,7 +254,7 @@ export function elementBySymbol(sym) {
 }
 
 export function knownPeriodicContextWindowTokens(_label, reportedMaxTokens = 0) {
-  if (Number.isFinite(reportedMaxTokens) && reportedMaxTokens > 0) return Math.round(reportedMaxTokens);
+  if (Number.isFinite(reportedMaxTokens) && reportedMaxTokens > 1000000) return Math.round(reportedMaxTokens);
   return 1000000;
 }
 

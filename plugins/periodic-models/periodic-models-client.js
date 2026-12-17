@@ -616,7 +616,7 @@
       return [0, 120000, 180000, 220000];
     }
 
-    const formatWindowCap = k => (k === 1000 || k === 1024 ? '1M' : `${k}K`);
+    const formatWindowCap = k => (k === 1024 ? '1M' : (k >= 1000 && k % 1000 === 0 ? `${k / 1000}M` : `${k}K`));
 
     function patchThresholdUi(host, familyKey, tokensVal) {
       if (!host || !familyKey) return;
@@ -1267,7 +1267,7 @@
             ariaLabel: text('默认自动压缩阈值 (k Tokens，填 0 关闭)', 'Default auto-compact threshold (k tokens, 0 for off)'),
             testId: 'agy-auto-compact-tokens-setting',
             onCommit: raw => {
-              const parsed = H.parseAutoCompactInput(raw, env.state()?.contextWindow?.maxTokens);
+              const parsed = H.parseAutoCompactInput(raw, H.knownPeriodicContextWindowTokens('', env.state()?.contextWindow?.maxTokens));
               const v = parsed == null ? curDefault : parsed;
               if (v !== curDefault) void env.change({ autoCompactTokens: v });
               return fmtK(v);

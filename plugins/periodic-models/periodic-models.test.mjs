@@ -61,7 +61,8 @@ test('model family normalization and catalog grouping support dynamic period exp
   assert.equal(knownPeriodicContextWindowTokens('Gemini 4 Hydrogen (Medium)'), 1000000);
   assert.equal(knownPeriodicContextWindowTokens('Gemini 4 Neon (XHigh)'), 1000000);
   assert.equal(knownPeriodicContextWindowTokens('Claude Opus 5.5 (High)'), 1000000);
-  assert.equal(knownPeriodicContextWindowTokens('Gemini 4 Carbon (High)', 786432), 786432);
+  assert.equal(knownPeriodicContextWindowTokens('Gemini 4 Neon (XHigh)', 786432), 1000000);
+  assert.equal(knownPeriodicContextWindowTokens('Gemini 6 Gold (High)', 2000000), 2000000);
 });
 
 test('per-model auto-compact threshold resolution and input parsing handle all formats and explicit 0 override', () => {
@@ -289,6 +290,7 @@ function createClientHarness({ withTelemetryCompact = true, options = {} } = {})
 
 test('periodic-models intercepts trigger click, renders 18-column matrix, supports Alt+Click bypass, and commits via Fiber', () => {
   const h = createClientHarness({ options: { modelAutoCompactMap: { 'gemini-4-neon': 256000 } } });
+  h.setConvState({ contextWindow: { usedTokens: 320000, maxTokens: 786432 }, turns: [{ turnNumber: 1, stepIndexEnd: 2 }] });
   assert.equal(h.settingsGroups.length, 1);
 
   // Regular click opens modal and prevents native dropdown
@@ -308,6 +310,8 @@ test('periodic-models intercepts trigger click, renders 18-column matrix, suppor
   assert.ok(hostEl && hostEl.hidden === false);
   assert.match(hostEl.innerHTML, /agy-periodic-matrix-modal/);
   assert.match(hostEl.innerHTML, /256K \/ 1M \(26%\)/);
+  assert.match(hostEl.innerHTML, /max="1000"/);
+  assert.match(hostEl.innerHTML, /data-pm-preset="768000"/);
   assert.match(hostEl.innerHTML, /Claude Opus 5\.5/);
 
   // Selecting Carbon + clicking apply commits to Antigravity Fiber
