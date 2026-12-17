@@ -18,7 +18,6 @@ export const TELEMETRY_DEFAULTS = Object.freeze({
   imageCompactMaxEdge: 1568,
   imageCompactDedupRead: true,
   payloadWarnMb: 6,
-  autoCompactTokens: 0,
   tokenUnit: 'compact',
   currency: 'USD',
   progress: true,
@@ -50,7 +49,6 @@ export const PLUGIN_SETTINGS = Object.freeze({
   validate(key, value) {
     if (Object.hasOwn(ENUMS, key)) return ENUMS[key].includes(value);
     if (key === 'payloadWarnMb') return Number.isInteger(value) && value >= 3 && value <= 20;
-    if (key === 'autoCompactTokens') return value === 0 || (Number.isInteger(value) && value >= 1000 && value <= 2000000);
     if (key === 'cacheKeepAliveMinQuotaPercent') return Number.isInteger(value) && value >= 0 && value <= 100;
     if (key === 'cacheKeepAliveMinTokens') return Number.isInteger(value) && value >= 10000 && value <= 1000000;
     if (key === 'cacheKeepAliveMaxPings') return Number.isInteger(value) && value >= 1 && value <= 10;
@@ -60,5 +58,5 @@ export const PLUGIN_SETTINGS = Object.freeze({
     return typeof value === typeof TELEMETRY_DEFAULTS[key] && (typeof value !== 'number' || Number.isFinite(value));
   },
   // Keys that travel with a settings export and to SSH windows.
-  portable: ['overviewRange', 'contextRing', 'speedStats', 'tokenUnit', 'currency', 'composerIndicatorTone', 'composerIndicatorCompact', 'composerQuota', 'composerQuotaWindow', 'composerCachePill', 'cacheKeepAlive', 'cacheKeepAliveMinQuotaPercent', 'imageCompact', 'imageCompactMaxEdge', 'imageCompactDedupRead', 'payloadWarnMb', 'autoCompactTokens', 'progress', 'overviewQuota', 'subagentTelemetry', 'timing', 'toolDetails', 'stallHintMinutes', 'lowQuotaAlertPercent', 'errorExplain']
+  portable: ['overviewRange', 'contextRing', 'speedStats', 'tokenUnit', 'currency', 'composerIndicatorTone', 'composerIndicatorCompact', 'composerQuota', 'composerQuotaWindow', 'composerCachePill', 'cacheKeepAlive', 'cacheKeepAliveMinQuotaPercent', 'imageCompact', 'imageCompactMaxEdge', 'imageCompactDedupRead', 'payloadWarnMb', 'progress', 'overviewQuota', 'subagentTelemetry', 'timing', 'toolDetails', 'stallHintMinutes', 'lowQuotaAlertPercent', 'errorExplain']
 });

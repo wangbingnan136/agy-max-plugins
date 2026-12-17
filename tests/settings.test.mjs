@@ -136,15 +136,15 @@ test('settings persist, merge safely, and reject unknown options without changin
     store.set({ overviewRange: 'today' }); assert.equal(store.get().overviewRange, 'today');
     store.set({ overviewRange: 'weeklyQuota' }); assert.equal(store.get().overviewRange, 'weeklyQuota');
     store.set({ enabled: false }); assert.equal(store.get().enabled, false);
-    assert.equal(DEFAULT_SETTINGS.contextLimit, 0);
-    store.set({language:'en',contextLimit:1000000});assert.equal(store.get().contextLimit,1000000);assert.equal(store.get().language,'en');
-    store.set({contextLimit:524288});assert.equal(store.get().contextLimit,524288);
-    store.set({contextLimit:256000});assert.equal(store.get().contextLimit,256000);
-    store.set({contextLimit:0});assert.equal(store.get().contextLimit,0);
+    assert.equal(Object.hasOwn(DEFAULT_SETTINGS, 'contextLimit'), false);
+    store.set({ language: 'en' }); assert.equal(store.get().language, 'en');
     assert.equal(DEFAULT_SETTINGS.autoCompactTokens, 0);
     store.set({ autoCompactTokens: 200000 }); assert.equal(store.get().autoCompactTokens, 200000);
     store.set({ autoCompactTokens: 1000 }); assert.equal(store.get().autoCompactTokens, 1000);
     store.set({ autoCompactTokens: 0 }); assert.equal(store.get().autoCompactTokens, 0);
+    store.set({ modelAutoCompactMap: { 'gemini-4-neon': 256000, 'gemini-4-hydrogen': 0 } });
+    assert.deepEqual(store.get().modelAutoCompactMap, { 'gemini-4-neon': 256000, 'gemini-4-hydrogen': 0 });
+    store.set({ modelAutoCompactMap: {} });
     assert.equal(store.get().pinOverview, false);
     assert.equal(store.get().composerIndicatorTone, 'semantic');
     assert.equal(store.get().composerIndicatorCompact, false);
@@ -174,7 +174,7 @@ test('settings persist, merge safely, and reject unknown options without changin
 test('retired translation and prediction settings are ignored without losing marketplace localization', t => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-retired-translation-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const legacy = { thoughtTranslate: 'ai', thoughtCustomPrompt: 'old', betaThinkingTranslate: true, betaActivityTranslate: true, betaAiTranslateModel: 'old::model', betaComposerPredict: true, betaAiModel: 'p::m', betaAiPredictModel: 'keep::fast' };
+  const legacy = { contextLimit: 500000, thoughtTranslate: 'ai', thoughtCustomPrompt: 'old', betaThinkingTranslate: true, betaActivityTranslate: true, betaAiTranslateModel: 'old::model', betaComposerPredict: true, betaAiModel: 'p::m', betaAiPredictModel: 'keep::fast' };
   writeFileSync(join(dir, 'settings.json'), JSON.stringify({ ...legacy, marketplaceTranslate: true }));
   const store = createSettingsStore(dir);
   const current = store.get();
