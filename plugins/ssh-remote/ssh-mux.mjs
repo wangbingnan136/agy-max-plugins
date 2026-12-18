@@ -99,3 +99,34 @@ export function createSshMux({
 
   return { supported, argsFor, socketFor, drop, closeAll };
 }
+
+// A connected SSH process can remain silent forever after the TCP handshake.
+// Match whole protocol lines: READY is also a substring of ALREADY_INSTALLED.
+export function waitForUploadReady(child, timeoutMs) {
+  return new Promise(resolve => {
+    let buffer = '';
+    const done = state => {
+      clearTimeout(timer);
+      child.stdout?.off('data', onData);
+      child.off('close', onClose);
+      child.off('error', onClose);
+      resolve(state);
+    };
+    const onClose = () => done('closed');
+    const timer = setTimeout(() => {
+      done('timeout');
+      try { child.kill(); } catch {}
+    }, timeoutMs);
+    const onData = chunk => {
+      const lines = (buffer + String(chunk)).split(/\r?\n/);
+      buffer = lines.pop().slice(-256);
+      for (const line of lines) {
+        if (line === 'ALREADY_INSTALLED') return done('already');
+        if (line === 'READY') return done('ready');
+      }
+    };
+    child.stdout?.on('data', onData);
+    child.once('close', onClose);
+    child.once('error', onClose);
+  });
+}

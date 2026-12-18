@@ -281,7 +281,7 @@ if [ -n "$ver" ]; then
   has_server=0
   if [ -n "$arch" ]; then
     sb="$HOME/.antigravity-hub-server/bin/$ver-$arch/language_server"
-    if [ -f "$sb" ] && [ "$(dd if="$sb" bs=4 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "7f454c46" ]; then has_server=1; fi
+    if [ -x "$sb" ] && [ "$(wc -c < "$sb")" -ge 64 ] && [ "$(dd if="$sb" bs=4 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "7f454c46" ]; then has_server=1; fi
   fi
   has_node=0
   if (command -v node >/dev/null 2>&1 && node_ok node) || ([ -x "$nodedir/bin/node" ] && node_ok "$nodedir/bin/node"); then has_node=1; fi
