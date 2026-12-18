@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createSshTabsStore, createWindowRelay } from '../plugins/ssh-remote/window-relay.mjs';
+import { createSshTabsStore, createWindowRelay, parseSshConfigHosts } from '../plugins/ssh-remote/window-relay.mjs';
 import { createEgressTunnels } from '../plugins/ssh-remote/remote-egress.mjs';
 import { createSshMux } from '../plugins/ssh-remote/ssh-mux.mjs';
 import { registerModule } from '../plugins/ssh-remote/service.mjs';
@@ -16,7 +16,7 @@ function fixture(t, open, setup) {
   const controller = new AbortController();
   const events = [];
   const windows = [{ targetId: 'local', sshHost: '', sshKind: 'local' }];
-  if (open) windows.push({ targetId: 'remote', sshHost: 'gpu', sshKind: 'ssh' });
+  if (open) windows.push({ targetId: 'remote', sshHost: 'gpu', sshKind: 'ssh', origin: 'http://127.0.0.1:3333' });
   const relay = createWindowRelay({
     signal: controller.signal, home, userDataDir: home,
     tabsStore: createSshTabsStore({ filePath: join(home, 'tabs.json') }),
@@ -32,7 +32,7 @@ function fixture(t, open, setup) {
         return '';
       }
     },
-    ...setup(controller, events)
+    ...setup(controller, events, windows)
   });
   return { relay, events };
 }
@@ -126,9 +126,9 @@ test('recovery is scoped to eligible hosts and a stale proxy blocks login', asyn
   const unload = [], probes = [], actions = [], handlers = new Map();
   t.after(() => { unload.forEach(fn => fn()); rmSync(home, { recursive: true, force: true }); });
   mkdirSync(join(home, '.ssh'));
-  writeFileSync(join(home, '.ssh/config'), 'Host visible\nHost second\nHost hidden\nHost manual\n ProxyCommand dummy\n');
+  writeFileSync(join(home, '.ssh/config'), 'Host visible\nHost second\nHost hidden\nHost manual\n ProxyCommand dummy\nHost jump\n ProxyJump hop\n');
   writeFileSync(join(home, 'ssh-servers.json'), JSON.stringify({ hidden: ['hidden'] }));
-  const windows = ['visible', 'hidden', 'manual', 'unknown', 'second'].map(sshHost => ({ sshHost, targetId: sshHost, sshKind: 'ssh' }));
+  const windows = ['visible', 'hidden', 'manual', 'unknown', 'second', 'jump'].map(sshHost => ({ sshHost, targetId: sshHost, sshKind: 'ssh' }));
   await registerModule({
     registerRpc: (_, prefix, fn) => handlers.set(prefix, fn), on() {}, onUnload: (_, fn) => unload.push(fn)
   }, {
@@ -153,6 +153,76 @@ test('recovery is scoped to eligible hosts and a stale proxy blocks login', asyn
   assert.deepEqual(probes, ['visible'], 'fresh check is reusable');
   await rpc({ method: 'sshTabs.recover', reason: 'online', force: true }, local);
   assert.deepEqual(probes.slice(1).sort(), ['second', 'visible']);
+  const manual = host => rpc({ method: 'sshTabs.recover', host, reason: 'diagnose', force: true }, local);
+  await Promise.all([manual('manual'), manual('jump'), manual('manual')]);
+  assert.deepEqual(probes.slice(3).sort(), ['jump', 'manual'], 'manual checks of different targets stay independent');
+  await rpc({ method: 'sshTabs.recover', host: 'jump', reason: 'diagnose', force: true }, remote);
+  assert.equal(probes.length, 5, 'a remote window cannot request recovery of another host');
   await assert.rejects(rpc({ method: 'sshTabs.relogin', host: 'visible' }, local), /代理环境/);
   assert.deepEqual(actions, []);
+});
+
+test('ProxyJump and conditional SSH config blocks are excluded from automatic probe lists', () => {
+  const rows = parseSshConfigHosts('Host direct\n HostName 1.2.3.4\nHost jump\n ProxyJump gateway\nHost conditional\nMatch originalhost conditional\n ProxyCommand paid-start\n');
+  assert.deepEqual(rows.map(row => [row.alias, row.proxyCommand]), [
+    ['direct', false], ['jump', true], ['conditional', true]
+  ]);
+  // An unqualified Match exec is evaluated for any alias, even for a Host listed before it.
+  const ambiguous = parseSshConfigHosts('Host direct\nHost conditional\nMatch exec test\n ProxyCommand paid-start\n');
+  assert.deepEqual(ambiguous.map(row => row.proxyCommand), [true, true]);
+  assert.equal(parseSshConfigHosts('Host *\n ProxyJump gateway\nHost direct')[0].proxyCommand, true);
+  assert.equal(parseSshConfigHosts('Host direct\n ProxyJump none')[0].proxyCommand, false);
+});
+
+test('a replaced SSH runtime is never signed in or stopped by an earlier request', async t => {
+  for (const action of ['login', 'upgrade']) {
+    const { relay, events } = fixture(t, true, (_, calls, windows) => {
+      const replace = async () => {
+        windows[1].origin = 'http://127.0.0.1:4444';
+        return { ok: true, installed: true };
+      };
+      return { verifySignInTunnel: replace, prestageRemoteServer: replace };
+    });
+    const task = action === 'login' ? relay.relogin('gpu') : relay.upgrade('gpu', 'local', { scope: 'server' });
+    await assert.rejects(task, /窗口已切换/);
+    assert.deepEqual(events, []);
+  }
+});
+
+test('concurrent SSH clicks share one preparation and one native connect', async t => {
+  const pending = Promise.withResolvers();
+  const { relay, events } = fixture(t, false, (_, calls) => ({
+    prepareRemote: async () => { calls.push('prepare'); return pending.promise; }
+  }));
+  const connect = () => relay.switchTo({ sourceTargetId: 'local', targetHost: 'gpu' });
+  const a = connect(), b = connect();
+  await new Promise(resolve => setImmediate(resolve));
+  pending.resolve({});
+  const results = await Promise.all([a, b]);
+  assert.deepEqual(events, ['prepare', 'connect']);
+  assert.deepEqual(results[0], results[1]);
+});
+
+test('old staging results cannot mark a replacement runtime ready, even on the same alias', async t => {
+  const first = Promise.withResolvers();
+  let replace;
+  const { relay, events } = fixture(t, true, (_, calls, windows) => {
+    replace = () => { windows[1].origin = 'http://127.0.0.1:5555'; };
+    return {
+      checkRemoteStatus: async () => ({ serverVersions: ['2.41.1'] }),
+      prestageRemoteServer: async () => {
+        calls.push('stage');
+        return calls.length === 1 ? first.promise : { installed: true };
+      }
+    };
+  });
+  await relay.checkVersion('gpu');
+  replace();
+  first.resolve({ installed: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(relay.snapshot('').tabs.find(t => t.host === 'gpu').serverPrestaged, false);
+  await relay.checkVersion('gpu');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, ['stage', 'stage']);
+  assert.equal(relay.snapshot('').tabs.find(t => t.host === 'gpu').serverPrestaged, true);
 });

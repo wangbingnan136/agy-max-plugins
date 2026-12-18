@@ -56,7 +56,16 @@ export function startEgressProxy({
     dataDir,
     useSystemProxy: !hasExplicitEnv || Boolean(home || dataDir)
   });
+  let closed = false;
+  const clients = new Set();
   const server = createServer(client => {
+    if (closed) { client.destroy(); return; }
+    clients.add(client);
+    let outbound;
+    client.once('close', () => {
+      clients.delete(client);
+      outbound?.destroy();
+    });
     client.setTimeout(30000, () => client.destroy());
     let head = Buffer.alloc(0);
     const onData = async chunk => {
@@ -69,6 +78,7 @@ export function startEgressProxy({
       if (method !== 'CONNECT' || !m || Number(m[2]) !== 443) return client.end('HTTP/1.1 403 Forbidden\r\n\r\n');
       try {
         const address = isIP(m[1]) ? m[1] : await resolve(m[1]);
+        if (closed || client.destroyed) return;
         if (isPrivateAddress(address)) return client.end('HTTP/1.1 403 Forbidden\r\n\r\n');
         const resolved = getUpstream() || {};
         const upstream = resolved.proxy && !(resolved.bypass && shouldBypassProxy(`https://${m[1]}:443`, resolved.bypass))
@@ -79,8 +89,9 @@ export function startEgressProxy({
           // Pin the checked IP address so the upstream proxy cannot re-resolve the hostname to a private address.
           const targetHost = upstream.socks ? address : (isIP(address) === 6 ? `[${address}]` : address);
           const out = await openTunnel(upstream, { targetHost, targetPort: 443, timeoutMs: 30000 });
+          if (closed || client.destroyed) { out.destroy(); return; }
+          outbound = out;
           out.once('error', () => client.destroy());
-          client.once('error', () => out.destroy());
           client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
           if (leftover) out.write(leftover);
           client.setTimeout(0);
@@ -89,8 +100,8 @@ export function startEgressProxy({
         }
         const plainHttp = upstream ? { host: upstream.url.hostname.replace(/^\[|\]$/g, ''), port: Number(upstream.url.port) || 80 } : null;
         const out = plainHttp ? connect(plainHttp.port, plainHttp.host) : connect(443, address);
+        outbound = out;
         out.once('error', () => client.destroy());
-        client.once('error', () => out.destroy());
         out.once('connect', () => {
           if (plainHttp) {
             // Pin the checked address; the upstream must not resolve the hostname a second time.
@@ -109,7 +120,15 @@ export function startEgressProxy({
   });
   return new Promise((resolveStart, reject) => {
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => resolveStart({ port: server.address().port, close: () => server.close() }));
+    server.listen(0, '127.0.0.1', () => resolveStart({
+      port: server.address().port,
+      close() {
+        if (closed) return;
+        closed = true;
+        server.close();
+        for (const client of clients) client.destroy();
+      }
+    }));
   });
 }
 

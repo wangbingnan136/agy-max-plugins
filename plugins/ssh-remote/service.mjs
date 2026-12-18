@@ -88,7 +88,7 @@ export async function registerModule(bus, ctx) {
   };
   let installedBundle;
   const lifecycle = new AbortController();
-  const { signal } = lifecycle;
+  const signal = ctx.signal ? AbortSignal.any([ctx.signal, lifecycle.signal]) : lifecycle.signal;
   const sshMux = createSshMux({ platform: ctx.platform ?? process.platform });
   const isMuxDisabled = host => colab.isHost(host);
   bus.onUnload('ssh-remote', () => { lifecycle.abort(); sshMux.closeAll(); });
@@ -197,6 +197,7 @@ export async function registerModule(bus, ctx) {
     signal.throwIfAborted();
     if (prep.google === 0) {
       await ensureEgressReady();
+      signal.throwIfAborted();
       const fresh = !tunnels.active(host);
       tunnels.ensure(host);
       // ExitOnForwardFailure ends the tunnel at once if the port is taken; give it a moment to come up.
@@ -271,6 +272,7 @@ export async function registerModule(bus, ctx) {
     let autoHealed = false;
     if (check.directGoogle === 0 && check.tunnelGoogle === 0 && repair) {
       await ensureEgressReady();
+      signal.throwIfAborted();
       tunnels.restart(host);
       await new Promise(resolve => setTimeout(resolve, 2200));
       const retried = await installRemoteMax.checkEgress(host).catch(() => null);
@@ -301,6 +303,7 @@ export async function registerModule(bus, ctx) {
   };
   const repairHostTunnel = async host => {
     await ensureEgressReady();
+    signal.throwIfAborted();
     sshMux.drop(host, { configFile: configOf(host)?.configFile || '' });
     tunnels.restart(host);
     await new Promise(resolve => setTimeout(resolve, 2200));
@@ -309,36 +312,42 @@ export async function registerModule(bus, ctx) {
     return { ok: true, host, ...check };
   };
   // The local host owns global recovery. A renderer becoming visible is not a wake event.
-  let recoveryInFlight = null;
+  const recoveries = new Map();
   const eligibleRows = () => listServers().filter(row => row.open && !row.hidden && !row.manualOnly);
   const recoverConnections = async (reason, { force = false, onlyHost = '' } = {}) => {
     signal.throwIfAborted();
-    if (recoveryInFlight) return recoveryInFlight;
+    if (recoveries.has(onlyHost)) return recoveries.get(onlyHost);
     if (!force && Date.now() - lastRecoveryAt < 12000) return { ok: true, skipped: true, lastRecoveryAt };
-    const targets = eligibleRows().map(row => row.host).filter(host => !onlyHost || host === onlyHost);
+    // A deliberate diagnostic may target a manual-only host. Reapply the same scope
+    // after waiting for the tunnel, in case a window closed or its host changed.
+    const selectedHosts = () => (onlyHost
+      ? listServers().filter(row => row.host === onlyHost && row.open)
+      : eligibleRows()).map(row => row.host);
+    const targets = selectedHosts().filter(host => !recoveringHosts.has(host));
     if (!targets.length) return { ok: true, skipped: true };
     if (!onlyHost) lastRecoveryAt = Date.now();
     const wanted = new Set(tunnels.wantedHosts());
     const restarted = targets.filter(host => wanted.has(host));
-    recoveryInFlight = Promise.resolve().then(async () => {
+    for (const host of targets) recoveringHosts.add(host);
+    const recovery = Promise.resolve().then(async () => {
       signal.throwIfAborted();
       for (const host of targets) {
-        recoveringHosts.add(host);
         sshMux.drop(host, { configFile: configOf(host)?.configFile || '' });
       }
       for (const host of restarted) tunnels.restart(host);
       relayRef?.broadcastRefresh();
       if (restarted.length) await new Promise(resolve => setTimeout(resolve, 1200));
       signal.throwIfAborted();
-      const current = new Set(eligibleRows().map(row => row.host));
+      const current = new Set(selectedHosts());
       await Promise.all(targets.filter(h => current.has(h)).map(h => checkServer(h)));
       return { ok: true, reason, recovered: targets, tunnelsRestarted: restarted, lastRecoveryAt };
     }).finally(() => {
       for (const host of targets) recoveringHosts.delete(host);
-      recoveryInFlight = null;
+      recoveries.delete(onlyHost);
       relayRef?.broadcastRefresh();
     });
-    return recoveryInFlight;
+    recoveries.set(onlyHost, recovery);
+    return recovery;
   };
   const refreshOwnConnection = async host => {
     signal.throwIfAborted();
@@ -413,6 +422,7 @@ export async function registerModule(bus, ctx) {
     ensureRemoteServer,
     ensureRemoteNode,
     prestageRemoteServer,
+    canPrestage: host => eligibleRows().some(row => row.host === host),
     localServerVersion: () => serverCache.localVersion(),
     verifySignInTunnel,
     recoveringHosts: () => [...recoveringHosts],
@@ -448,10 +458,11 @@ export async function registerModule(bus, ctx) {
       const previous = colab.describe().filter(host => host.running);
       if (previous.length && !previous.some(host => host.mounting)) {
         const active = await colab.syncSessions().catch(() => null);
-        if (!active) return;
+        if (!active || signal.aborted) return;
         if (active) {
           const known = new Set(colab.describe().filter(host => host.running).map(host => host.alias));
           const lost = previous.filter(host => !known.has(host.alias));
+          for (const { alias } of lost) tunnels.stop(alias);
           const local = (ctx.hubWindows?.list() || []).find(win => !win.sshHost && win.sshKind !== 'ssh');
           if (lost.length && local) {
             const items = lost.map(({ alias, driveFolder }) => ({ alias, driveFolder }));
@@ -465,6 +476,7 @@ export async function registerModule(bus, ctx) {
         else colab.dropKeepAlive(host.alias);
       }
       const released = await colab.sweep(relay.isInUse);
+      for (const alias of released) tunnels.stop(alias);
       if (released.length) relay.broadcastRefresh();
     } catch { /* A failed check must not stop a runtime. */ }
     finally { colabSweepRunning = false; }
@@ -509,9 +521,9 @@ export async function registerModule(bus, ctx) {
   bus.registerRpc('ssh-remote', 'sshTabs.', async (request, rpcCtx) => {
     const callerHost = (await rpcCtx.resolveHost()) || '';
     const sourceTargetId = rpcCtx.clientId || '';
+    signal.throwIfAborted();
 
     if (request.method === 'sshTabs.list') {
-      signal.throwIfAborted();
       if (rpcCtx.sshKind !== 'ssh') provisionWindows();
       else if (sourceTargetId) provisionWindows(sourceTargetId);
       const snapshot = relay.snapshot(callerHost);
@@ -542,7 +554,10 @@ export async function registerModule(bus, ctx) {
     if (request.method === 'sshTabs.upgrade' || request.method === 'sshTabs.relogin' || request.method === 'sshTabs.checkVersion' || request.method === 'sshTabs.checkSignIn') {
       if (rpcCtx.sshKind === 'ssh' && (!callerHost || callerHost !== request.host)) throw Error('只能从本机窗口或该服务器自己的窗口操作');
       if (request.method === 'sshTabs.upgrade') return relay.upgrade(request.host, sourceTargetId, { scope: request.scope });
-      if (request.method === 'sshTabs.checkVersion') return relay.checkVersion(request.host, { force: request.force === true });
+      if (request.method === 'sshTabs.checkVersion') {
+        const force = rpcCtx.sshKind !== 'ssh' && request.force === true;
+        return relay.checkVersion(request.host, { force });
+      }
       if (request.method === 'sshTabs.checkSignIn') return relay.checkSignIn(request.host);
       return relay.relogin(request.host);
     }
@@ -609,6 +624,7 @@ export async function registerModule(bus, ctx) {
       const result = await colab.stop(host, {
         beforeRelease: () => relay.closeTab({ sourceTargetId: rpcCtx.clientId || '', callerHost, host, mode: 'window', keepPinnedTab: true })
       });
+      tunnels.stop(host);
       sshMux.drop(host, { configFile: colab.configFor(host) });
       void refreshColabUsage().catch(() => {});
       relay.broadcastRefresh();

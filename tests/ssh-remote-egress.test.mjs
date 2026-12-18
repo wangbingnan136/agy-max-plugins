@@ -363,3 +363,23 @@ test('a server that is off fails fast with the reason, and native connect errors
     assert.deepEqual(await relay.switchTo({ sourceTargetId: 'local', targetHost: 'gpu' }), { ok: false, cancelled: true });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('closing the SSH egress proxy also cancels clients still waiting for DNS', async t => {
+  const pending = Promise.withResolvers();
+  const resolving = Promise.withResolvers();
+  let upstreamCalls = 0;
+  const proxy = await startEgressProxy({
+    resolve: () => { resolving.resolve(); return pending.promise; },
+    resolveUpstream: () => { upstreamCalls++; throw Error('unexpected upstream'); }
+  });
+  const client = connect(proxy.port, '127.0.0.1');
+  const closed = new Promise(resolve => client.once('close', resolve));
+  client.on('error', () => {});
+  t.after(() => { client.destroy(); proxy.close(); });
+  client.write('CONNECT example.invalid:443 HTTP/1.1\r\n\r\n');
+  await resolving.promise;
+  proxy.close();
+  pending.resolve('203.0.113.1');
+  await closed;
+  assert.equal(upstreamCalls, 0);
+});

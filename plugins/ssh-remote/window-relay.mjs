@@ -43,9 +43,10 @@ export function parseSshConfigHosts(content = '') {
   // Includes, conditional blocks and wildcard proxies can affect more than one alias.
   // Leave ambiguous configurations to explicit checks instead of starting a paid proxy.
   let indirectProxy = false;
+  const conditionalHosts = new Set();
   let current = null;
   const flush = () => {
-    if (current && current.aliases.length) {
+    if (current && !current.conditional && current.aliases.length) {
       for (const alias of current.aliases) {
         if (!alias || /[*?!]/.test(alias)) continue;
         hosts.push({
@@ -66,8 +67,10 @@ export function parseSshConfigHosts(content = '') {
     if (!m) continue;
     const key = m[1].toLowerCase();
     const val = m[2].trim().replace(/^"(.*)"$/, '$1');
-    if (key === 'include' || (key === 'proxycommand' && !/^none$/i.test(val)
-      && (!current || current.aliases.some(alias => /[*?!]/.test(alias))))) indirectProxy = true;
+    const isProxy = (key === 'proxycommand' || key === 'proxyjump') && !/^none$/i.test(val);
+    if (key === 'include' || (isProxy && (!current || current.aliases.some(alias => /[*?!]/.test(alias))))) {
+      indirectProxy = true;
+    }
     if (key === 'host') {
       flush();
       current = { aliases: val.split(/\s+/).filter(Boolean), hostName: '', user: '', port: 0, proxyCommand: false };
@@ -75,12 +78,19 @@ export function parseSshConfigHosts(content = '') {
     }
     if (key === 'match') {
       flush();
+      // Match starts a new block, independent of the preceding Host. Only an exact
+      // originalhost list can be scoped safely without evaluating SSH directives.
+      const exact = /^originalhost\s+([a-z0-9_.-]+(?:,[a-z0-9_.-]+)*)$/i.exec(val);
+      if (exact) {
+        current = { aliases: exact[1].split(','), conditional: true, proxyCommand: true };
+        for (const alias of current.aliases) conditionalHosts.add(alias.toLowerCase());
+      } else indirectProxy = true;
       continue;
     }
     if (!current) continue;
     if (key === 'hostname' && !current.hostName) current.hostName = val;
     else if (key === 'user' && !current.user) current.user = val;
-    else if (key === 'proxycommand' && !/^none$/i.test(val)) current.proxyCommand = true;
+    else if (isProxy) current.proxyCommand = true;
     else if (key === 'port' && !current.port) {
       const p = Number(val);
       if (Number.isInteger(p) && p >= 1 && p <= 65535) current.port = p;
@@ -99,7 +109,7 @@ export function parseSshConfigHosts(content = '') {
       proxyCommand: prev.proxyCommand || item.proxyCommand
     } : item);
   }
-  return [...merged.values()].map(({ hostName, port, ...item }) => ({ ...item, host: hostName || item.alias, port: port || 22, proxyCommand: indirectProxy || item.proxyCommand }));
+  return [...merged.values()].map(({ hostName, port, ...item }) => ({ ...item, host: hostName || item.alias, port: port || 22, proxyCommand: indirectProxy || conditionalHosts.has(item.alias.toLowerCase()) || item.proxyCommand }));
 }
 
 export function listLocalSshConfigHosts({ home = homedir() } = {}) {
@@ -285,6 +295,7 @@ export function createWindowRelay({
   ensureRemoteServer = null,
   ensureRemoteNode = null,
   prestageRemoteServer = null,
+  canPrestage = () => true,
   localServerVersion = () => '',
   verifySignInTunnel = null,
   recoveringHosts = () => [],
@@ -301,6 +312,7 @@ export function createWindowRelay({
   sleep = ms => new Promise(r => setTimeout(r, ms))
 }) {
   const connectingHosts = new Set();
+  const pendingConnections = new Map();
   const closedUnpinnedHosts = new Set();
   const upgradingHosts = new Set();
   const serverVersions = new Map(); // host -> newest running remote hub server version
@@ -310,8 +322,22 @@ export function createWindowRelay({
   const statusCheckedAt = new Map(); // host -> timestamp of last status probe
   const restartedHosts = new Set(); // at most one automatic server restart per host per session
   const prestagedVersions = new Map(); // host -> version already pre-staged on disk for instant restart
-  const staging = new Map(); // host + version -> the one in-flight upload
+  const staging = new Map(); // runtime + version -> the one in-flight upload
   const signInErrors = new Map(); // host -> { message, at }
+  const runtimes = new Map();
+  function runtimeFor(host, win = findHostWindow(host)) {
+    const key = win ? JSON.stringify([host, win.targetId, win.origin || '']) : '';
+    if (runtimes.get(host) !== key) {
+      if (runtimes.has(host)) {
+        for (const cache of [checkingStatus, statusCheckedAt, prestagedVersions, signInErrors, serverVersions, maxVersions, maxDisabled]) {
+          cache.delete(host);
+        }
+      }
+      if (key) runtimes.set(host, key);
+      else runtimes.delete(host);
+    }
+    return key;
+  }
   const emails = new Map(); // targetId -> signed-in Google account shown by that window ('' if checked and unsigned)
   let emailsCheckedAt = 0;
 
@@ -327,14 +353,17 @@ export function createWindowRelay({
 
   function stageServer(host, version, background) {
     signal?.throwIfAborted();
-    const key = JSON.stringify([host, version]);
+    const runtime = runtimeFor(host);
+    if (!runtime) return Promise.resolve(null);
+    const key = JSON.stringify([runtime, version]);
     if (staging.has(key)) return staging.get(key);
     const job = Promise.resolve().then(() => {
       signal?.throwIfAborted();
+      if (runtimeFor(host) !== runtime) return null;
       return prestageRemoteServer(host, version, { background });
     }).then(result => {
       signal?.throwIfAborted();
-      if (result?.installed) {
+      if (result?.installed && runtimeFor(host) === runtime) {
         prestagedVersions.set(host, version);
       }
       return result;
@@ -347,7 +376,7 @@ export function createWindowRelay({
   }
 
   function schedulePrestage(host) {
-    if (!prestageRemoteServer || signal?.aborted || upgradingHosts.has(host)) return;
+    if (!prestageRemoteServer || signal?.aborted || upgradingHosts.has(host) || !canPrestage(host)) return;
     const target = localServerVersion();
     const remote = serverVersions.get(host);
     if (!remote || !target || !isOlderVersion(remote, target) || prestagedVersions.get(host) === target) return;
@@ -392,6 +421,19 @@ export function createWindowRelay({
 
   function findHostWindow(host, list = getHubList()) {
     return list.find(w => w.sshHost === host) || null;
+  }
+
+  // A restored window can keep its targetId while changing servers. Snapshot the
+  // origin before awaiting transfers or OAuth checks and recheck before acting.
+  function guardWindow(target) {
+    const { targetId, sshHost, origin } = target;
+    const current = () => !signal?.aborted && getHubList().some(win =>
+      win.targetId === targetId && win.sshHost === sshHost && win.origin === origin);
+    const check = () => {
+      signal?.throwIfAborted();
+      if (!current()) throw Error('SSH 窗口已切换或关闭，请在当前窗口重试。');
+    };
+    return { current, check };
   }
 
   function broadcastRefresh() {
@@ -469,6 +511,7 @@ export function createWindowRelay({
   function buildTabsSnapshot(callerHost = '') {
     const windows = getHubList();
     const openHosts = new Set(windows.map(w => w.sshHost).filter(Boolean));
+    for (const host of runtimes.keys()) if (!openHosts.has(host)) runtimeFor(host, null);
     for (const h of openHosts) {
       if (!closedUnpinnedHosts.has(h)) {
         tabsStore.upsert(h);
@@ -500,6 +543,7 @@ export function createWindowRelay({
     const localVer = localServerVersion();
     const tabs = visibleSaved.map(t => {
       const win = findHostWindow(t.host, windows);
+      const runtimeKey = runtimeFor(t.host, win);
       const runtime = colabHosts.get(t.host);
       const wslInfo = wslHostMap.get(t.host);
       const tState = tunnelStateOf(t.host);
@@ -518,7 +562,7 @@ export function createWindowRelay({
         ...(signInErr ? { signInError: signInErr.message } : {}),
         serverVersion: serverVersions.get(t.host) || '',
         serverPrestaged: Boolean(localVer && prestagedVersions.get(t.host) === localVer),
-        serverPrestaging: staging.has(JSON.stringify([t.host, localVer])),
+        serverPrestaging: staging.has(JSON.stringify([runtimeKey, localVer])),
         maxVersion: maxVersions.get(t.host) || '',
         maxEnabled: !maxDisabled.has(t.host),
         ...(wslInfo ? { wsl: { distro: wslInfo.distro, version: wslInfo.version, running: wslInfo.running, isDefault: wslInfo.isDefault, prepared: wslInfo.prepared } } : {}),
@@ -647,7 +691,19 @@ export function createWindowRelay({
       return { ok: true, host: '' };
     }
 
-    if (colab?.isHost(destHost) && connectingHosts.has(destHost)) throw Error('这台 Colab 主机正在连接，请稍等。');
+    const pending = pendingConnections.get(destHost);
+    if (pending) {
+      // Never share a paid startup/consent result with another window.
+      if (colab?.isHost(destHost)) throw Error('这台 Colab 主机正在连接，请稍等。');
+      return pending;
+    }
+    const job = connectHost({ destHost, sourceTargetId, sourceBounds, callerHost, gpu });
+    pendingConnections.set(destHost, job);
+    try { return await job; }
+    finally { pendingConnections.delete(destHost); }
+  }
+
+  async function connectHost({ destHost, sourceTargetId, sourceBounds, callerHost, gpu }) {
     closedUnpinnedHosts.delete(destHost);
     const savedEntry = tabsStore.list().find(t => t.host === destHost);
     const isUserConfigHost = listLocalSshConfigHosts({ home }).some(c => c.alias === destHost);
@@ -761,7 +817,9 @@ export function createWindowRelay({
 
   async function closeTab({ sourceTargetId, callerHost = '', host, mode = 'window', keepPinnedTab = false }) {
     const targetHost = validateDestination(host);
+    signal?.throwIfAborted();
     const targetWin = findHostWindow(targetHost);
+    const guard = targetWin && guardWindow(targetWin);
 
     if (mode === 'stopServer') {
       if (!targetWin) {
@@ -774,6 +832,7 @@ export function createWindowRelay({
       if (sourceTargetId && sourceTargetId !== targetWin.targetId) {
         await switchTo({ sourceTargetId, callerHost, targetHost });
       }
+      guard.check();
       await hubWindows.evalIn(targetWin.targetId, 'globalThis.sshRemote?.stopServer?.()', { awaitPromise: false }).catch(() => {});
       return { ok: true, stoppingPrompted: true };
     }
@@ -795,6 +854,7 @@ export function createWindowRelay({
     }
 
     if (targetWin) {
+      guard.check();
       await hubWindows.evalIn(targetWin.targetId, 'globalThis.electronNative?.close?.()', { awaitPromise: false }).catch(() => {});
       await sleep(120);
       await hubWindows.pollNow?.().catch(() => {});
@@ -816,11 +876,13 @@ export function createWindowRelay({
   async function provision(host, targetId) {
     const target = findHostWindow(validateDestination(host));
     if (!target || target.sshKind !== 'ssh' || target.targetId !== targetId || !syncRemote) return false;
+    runtimeFor(target.sshHost, target);
+    const guard = guardWindow(target);
     const nativeHost = await hubWindows.evalIn(targetId, 'globalThis.sshRemote?.getState?.().then(state => state.currentHost)').catch(() => null);
-    if (signal?.aborted || nativeHost !== host) return false;
+    if (!guard.current() || nativeHost !== host) return false;
     onProgress(host, 'sync');
     try {
-      await setUpServer(host, targetId);
+      await setUpServer(host, targetId, guard);
     } finally {
       onProgress(host, 'done');
     }
@@ -864,6 +926,7 @@ export function createWindowRelay({
   }
 
   async function checkVersion(host, { force = false } = {}) {
+    signal?.throwIfAborted();
     const targetHost = validateDestination(host);
     const read = () => ({
       ok: true,
@@ -872,7 +935,8 @@ export function createWindowRelay({
       maxVersion: maxVersions.get(targetHost) || '',
       maxEnabled: !maxDisabled.has(targetHost)
     });
-    if (!checkRemoteStatus || !findHostWindow(targetHost) || upgradingHosts.has(targetHost)) return read();
+    const runtime = runtimeFor(targetHost);
+    if (!checkRemoteStatus || !runtime || upgradingHosts.has(targetHost) || (!force && !canPrestage(targetHost))) return read();
     const existing = checkingStatus.get(targetHost);
     if (existing) return existing;
     const last = statusCheckedAt.get(targetHost) || 0;
@@ -882,6 +946,7 @@ export function createWindowRelay({
       try {
         const status = await checkRemoteStatus(targetHost);
         signal?.throwIfAborted();
+        if (runtimeFor(targetHost) !== runtime) return read();
         if (applyRemoteStatus(targetHost, status, { clearMissing: true })) broadcastRefresh();
         return read();
       } finally {
@@ -892,19 +957,19 @@ export function createWindowRelay({
     return task;
   }
 
-  async function setUpServer(host, targetId) {
+  async function setUpServer(host, targetId, guard) {
     if (prepareRemote) await prepareRemote(host);
-    signal?.throwIfAborted();
+    guard.check();
     // A failed Max install must not keep a server without proxy or Node from being restarted below.
     let syncError = null;
     const status = await syncRemote(host).catch(error => { syncError = error; return null; });
-    signal?.throwIfAborted();
+    guard.check();
     applyRemoteStatus(host, status, { clearMissing: true });
     if (status) statusCheckedAt.set(host, Date.now());
     broadcastRefresh();
     // A server started before the proxy or Node was set up (first connect, restored window) lacks them: restart it once.
     if (prepareRemote && restartStaleServer && !restartedHosts.has(host) && (await prepareRemote(host))?.stale > 0) {
-      signal?.throwIfAborted();
+      guard.check();
       restartedHosts.add(host);
       onProgress(host, 'restart');
       // Close the window first: a window left on a stopped server only shows an error, and native connect reuses it.
@@ -945,11 +1010,13 @@ export function createWindowRelay({
     const target = findHostWindow(targetHost);
     if (!target) throw Error('请先连接此 SSH 服务器');
     signal?.throwIfAborted();
+    runtimeFor(target.sshHost, target);
+    const guard = guardWindow(target);
     signInErrors.delete(targetHost);
     let tunnel = null;
     if (verifySignInTunnel) {
       tunnel = await verifySignInTunnel(targetHost, { repair: true });
-      signal?.throwIfAborted();
+      guard.check();
       if (!tunnel?.ok || tunnel.staleProxy) {
         const msg = tunnel?.reason || '远端无法连通 Google 登录服务（oauth2.googleapis.com），请先检查 37845 出口隧道或本机代理。';
         signInErrors.set(targetHost, { message: msg, at: Date.now() });
@@ -958,7 +1025,7 @@ export function createWindowRelay({
       }
     }
     await hubWindows.cdpSend(target.targetId, 'Page.bringToFront').catch(() => {});
-    signal?.throwIfAborted();
+    guard.check();
     // Trigger native OAuth login and keep watching for callback failures without blocking the RPC for the whole browser flow.
     const loginPromise = hubWindows.evalIn(
       target.targetId,
@@ -969,7 +1036,7 @@ export function createWindowRelay({
       loginPromise.then(value => ({ settled: true, value }), error => ({ settled: true, error })),
       sleep(1200).then(() => ({ settled: false }))
     ]);
-    signal?.throwIfAborted();
+    guard.check();
     if (outcome.settled && outcome.error) {
       const msg = formatSignInError(targetHost, outcome.error);
       signInErrors.set(targetHost, { message: msg, at: Date.now() });
@@ -978,12 +1045,12 @@ export function createWindowRelay({
     }
     if (!outcome.settled) {
       void loginPromise.then(() => {
-        if (signal?.aborted) return;
+        if (!guard.current()) return;
         signInErrors.delete(targetHost);
         emailsCheckedAt = 0;
         void refreshAccounts().catch(() => {});
       }, error => {
-        if (signal?.aborted) return;
+        if (!guard.current()) return;
         const msg = formatSignInError(targetHost, error);
         signInErrors.set(targetHost, { message: msg, at: Date.now() });
         broadcastRefresh();
@@ -1018,20 +1085,22 @@ export function createWindowRelay({
     if (!target) throw Error('请先连接此 SSH 服务器');
     if ((upgradeScope === 'max' || upgradeScope === 'all') && !syncRemote) throw Error('请先连接此 SSH 服务器');
     if (upgradingHosts.has(targetHost)) throw Error('此服务器正在升级');
+    runtimeFor(target.sshHost, target);
+    const guard = guardWindow(target);
     upgradingHosts.add(targetHost);
     let local;
     try {
       if (upgradeScope === 'max') {
         onProgress(targetHost, 'sync');
         const status = await syncRemote(targetHost, { upgrade: true });
-        signal?.throwIfAborted();
+        guard.check();
         statusCheckedAt.set(targetHost, Date.now());
         applyRemoteStatus(targetHost, status);
         broadcastRefresh();
         return { ok: true, scope: 'max', version: status?.version || maxVersions.get(targetHost) || '' };
       }
       const bounds = await readWindowBounds(target.targetId);
-      signal?.throwIfAborted();
+      guard.check();
       local = findLocalWindow();
       if (!local) {
         await hubWindows.evalIn(target.targetId, 'globalThis.sshRemote?.openLocalWindow?.()');
@@ -1040,13 +1109,13 @@ export function createWindowRelay({
       if (!local) throw Error('未找到本机窗口，无法在重启后重新连接');
       const state = () => hubWindows.evalIn(local.targetId, 'globalThis.sshRemote?.getState?.()');
       if (!(await state())?.connectedHosts?.includes(targetHost)) throw Error('SSH 连接已断开，请重新连接后再升级');
-      signal?.throwIfAborted();
+      guard.check();
       let version = maxVersions.get(targetHost) || '';
       if (upgradeScope === 'all') {
         // The bar in the strip, not a modal card: syncing takes minutes and the windows stay usable meanwhile.
         onProgress(targetHost, 'sync');
         const status = await syncRemote(targetHost, { upgrade: true });
-        signal?.throwIfAborted();
+        guard.check();
         version = status?.version || version;
         statusCheckedAt.set(targetHost, Date.now());
         applyRemoteStatus(targetHost, status);
@@ -1062,8 +1131,9 @@ export function createWindowRelay({
       }
       // stopServer asks with a native sheet on the server window. CDP bringToFront does not raise that window from the
       // local one, so the sheet stayed hidden until the 90 s timeout; switchTo raises it through the native connect.
+      guard.check();
       await switchTo({ sourceTargetId: callerTargetId || local.targetId, targetHost });
-      signal?.throwIfAborted();
+      guard.check();
       onProgress(targetHost, 'restart');
       let stopError;
       try { await hubWindows.evalIn(target.targetId, 'globalThis.sshRemote.stopServer()', { timeout: 90000 }); }
