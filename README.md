@@ -10,6 +10,13 @@ scripts/build.mjs    打包、签名、生成 catalog.json 与离线合集
 scripts/dev.mjs      把插件目录挂到本机 Max 上调试
 ```
 
+## 从 2026.12.16 升级
+
+- 更新「统计与额度」后，原有自动压缩阈值继续生效，可在「底栏与概览」里调整。旧版聊天插件的实验性 `contextLimit` 已停用。
+- 「元素周期模型台」是可选插件。安装后，默认阈值在模型台设置里调整，默认跟随统计插件。开启独立默认值后，可以单独设置模型台的阈值。某个模型设为 0 时，该模型关闭轮末自动压缩。
+- 模型台单独使用时，可在设置里填写独立阈值。没有可用的原生切换接口时，点击模型按钮仍会打开原生菜单。按住 Alt 点击也可直接打开原生菜单。
+- SSH 只自动检查已打开、可见且配置明确的服务器。跳板机、代理命令以及无法判断适用范围的条件配置，请在服务器管理页逐台检查。
+
 ## 插件开发标准
 
 下面每一条都有测试把关（`tests/plugin-contract.test.mjs`、`examples/hello-notes/hello-notes.test.mjs`，核心里的 `tests/plugin-agnostic-core.test.mjs`、`tests/new-plugin.test.mjs`）。

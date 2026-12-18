@@ -1392,7 +1392,7 @@
         && Boolean(adapter.isConversationIdleForKeepAlive?.(cid));
     }
 
-    function compactIdleConversation(cid, source, refresh, { allowBackground = false, onSettled = null } = {}) {
+    function compactIdleConversation(cid, source, refresh, { allowBackground = false, onSettled = null, stillIdle } = {}) {
       if (!canCompactIdleConversation(cid, source, { allowBackground })) {
         onSettled?.({ ok: false, reason: 'not_idle' });
         return false;
@@ -1401,7 +1401,7 @@
       sess.inFlight = true;
       refresh?.();
       let outcome = { ok: false, reason: 'error' };
-      void adapter.sendBackgroundCompact(cid).then(result => {
+      void adapter.sendBackgroundCompact(cid, stillIdle).then(result => {
         outcome = result || { ok: false, reason: 'error' };
         if (result?.ok || result?.reason === 'already_compacted') sess.compacted = true;
         else if (result?.reason !== 'busy') sess.tripReason = 'error';
@@ -1413,6 +1413,44 @@
         onSettled?.(outcome);
       });
       return true;
+    }
+
+    // Keep the existing threshold working on desktops without the optional picker.
+    // Reuse the keep-alive lock for the picker, manual compact and automatic compact.
+    const compactTurns = new Map();
+    function dispatchCompact(cid, stillIdle) {
+      return new Promise(resolve => {
+        compactIdleConversation(cid, null, emit, { allowBackground: true, stillIdle, onSettled: resolve });
+      });
+    }
+    function checkGlobalThreshold(cid, data) {
+      const threshold = options.autoCompactTokens;
+      if (!threshold || disposed || !options.enabled || !cid || !data || data._degraded
+          || (data.conversationId && data.conversationId !== cid) || bus.getService?.('model-auto-compact')?.active()) return;
+      const cw = data.contextWindow;
+      if (!(cw?.usedTokens >= threshold) || cw.compacted || data.compacted) return;
+      const stillIdle = () => {
+        if (disposed || !options.enabled || options.autoCompactTokens !== threshold || document.visibilityState === 'hidden'
+            || bus.getService?.('model-auto-compact')?.active()) return false;
+        const current = currentId();
+        if (!current) return false;
+        if (current === cid) return true;
+        const root = adapter.store?.()?.getState?.()?.multiConvoLayout?.rootNode;
+        if (root?.type !== 'split') return false;
+        const contains = (node, id) => node?.type === 'pane' ? node.cascadeId === id
+          : Array.isArray(node?.children) && node.children.some(child => contains(child, id));
+        return contains(root, current) && contains(root, cid);
+      };
+      if (!stillIdle()) return;
+      const tail = data.turns?.at(-1);
+      const sig = tail ? `turn:${data.turns.length}:${tail.stepIndexEnd ?? tail.turnNumber}`
+        : `request:${data.requests?.length || 0}:${cw.usedTokens}`;
+      if (compactTurns.get(cid) === sig || !canCompactIdleConversation(cid, null, { allowBackground: true })) return;
+      compactTurns.set(cid, sig);
+      if (compactTurns.size > 128) compactTurns.delete(compactTurns.keys().next().value);
+      void dispatchCompact(cid, stillIdle).then(result => {
+        if (['busy', 'not_idle'].includes(result?.reason) && compactTurns.get(cid) === sig) compactTurns.delete(cid);
+      });
     }
 
     function keepAliveQuota(model, fallback) {
@@ -2445,6 +2483,7 @@
       if (disposed || !cid || !data) return;
       requestMissingMetrics(cid, data);
       ingestStateForKeepAlive(cid, withMetrics(data));
+      checkGlobalThreshold(cid, data);
     }
     function onConversationRefreshed(id, execution) {
       if (disposed) return;
@@ -2461,6 +2500,9 @@
         .slice(0, 2);
     }
     function afterRefresh() {
+      if (options.autoCompactTokens && !bus.getService?.('model-auto-compact')?.active()) {
+        for (const cid of visiblePaneConversationIds()) checkGlobalThreshold(cid, stateForConversation?.(cid));
+      }
       dispatchDueKeepAlive(Date.now());
     }
     function restoreLabels() {
@@ -2723,6 +2765,7 @@
       clearTimeout(keepAliveRetryTimer);
       keepAliveQueueBusy = false;
       cacheKeepAliveSessions.clear();
+      compactTurns.clear();
       legacyMetrics.clear();
       subagentStats.clear();
       subagentList = [];
@@ -2774,7 +2817,7 @@
       }
     };
 
-    return { renderComposer, composerHidden, syncConversation, health, cleanup, onOptions, onSettingsChanged, onStateIngested, onConversationRefreshed, backgroundIds, afterRefresh, refreshAccount, loadDashboard, ensureFxRate };
+    return { dispatchCompact, renderComposer, composerHidden, syncConversation, health, cleanup, onOptions, onSettingsChanged, onStateIngested, onConversationRefreshed, backgroundIds, afterRefresh, refreshAccount, loadDashboard, ensureFxRate };
   }
 
   const clients = new WeakMap();
@@ -2787,6 +2830,9 @@
   const clientNow = () => clientFor(activeKit);
   const withClient = (kit, fn) => { try { const client = clientFor(kit); if (client) fn(client); } catch (error) { console.error('[agy-max] module "telemetry" client hook failed', error); } };
 
+  bus.registerService('telemetry', 'compact-dispatch', {
+    send: (cid, stillIdle) => clientNow()?.dispatchCompact(cid, stillIdle)
+  });
   bus.registerService('telemetry', 'dashboard', {
     read: () => dashboard,
     account: () => account,

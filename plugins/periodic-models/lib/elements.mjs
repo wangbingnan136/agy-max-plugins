@@ -1,5 +1,5 @@
 // Shared pure helpers for the periodic-models plugin.
-// Inlined before periodic-models-client.js via module.json `clientHelpers` (export keywords stripped)
+// Inlined before periodic-models-client.js via module.json `inlineModuleScripts` (export keywords stripped)
 // and imported directly by Node unit tests.
 
 export const PERIODIC_EFFORT_ORDER = Object.freeze(['low', 'medium', 'high', 'xhigh']);
@@ -253,9 +253,10 @@ export function elementBySymbol(sym) {
   return ELEMENT_LOOKUP.bySym.get(String(sym || '').trim().toLowerCase()) || null;
 }
 
-export function knownPeriodicContextWindowTokens(_label, reportedMaxTokens = 0) {
-  if (Number.isFinite(reportedMaxTokens) && reportedMaxTokens > 1000000) return Math.round(reportedMaxTokens);
-  return 1000000;
+export function knownPeriodicContextWindowTokens(label, reportedMaxTokens = 0) {
+  const reported = Number.isFinite(reportedMaxTokens) && reportedMaxTokens > 0 ? Math.round(reportedMaxTokens) : 0;
+  // Keep the picker’s 1M minimum for Gemini 4 Neon only.
+  return normalizeModelFamilyKey(label) === 'gemini-4-neon' ? Math.max(1000000, reported) : reported || 1000000;
 }
 
 export function formatAutoCompactK(tok) {
@@ -301,7 +302,10 @@ export function resolveModelAutoCompactThreshold(modelLabel, options = {}) {
     const custom = Number(map[familyKey]);
     if (Number.isFinite(custom) && custom >= 0) return custom;
   }
-  const fallback = Number(options?.autoCompactTokens) || 0;
+  // When the user switches back to the shared default, retain the independent value for
+  // the next opt-in. Removing telemetry must not silently reactivate it.
+  const fallback = Number(options?.periodicDefaultTokensCustomized === true
+    ? options.periodicDefaultTokens : options?.autoCompactTokens) || 0;
   return fallback > 0 ? fallback : 0;
 }
 
@@ -424,4 +428,3 @@ export const __periodicModelsHelpers = Object.freeze({
   resolveModelAutoCompactThreshold,
   buildPeriodicModelCatalog
 });
-globalThis.__agyPeriodicModelsHelpers = __periodicModelsHelpers;

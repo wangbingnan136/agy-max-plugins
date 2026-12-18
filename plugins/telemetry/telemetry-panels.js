@@ -1153,6 +1153,34 @@ function Pricing({dashboard}){const [busy,setBusy]=R.useState(false),[error,setE
   globalThis.__agyTelemetryPanelsApi = getApi;
 
   const fmtK = tok => tok === 0 ? '0' : (tok % 1000 === 0 ? String(tok / 1000) : String(Number((tok / 1000).toFixed(1))));
+  const parseAutoCompactTokens = (raw, maxTokens = 0) => {
+    const s = String(raw ?? '').trim().toLowerCase().replace(/,/g, '');
+    if (!s || s === '0' || s === '0k' || s === 'off' || s === '关' || s === '关闭') return 0;
+    let tok;
+    if (s.endsWith('%')) {
+      const pct = Number(s.slice(0, -1));
+      if (!Number.isFinite(pct)) return null;
+      if (pct <= 0) return 0;
+      tok = Math.round((pct / 100) * (Number(maxTokens) > 0 ? Number(maxTokens) : 1000000));
+    } else if (s.endsWith('m')) {
+      const num = Number(s.slice(0, -1));
+      if (!Number.isFinite(num)) return null;
+      if (num <= 0) return 0;
+      tok = Math.round(num * 1000000);
+    } else if (s.endsWith('w') || s.endsWith('万')) {
+      const num = Number(s.slice(0, -1));
+      if (!Number.isFinite(num)) return null;
+      if (num <= 0) return 0;
+      tok = Math.round(num * 10000);
+    } else {
+      const hasK = s.endsWith('k');
+      const num = Number(hasK ? s.slice(0, -1) : s);
+      if (!Number.isFinite(num)) return null;
+      if (num <= 0) return 0;
+      tok = !hasK && num > 2000 ? Math.round(num) : Math.round(num * 1000);
+    }
+    return Math.max(1000, Math.min(2000000, tok));
+  };
 
   function renderKeepAliveSubwell(ctx) {
     const { options, isFilteringAll, env, labelWithTip, renderNumBox, UP, text, h } = ctx;
@@ -1238,10 +1266,16 @@ function Pricing({dashboard}){const [busy,setBusy]=R.useState(false),[error,setE
   }
 
   function renderBarSettings(kit, ctx) {
-    const { R, h, t, text, settingsSection, toggle, options, isFilteringAll, env, UP, Select } = ctx;
+    const { R, h, t, text, settingsSection, toggle, labelWithTip, renderNumBox, options, isFilteringAll, env, UP, Select } = ctx;
+    const curAutoCompact = options.autoCompactTokens ?? 0;
     return h(R.Fragment, null,
       settingsSection(text('输入框底栏指标', 'Composer status bar'), h(TP, null,
         toggle('contextRing', '上下文圆环', text('在输入框下方显示上下文占用圆环与拆解浮窗。', 'Show context usage ring and breakdown popover.')),
+        !bus?.getService?.('model-auto-compact') && h(UP, { label: labelWithTip(text('自动压缩阈值', 'Auto-compact at'), text('上下文达到该长度时在当前回复结束后自动执行 /compact（1 至 2000k，支持 200 / 200k / 50%；填 0 关闭）。', 'Auto-run /compact when context reaches this size after a turn ends (1–2000k; 0 disables).')), description: text('保留原有阈值。安装元素周期模型台后，可按模型单独设置。', 'Your existing threshold is preserved. Install Periodic Model Matrix for per-model rules.'), 'data-testid': 'agy-setting-row-autoCompactTokens', rightElement: renderNumBox({
+          keyId: 'autoCompactTok', displayVal: fmtK(curAutoCompact), placeholder: '0', unit: curAutoCompact === 0 ? text('k (已关)', 'k (Off)') : 'k',
+          ariaLabel: text('自动压缩阈值 (k Tokens，填 0 关闭)', 'Auto-compact threshold (k tokens, 0 for off)'), testId: 'agy-auto-compact-tokens-setting',
+          onCommit: raw => { const parsed = parseAutoCompactTokens(raw, env.state()?.contextWindow?.maxTokens); const v = parsed == null ? curAutoCompact : parsed; if (v !== curAutoCompact) void env.change({ autoCompactTokens: v }); return fmtK(v); }
+        }) }),
         toggle('speedStats', text('速度与统计', 'Speed & statistics'), text('在输入框下方显示生成速度码表与会话统计。', 'Show generation speed dial and session stats.')),
         toggle('composerQuota', text('输入框额度指示器', 'Composer quota indicator'), text('紧邻模型选择器显示额度圆环与波浪进度浮窗。', 'Show quota ring next to model selector with wavy breakdown popover.')),
         (options.composerQuota || isFilteringAll) && h(UP, { label: text('输入框额度周期', 'Composer quota window'), description: text('自动模式取 5 小时与周限额中较低一项。', 'Auto tracks the lower of 5-hour and weekly limits.'), 'data-testid': 'agy-setting-row-composerQuotaWindow', rightElement: h(Select, { value: options.composerQuotaWindow || 'auto', onChange: composerQuotaWindow => { void env.change({ composerQuotaWindow }); }, label: text('输入框额度周期', 'Composer quota window'), testId: 'agy-composer-quota-window', items: [['auto', text('自动（较低项）', 'Auto (lower)')], ['5h', text('5 小时限额', '5-hour limit')], ['weekly', text('周限额', 'Weekly limit')], ['both', text('5 小时 + 周限额（双环）', '5h + Weekly (dual ring)')]] }) }),

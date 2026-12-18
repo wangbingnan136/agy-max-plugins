@@ -2855,3 +2855,40 @@ test('aux-management root passes stable signature so repeated MutationObserver m
 
   p.context.__agyPowertools.dispose();
 });
+
+test('core injection loads, removes and reinstalls the model picker without stale globals', async () => {
+  const { nativeSource } = await import('@agy-max/core-src/lib/native-host.mjs');
+  const { fileURLToPath } = await import('node:url');
+  const { context, document } = page(true);
+  const origin = 'https://127.0.0.1:5000';
+  const dir = fileURLToPath(new URL('../plugins/periodic-models/', import.meta.url));
+  const manifest = JSON.parse(readFileSync(join(dir, 'module.json'), 'utf8'));
+  Object.assign(context, {
+    window: context, top: context, location: { origin, pathname: '/' }, navigator: {},
+    createFileRoute: () => () => ({}), addEventListener() {}, removeEventListener() {}, URL
+  });
+  document.getElementById = id => id === 'root' ? { firstElementChild: {} } : null;
+  // Only mock Antigravity's bindings. Run the host's actual ordering, cleanup and window scripts.
+  Object.defineProperty(context, '__agyResolveNativeBindings', {
+    get: () => () => ({ bindings: { B: context.React, HC: context.HC, VD: () => ({}), names: {} }, names: {} }),
+    set() {}
+  });
+  context.__agyPowertoolsHost = raw => {
+    const { id } = JSON.parse(raw);
+    queueMicrotask(() => context.__agyPowertoolsReceive?.(id, { enabled: true }));
+  };
+  context.__agyPeriodicModelsHelpers = { stale: true };
+  for (const enabled of [true, false, true]) {
+    const script = nativeSource(origin, [], {
+      activeModules: enabled ? [manifest.id] : [], resolveModuleDir: () => dir,
+      initialSettings: { enabled: true }, staleGlobals: manifest.clientGlobals, clientTeardown: manifest.clientTeardown
+    });
+    vm.runInContext(script, context);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(context.__agyCompatibilityError, undefined);
+    assert.equal(Boolean(context.__agyPeriodicModels), enabled);
+    assert.equal(context.__agyPeriodicModelsHelpers, undefined);
+    assert.equal(context.__agyModuleBus.listSettingsGroups().filter(g => g.moduleId === manifest.id).length, Number(enabled));
+  }
+  context.__agyPowertools.dispose();
+});

@@ -1,6 +1,6 @@
 {
   "id": "periodic-models",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "coreApi": 4,
   "order": 45,
   "defaultInstalled": false,
@@ -16,7 +16,7 @@
     "en": "18-column holographic periodic table model picker with automatic IUPAC element matching and per-model auto-compact thresholds."
   },
   "settingsSchema": "./settings.mjs",
-  "clientHelpers": [
+  "inlineModuleScripts": [
     "lib/elements.mjs"
   ],
   "clientScripts": [
@@ -25,7 +25,8 @@
   "clientStage": "late",
   "clientOrder": 40,
   "clientGlobals": [
-    "__agyPeriodicModels"
+    "__agyPeriodicModels",
+    "__agyPeriodicModelsHelpers"
   ],
   "clientTeardown": [
     "globalThis.__agyPeriodicModels?.dispose?.()"
@@ -34,7 +35,8 @@
     "periodicModelPicker",
     "periodicMatrixTheme",
     "periodicMatrixSpotlight",
-    "autoCompactTokens",
+    "periodicDefaultTokens",
+    "periodicDefaultTokensCustomized",
     "modelAutoCompactMap"
   ]
 }

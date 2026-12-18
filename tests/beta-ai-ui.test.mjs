@@ -183,6 +183,7 @@ test('Settings & Page persist tab memory in localStorage, drop the retired AI As
   assert.ok(findByTestId(telTree, 'agy-setting-row-composerIndicatorCompact'));
   assert.ok(findByTestId(telTree, 'agy-setting-row-composerQuota'));
   assert.ok(findByTestId(telTree, 'agy-setting-row-composerQuotaWindow'));
+  assert.ok(findByTestId(telTree, 'agy-setting-row-autoCompactTokens'), 'existing users retain the threshold setting without the picker');
   assert.equal(findByTestId(telTree, 'agy-setting-row-composerCachePill'), null);
 
   // Telemetry cache sub-tab ('telemetry:cache' / legacy 'context') collapses 6 keep-alive sub-rows when cacheKeepAlive is OFF, and omits chat-flow keys

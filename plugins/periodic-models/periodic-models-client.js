@@ -1,6 +1,7 @@
 (() => {
   const bus = globalThis.__agyModuleBus;
-  const H = globalThis.__agyPeriodicModelsHelpers;
+  // inlineModuleScripts and clientScripts share the host's per-injection closure.
+  const H = typeof __periodicModelsHelpers === 'object' ? __periodicModelsHelpers : null;
   if (!bus || !H) return;
 
   const STYLE_ID = 'agy-periodic-models-style';
@@ -112,6 +113,26 @@
 .agy-pm-modal .agy-pm-confirm{height:32px;padding:0 15px;border-radius:9px;border:0;background:var(--pm-active-bg);color:var(--pm-active-text);font-size:12.5px;font-weight:660;cursor:pointer}
 .agy-pm-confirm:hover{opacity:.92}
 
+@media (max-width:1050px){
+  #${HOST_ID}{padding:12px}
+  .agy-pm-body{padding:10px}
+  .agy-pm-grid{grid-template-columns:repeat(18,minmax(0,1fr));min-width:700px;gap:3px}
+  .agy-pm-cell{min-width:0;padding:5px 3px}
+  .agy-pm-tag{padding:1px 2px;font-size:8px}
+  .agy-pm-valley{grid-template-columns:minmax(0,1fr) minmax(238px,1.35fr);gap:8px;padding:3px}
+  .agy-pm-atom-box{display:none}
+  .agy-pm-compact-card{padding:10px 8px}
+  .agy-pm-preset{padding:0 5px}
+  .agy-pm-kpis{flex-wrap:wrap;gap:5px}
+  .agy-pm-search{width:190px}
+}
+@media (max-width:760px),(max-height:520px){
+  .agy-pm-modal{overflow:auto}
+  .agy-pm-body{flex:none}
+  .agy-pm-head,.agy-pm-fblock,.agy-pm-dock{padding:8px 10px}
+  .agy-pm-dock{position:sticky;bottom:0;background:var(--pm-bg);z-index:10}
+  .agy-pm-search{max-width:100%}
+}
 @media (prefers-reduced-motion:reduce){.agy-pm-orb-1,.agy-pm-orb-2,#${HOST_ID},.agy-pm-modal{animation:none!important;transition:none!important}}
 `;
 
@@ -119,48 +140,17 @@
     return Boolean(val && typeof val === 'object' && typeof val.forEach === 'function' && typeof val.size === 'number');
   }
 
-  function readReactFiber(node) {
-    if (!node || typeof node !== 'object') return null;
-    for (const key of Object.keys(node)) {
-      if (key.startsWith('__reactFiber$') || key.startsWith('__reactInternalInstance$')) return node[key];
-    }
-    return null;
-  }
-
-  function readModelSelectorFiber(triggerEl) {
+  // The core adapter owns React traversal. A changed provider shape must leave the native menu usable.
+  function readModelSelector(adapter, triggerEl) {
     if (!triggerEl) return null;
-    let cur = readReactFiber(triggerEl);
-    if (!cur) return null;
-    let selectorCtx = null;
-    let innerProps = null;
-    let outerProps = null;
-    let convId;
-    let hasConv = false;
-    let globalModelCtx = null;
-    for (let step = 0; cur && step < 450; step += 1, cur = cur.return) {
-      const props = cur.memoizedProps;
-      if (!props || typeof props !== 'object') continue;
-      const val = props.value;
-      if (!selectorCtx && val && typeof val === 'object' && (isMapLike(val.effortIndex) || Array.isArray(val.modelOptions))) {
-        selectorCtx = val;
-      }
-      if (typeof props.setIsOpen === 'function' && typeof props.setSelectedModel === 'function' && Array.isArray(props.modelOptions)) {
-        if (!innerProps) innerProps = props;
-        outerProps = props;
-      }
-      if (!hasConv && ('conversationId' in props) && ('placement' in props)) {
-        hasConv = true;
-        convId = props.conversationId;
-      }
-      if (!globalModelCtx && val && typeof val === 'object' && typeof val.setModelConfigByLabelForConversation === 'function') {
-        globalModelCtx = val;
-      }
-      if (selectorCtx && outerProps && hasConv && globalModelCtx) break;
-    }
-    if (!selectorCtx && !innerProps && !outerProps && !globalModelCtx) return null;
+    const values = (adapter?.providers?.(triggerEl) || []).map(entry => entry?.value).filter(Boolean);
+    const selectorCtx = values.find(v => isMapLike(v.effortIndex) || Array.isArray(v.modelOptions));
+    const globalModelCtx = values.find(v => typeof v.setModelConfigByLabelForConversation === 'function')
+      || values.find(v => typeof v.setCurrentModelConfigByLabel === 'function');
+    const local = values.find(v => typeof v.setSelectedModel === 'function');
+    const convId = adapter?.composerCascadeId?.(triggerEl) || selectorCtx?.conversationId || undefined;
+    if (!local && !globalModelCtx) return null;
     const rawOptions = [
-      ...(Array.isArray(outerProps?.modelOptions) ? outerProps.modelOptions : []),
-      ...(Array.isArray(innerProps?.modelOptions) ? innerProps.modelOptions : []),
       ...(Array.isArray(selectorCtx?.modelOptions) ? selectorCtx.modelOptions : []),
       ...(Array.isArray(globalModelCtx?.visibleModelConfigs) ? globalModelCtx.visibleModelConfigs : [])
     ];
@@ -177,11 +167,10 @@
       seenLabels.add(label);
       modelOptions.push(opt);
     }
-    const selectedModel = outerProps?.selectedModel || innerProps?.selectedModel || selectorCtx?.selectedModel
-      || (globalModelCtx && (hasConv && typeof globalModelCtx.getModelConfigForConversation === 'function'
+    const selectedModel = selectorCtx?.selectedModel || local?.selectedModel
+      || (convId && typeof globalModelCtx?.getModelConfigForConversation === 'function'
         ? globalModelCtx.getModelConfigForConversation(convId)
-        : globalModelCtx.currentModelConfig))
-      || null;
+        : globalModelCtx?.currentModelConfig);
     const orchPlanners = Array.isArray(selectorCtx?.orchestratorPlanners) ? selectorCtx.orchestratorPlanners : [];
     return {
       modelOptions,
@@ -190,22 +179,18 @@
       orchDefault: selectorCtx?.orchestratorDefaultPlanner || null,
       orchPick: selectorCtx?.orchestratorPick && typeof selectorCtx.orchestratorPick === 'object' ? selectorCtx.orchestratorPick : null,
       conversationId: convId,
-      setModelConfigByLabelForConversation: typeof globalModelCtx?.setModelConfigByLabelForConversation === 'function' ? globalModelCtx.setModelConfigByLabelForConversation : null,
-      setCurrentModelConfigByLabel: typeof globalModelCtx?.setCurrentModelConfigByLabel === 'function' ? globalModelCtx.setCurrentModelConfigByLabel : null,
-      setSelectedModel: typeof outerProps?.setSelectedModel === 'function' ? outerProps.setSelectedModel
-        : typeof innerProps?.setSelectedModel === 'function' ? innerProps.setSelectedModel
-        : typeof selectorCtx?.setSelectedModel === 'function' ? selectorCtx.setSelectedModel : null,
-      setIsOpen: typeof outerProps?.setIsOpen === 'function' ? outerProps.setIsOpen
-        : typeof innerProps?.setIsOpen === 'function' ? innerProps.setIsOpen
-        : typeof selectorCtx?.setIsOpen === 'function' ? selectorCtx.setIsOpen : null
+      setModelConfigByLabelForConversation: globalModelCtx?.setModelConfigByLabelForConversation?.bind(globalModelCtx),
+      setCurrentModelConfigByLabel: globalModelCtx?.setCurrentModelConfigByLabel?.bind(globalModelCtx),
+      setSelectedModel: local?.setSelectedModel?.bind(local),
+      setIsOpen: selectorCtx?.setIsOpen?.bind(selectorCtx)
     };
   }
 
-  function commitFiberSelection(ctx, targetOption, { isOrchPlanner = false, orchOption = null } = {}) {
+  function commitModelSelection(ctx, targetOption, { isOrchPlanner = false, orchOption = null } = {}) {
     if (!ctx || !targetOption) return false;
     try {
       if (isOrchPlanner && orchOption && targetOption !== orchOption) {
-        commitFiberSelection(ctx, orchOption, { isOrchPlanner: false });
+        commitModelSelection(ctx, orchOption, { isOrchPlanner: false });
       }
       if (isOrchPlanner && typeof ctx.orchPick?.select === 'function') {
         const defVal = ctx.orchDefault?.value;
@@ -234,10 +219,19 @@
   }
 
   // Standalone /compact dispatcher so auto-compaction keeps working even when telemetry is disabled.
-  async function dispatchStandaloneCompact(adapter, cid) {
+  function nestedSchema(parent, ...names) {
+    for (const name of names) {
+      const field = parent?.field?.[name] || parent?.fields?.find?.(f => f?.localName === name || f?.name === name);
+      if (field?.message) return field.message;
+    }
+    return null;
+  }
+
+  async function dispatchStandaloneCompact(adapter, cid, stillIdle) {
     if (!adapter || !cid) return { ok: false, reason: 'missing_adapter' };
     if (typeof adapter.sendBackgroundCompact === 'function') {
-      return adapter.sendBackgroundCompact(cid);
+      const shared = bus.getService?.('compact-dispatch')?.send(cid, stillIdle);
+      return shared ?? adapter.sendBackgroundCompact(cid);
     }
     let svc = null;
     try { svc = adapter.service?.(); } catch {}
@@ -246,7 +240,11 @@
         await svc.compactConversation({ cascadeId: cid });
         return { ok: true, method: 'rpc' };
       } catch (err) {
-        return { ok: false, reason: 'error', error: String(err?.message || err || 'rpc_failed') };
+        // A timeout can mean the server accepted the request. Only retry an unsupported RPC.
+        if (err?.code !== 12 && !/\b(?:unimplemented|method not found|unknown method)\b/i.test(String(err?.code || '') + ' ' + err?.message)) {
+          return { ok: false, reason: 'error', error: String(err?.message || err || 'rpc_failed') };
+        }
+        if (!stillIdle()) return { ok: false, reason: 'busy' };
       }
     }
     const kit = adapter.kit;
@@ -257,13 +255,24 @@
     const schemas = globalThis.__agyNativeBindings?.commonSchemas || (typeof I === 'object' ? I : null);
     const itemSchema = (typeof I === 'object' && I?.TextOrScopeItemSchema) || schemas?.TextOrScopeItemSchema || null;
     const csiSchema = schemas?.ContextScopeItemSchema || (typeof I === 'object' && I?.ContextScopeItemSchema) || null;
-    const slashScopeSchema = schemas?.SlashCommandScopeItemSchema || (typeof I === 'object' && I?.SlashCommandScopeItemSchema) || null;
-    const slashInfoSchema = schemas?.SlashCommandInfoSchema || (typeof I === 'object' && I?.SlashCommandInfoSchema) || null;
+    const slashScopeSchema = schemas?.SlashCommandScopeItemSchema || (typeof I === 'object' && I?.SlashCommandScopeItemSchema)
+      || nestedSchema(csiSchema, 'slashCommand', 'slash_command');
+    const slashInfoSchema = schemas?.SlashCommandInfoSchema || (typeof I === 'object' && I?.SlashCommandInfoSchema)
+      || nestedSchema(slashScopeSchema, 'info');
     if (!itemSchema || !csiSchema || !slashScopeSchema || typeof Wb !== 'function') {
       return { ok: false, reason: 'no_compact_schema' };
     }
     const infoInit = { name: 'compact', type: 1, icon: 'collapse_all' };
-    const infoVal = slashInfoSchema ? Wb(slashInfoSchema, infoInit) : infoInit;
+    let liveInfo;
+    if (typeof svc?.getSlashCommands === 'function') {
+      try {
+        const result = await svc.getSlashCommands({ cascadeId: cid });
+        const commands = Array.isArray(result) ? result : result?.commands;
+        liveInfo = commands?.find?.(cmd => cmd?.info?.name?.toLowerCase() === 'compact')?.info;
+      } catch {}
+    }
+    if (!stillIdle()) return { ok: false, reason: 'busy' };
+    const infoVal = liveInfo || (slashInfoSchema ? Wb(slashInfoSchema, infoInit) : infoInit);
     const slashScope = Wb(slashScopeSchema, { info: infoVal });
     const csi = Wb(csiSchema, { scopeItem: { case: 'slashCommand', value: slashScope } });
     const item = Wb(itemSchema, { chunk: { case: 'item', value: csi } });
@@ -358,14 +367,26 @@
 
   function makeController(kit) {
     const { adapter, currentId, stateForConversation, isExecActive, changeSettings, openManagementTab, getService } = kit;
-    const options = new Proxy({}, { get: (_t, key) => (kit.options?.() || {})[key] });
+    const readOptions = kit.options;
+    const options = new Proxy({}, { get: (_t, key) => readOptions?.call(kit)?.[key] });
+    // telemetry <=3.0.2 reads its trigger from the window kit. Mask just that legacy read
+    // while this controller owns turn-end compaction. The settings store and drawer stay intact.
+    let legacyView;
+    if (bus.isInstalled?.('telemetry') && bus.getService?.('dashboard') && !bus.getService('compact-dispatch') && readOptions) {
+      legacyView = () => {
+        const current = readOptions.call(kit);
+        return current?.autoCompactTokens && bus.isInstalled('periodic-models')
+          ? { ...current, autoCompactTokens: 0 } : current;
+      };
+      kit.options = legacyView;
+    }
     const uiText = (zh, en) => kit.uiText ? kit.uiText(zh, en) : (options.language === 'en' ? en : zh);
     const notify = payload => { try { kit.notify?.()?.(payload); } catch {} };
 
     let disposed = false;
     let isOpen = false;
     let activeTrigger = null;
-    let activeFiber = null;
+    let activeSelector = null;
     let cachedAccountQuota = null;
     let selectedFamilyKey = '';
     let selectedEffort = '';
@@ -383,38 +404,27 @@
     let renderCount = 0;
     const optimisticThresholds = new Map();
     const autoCompactLedger = new Map();
+    let pendingReset = null;
 
     function effectiveOptionsSnapshot() {
-      const baseMap = options.modelAutoCompactMap && typeof options.modelAutoCompactMap === 'object'
-        ? options.modelAutoCompactMap
-        : {};
-      if (!optimisticThresholds.size) return options;
-      const mergedMap = { ...baseMap };
-      for (const [k, v] of optimisticThresholds) mergedMap[k] = v;
+      const saved = pendingReset ? {} : options.modelAutoCompactMap || {};
       return {
-        autoCompactTokens: options.autoCompactTokens,
-        modelAutoCompactMap: mergedMap
+        autoCompactTokens: H.resolveModelAutoCompactThreshold('', options),
+        modelAutoCompactMap: optimisticThresholds.size ? { ...saved, ...Object.fromEntries(optimisticThresholds) } : saved
       };
     }
 
-    function effectiveOptionsSignature() {
-      const baseMap = options.modelAutoCompactMap && typeof options.modelAutoCompactMap === 'object'
-        ? options.modelAutoCompactMap
-        : {};
-      const merged = optimisticThresholds.size ? { ...baseMap, ...Object.fromEntries(optimisticThresholds) } : baseMap;
-      const mapSig = Object.keys(merged).sort().map(k => `${k}=${merged[k]}`).join(',');
+    function effectiveOptionsSignature(rules) {
+      const map = rules.modelAutoCompactMap;
       return [
-        options.enabled !== false ? '1' : '0',
-        options.language || '',
-        options.periodicModelPicker !== false ? '1' : '0',
-        options.periodicMatrixTheme || 'auto',
-        options.periodicMatrixSpotlight ? '1' : '0',
-        Number(options.autoCompactTokens) || 0,
-        mapSig
+        options.enabled !== false, options.language || '', options.periodicModelPicker !== false,
+        options.periodicMatrixTheme || 'auto', Boolean(options.periodicMatrixSpotlight),
+        rules.autoCompactTokens, Object.keys(map).sort().map(key => key + '=' + map[key]).join(',')
       ].join('|');
     }
 
-    let lastOptionsSig = effectiveOptionsSignature();
+    let lastRules = effectiveOptionsSnapshot();
+    let lastOptionsSig = effectiveOptionsSignature(lastRules);
 
     function ensureStyle() {
       if (typeof document === 'undefined' || !document.head) return;
@@ -453,6 +463,7 @@
       }
       const fromData = String(dataObj?.modelName || '').trim();
       if (fromData) return fromData;
+      if (cid !== currentId?.()) return '';
       try {
         const capModel = String(adapter?.capabilities?.()?.model || '').trim();
         if (capModel) return capModel;
@@ -464,33 +475,71 @@
     function visibleConversationIds() {
       const ids = new Set();
       const cur = currentId?.();
-      if (cur) ids.add(cur);
-      if (typeof document?.querySelectorAll === 'function') {
-        for (const el of document.querySelectorAll('[data-testid="model-selector-trigger"]')) {
-          const card = el.closest?.('.surface-composer-card,.surface-composer');
-          const cid = adapter?.composerCascadeId?.(el) || (card ? adapter?.composerCascadeId?.(card) : '') || '';
-          if (cid) ids.add(cid);
+      try {
+        const root = adapter?.store?.()?.getState?.()?.multiConvoLayout?.rootNode;
+        const walk = node => {
+          if (node?.type === 'pane' && node.cascadeId) ids.add(node.cascadeId);
+          else if (Array.isArray(node?.children)) node.children.forEach(walk);
+        };
+        if (root?.type === 'split') {
+          walk(root);
+          if (!cur || !ids.has(cur)) ids.clear();
         }
-      }
+      } catch {}
+      if (cur) ids.add(cur);
       return ids;
     }
 
+    function conversationData(cid) {
+      const data = stateForConversation?.(cid);
+      if (data) return data;
+      // With neither state provider installed, native-ui still emits conversation.refreshed.
+      // Use the adapter snapshot directly; do not start a second transcript poll.
+      if (bus.isInstalled?.('chat-flow') || bus.isInstalled?.('telemetry')) return null;
+      const exec = adapter?.executionState?.(cid);
+      const usage = exec?.contextUsage || adapter?.liveContextUsage?.(cid);
+      if (!usage || exec?.isSystemTurn || /checkpoint|compaction/i.test(exec?.live?.lastCase || '')) return null;
+      const step = exec?.userTurnStartStepIndex ?? exec?.turnStartStepIndex ?? exec?.lastStepIndex;
+      return {
+        conversationId: cid,
+        contextWindow: { usedTokens: usage.estimatedTokensUsed, maxTokens: usage.maxContextTokens },
+        turns: [{ stepIndexEnd: step ?? 'live' }]
+      };
+    }
+
     function isConversationIdle(cid) {
-      if (!cid) return false;
-      if (isExecActive?.(adapter?.executionState?.(cid))) return false;
+      const exec = adapter?.executionState?.(cid);
+      if (!cid || isExecActive?.(exec) || exec?.activeSubagents?.length) return false;
       if (typeof adapter?.isConversationIdleForKeepAlive === 'function') {
         return Boolean(adapter.isConversationIdleForKeepAlive(cid));
       }
-      return !adapter?.kit?.isConversationBusy?.(cid);
+      const native = adapter?.kit;
+      if (native?.isConversationBusy?.(cid) || native?.hasComposerDraftOrMedia?.(cid)
+          || native?.hasVisibleStopButtonForCascade?.(cid)) return false;
+      const provider = native?.resolveAgentProvider?.(cid)?.getState?.();
+      if (provider?.pendingUserInputs?.length) return false;
+      for (const card of document.querySelectorAll?.('.surface-composer-card,[data-testid="agent-input-box"]') || []) {
+        if (adapter?.isNestedComposer?.(card)) continue;
+        const id = adapter?.composerCascadeId?.(card);
+        if ((!id || id === cid) && card.querySelector?.('[data-queued-msg-id]')) return false;
+      }
+      const summary = adapter?.store?.()?.getState?.()?.trajectorySummaries?.summaries?.[cid];
+      if (summary?.notFullyIdle || summary?.hasRunningSubagents || summary?.backgroundTaskCount > 0
+          || summary?.waitingSteps?.length || native?.isRunningCascadeStatus?.(summary?.status)) return false;
+      return !exec?.live || native?.isTurnTailTrulySettled?.({
+        tailCase: exec.live.lastCase, tailStatus: exec.live.lastStatus,
+        toolCallCount: exec.live.toolCallCount, terminationReason: exec.terminationReason
+      }) !== false;
     }
 
-    function deferIdleAutoCompacts() {
+    function deferIdleAutoCompacts(previous, next) {
       for (const cid of visibleConversationIds()) {
-        const d = stateForConversation?.(cid);
+        const d = conversationData(cid);
         if (!d || !isConversationIdle(cid)) continue;
         const sig = autoCompactTurnSig(d);
         const modelLabel = activeConversationModelLabel(cid, d);
-        const threshold = H.resolveModelAutoCompactThreshold(modelLabel, effectiveOptionsSnapshot());
+        const threshold = H.resolveModelAutoCompactThreshold(modelLabel, next);
+        if (!threshold || threshold === H.resolveModelAutoCompactThreshold(modelLabel, previous)) continue;
         let entry = autoCompactLedger.get(cid);
         if (!entry) {
           entry = { inFlight: false, compactedSig: '', failedSig: '', deferredSig: sig, lastThreshold: threshold, lastModel: modelLabel };
@@ -505,10 +554,13 @@
     }
 
     function maybeTriggerAutoCompact(cid, dataObj, source = null) {
-      if (disposed || isOpen || !cid || !dataObj || dataObj._degraded || options.enabled === false) return false;
-      if (source && adapter?.isNestedComposer?.(source)) return false;
+      if (disposed || isOpen || saving || !cid || !dataObj || dataObj._degraded || options.enabled === false) return false;
+      if (document.visibilityState === 'hidden' || !visibleConversationIds().has(cid)
+          || (dataObj.conversationId && dataObj.conversationId !== cid)
+          || (source && adapter?.isNestedComposer?.(source))) return false;
+      if (!H.resolveModelAutoCompactThreshold('', options) && !Object.keys(options.modelAutoCompactMap || {}).length && !optimisticThresholds.size) return false;
       const modelLabel = activeConversationModelLabel(cid, dataObj);
-      const threshold = H.resolveModelAutoCompactThreshold(modelLabel, options);
+      const threshold = H.resolveModelAutoCompactThreshold(modelLabel, effectiveOptionsSnapshot());
       const cw = dataObj.contextWindow || {};
       const liveCw = adapter?.liveContextUsage?.(cid);
       const usedTokens = Number(cw.usedTokens ?? liveCw?.estimatedTokensUsed) || 0;
@@ -521,11 +573,12 @@
         if (autoCompactLedger.size > 128) autoCompactLedger.delete(autoCompactLedger.keys().next().value);
       }
       if (entry.lastThreshold !== threshold || entry.lastModel !== modelLabel) {
-        if (idleNow && threshold > 0 && usedTokens >= threshold) entry.deferredSig = sig;
+        if (idleNow && entry.lastSig === sig && threshold > 0 && usedTokens >= threshold) entry.deferredSig = sig;
         entry.lastThreshold = threshold;
         entry.lastModel = modelLabel;
         entry.failedSig = '';
       }
+      entry.lastSig = sig;
       if (entry.deferredSig && entry.deferredSig !== sig) entry.deferredSig = '';
       if (threshold <= 0) return false;
       const rawCompacted = Boolean(cw.compacted || dataObj.compacted);
@@ -538,9 +591,14 @@
       }
       if (!idleNow) return false;
       entry.inFlight = true;
-      void dispatchStandaloneCompact(adapter, cid).then(res => {
+      const stillIdle = () => !disposed && !isOpen && options.enabled !== false && document.visibilityState !== 'hidden'
+        && visibleConversationIds().has(cid) && isConversationIdle(cid) && entry.lastSig === sig
+        && H.resolveModelAutoCompactThreshold(activeConversationModelLabel(cid, dataObj), effectiveOptionsSnapshot()) === threshold;
+      void dispatchStandaloneCompact(adapter, cid, stillIdle).then(res => {
+        if (disposed) return;
         if (res?.ok || res?.reason === 'already_compacted') {
           entry.compactedSig = sig;
+          if (!res.ok) return;
           const kLabel = `${H.formatAutoCompactK(threshold)}K`;
           notify({
             title: uiText('自动压缩已触发', 'Auto-compact triggered'),
@@ -559,17 +617,19 @@
     }
 
     function checkAllAutoCompacts() {
-      if (disposed || options.enabled === false) return;
+      if (disposed || isOpen || saving || options.enabled === false || document.visibilityState === 'hidden') return;
+      if (!H.resolveModelAutoCompactThreshold('', options) && !Object.keys(options.modelAutoCompactMap || {}).length && !optimisticThresholds.size) return;
       for (const cid of visibleConversationIds()) {
-        const d = stateForConversation?.(cid);
+        const d = conversationData(cid);
         if (d) maybeTriggerAutoCompact(cid, d, null);
       }
     }
 
     function collectLiveCatalog(triggerEl) {
-      const fiber = readModelSelectorFiber(triggerEl);
-      activeFiber = fiber;
-      const merged = [...(fiber?.modelOptions || [])];
+      let selector = null;
+      try { selector = readModelSelector(adapter, triggerEl); } catch {}
+      activeSelector = selector;
+      const merged = [...(selector?.modelOptions || [])];
       const seen = new Set(merged.map(m => String(m?.label || m?.displayName || m?.modelId || '').trim()).filter(Boolean));
       const appendList = list => {
         for (const item of Array.isArray(list) ? list : []) {
@@ -581,14 +641,16 @@
       };
       try { appendList(adapter?.capabilities?.()?.models); } catch {}
       try { appendList(adapter?.store?.()?.getState?.()?.userStatus?.cascadeModelConfigData?.clientModelConfigs); } catch {}
-      const catalog = H.buildPeriodicModelCatalog(merged, fiber?.orchPlanners || []);
+      const catalog = H.buildPeriodicModelCatalog(merged, selector?.orchPlanners || []);
+      let activeLabel = '';
+      try { activeLabel = adapter?.capabilities?.()?.model; } catch {}
       const currentLabel = String(
-        fiber?.selectedModel?.label
-        || adapter?.capabilities?.()?.model
+        selector?.selectedModel?.label
+        || activeLabel
         || triggerEl?.textContent
         || ''
       ).trim();
-      return { fiber, catalog, currentLabel };
+      return { selector, catalog, currentLabel };
     }
 
     function loadQuotaSnapshot() {
@@ -612,8 +674,8 @@
       const maxK = Math.round(maxTokens / 1000);
       if (maxK >= 900) return [0, 256000, 512000, 768000];
       if (maxK >= 480) return [0, 128000, 256000, 384000];
-      if (maxK <= 210) return [0, 100000, 140000, 170000];
-      return [0, 120000, 180000, 220000];
+      if (maxK >= 220) return [0, 120000, 180000, 220000];
+      return [0, ...[0.5, 0.7, 0.85].map(ratio => Math.round(maxK * ratio) * 1000)];
     }
 
     const formatWindowCap = k => (k === 1024 ? '1M' : (k >= 1000 && k % 1000 === 0 ? `${k / 1000}M` : `${k}K`));
@@ -621,7 +683,7 @@
     function patchThresholdUi(host, familyKey, tokensVal) {
       if (!host || !familyKey) return;
       const maxTokens = lastRenderedMaxTokens || 1000000;
-      const maxK = maxTokens === 524288 ? 512 : Math.max(64, Math.round(maxTokens / 1000));
+      const maxK = Math.max(1, Math.round(maxTokens / 1000));
       const valK = Math.round(tokensVal / 1000);
       const pct = tokensVal > 0 ? Math.min(100, Math.round((tokensVal / Math.max(1, maxTokens)) * 100)) : 0;
       const tShort = tokensVal > 0 ? `${H.formatAutoCompactK(tokensVal)}K` : uiText('关', 'Off');
@@ -674,29 +736,53 @@
       }
     }
 
+    // Every settings write replaces the complete map. Build it after the previous write
+    // settles, keeping later edits visible even if the modal closes or a write fails.
+    let saving = false;
+    async function saveThresholds() {
+      if (saving) return;
+      saving = true;
+      try {
+        while (!disposed && (pendingReset || optimisticThresholds.size)) {
+          const edits = new Map(optimisticThresholds);
+          const reset = pendingReset;
+          const nextMap = effectiveOptionsSnapshot().modelAutoCompactMap;
+          let saved = false;
+          try { saved = await changeSettings({ modelAutoCompactMap: nextMap }) !== false; } catch {}
+          if (disposed) return;
+          if (pendingReset !== reset) continue; // a newer Reset supersedes all of these edits
+          pendingReset = null;
+          for (const [key, value] of edits) {
+            if (optimisticThresholds.get(key) === value) optimisticThresholds.delete(key);
+          }
+          if (!saved) {
+            notify({ title: uiText('压缩规则保存失败', 'Could not save compact rules'), tag: 'agy-periodic-save' });
+            syncOptions();
+          }
+        }
+      } finally {
+        saving = false;
+        if (!disposed && !isOpen) checkAllAutoCompacts();
+      }
+    }
+
+    function resetThresholds() {
+      if (disposed) return;
+      pendingReset = Symbol('reset');
+      optimisticThresholds.clear();
+      syncOptions();
+      void saveThresholds();
+    }
+
     function updateModelThreshold(familyKey, tokensVal) {
       if (!familyKey) return;
-      const prevMap = options.modelAutoCompactMap && typeof options.modelAutoCompactMap === 'object'
-        ? options.modelAutoCompactMap
-        : {};
       optimisticThresholds.set(familyKey, tokensVal);
-      lastOptionsSig = effectiveOptionsSignature();
-      deferIdleAutoCompacts();
+      const next = effectiveOptionsSnapshot();
+      deferIdleAutoCompacts(lastRules, next);
+      lastRules = next;
+      lastOptionsSig = effectiveOptionsSignature(next);
       patchThresholdUi(document.getElementById(HOST_ID), familyKey, tokensVal);
-      const nextMap = { ...prevMap, [familyKey]: tokensVal };
-      void Promise.resolve(changeSettings?.({ modelAutoCompactMap: nextMap })).then(ok => {
-        if (ok === false && !disposed) {
-          optimisticThresholds.delete(familyKey);
-          lastOptionsSig = effectiveOptionsSignature();
-          if (isOpen && !isDraggingSlider) renderModal();
-        }
-      }).catch(() => {
-        if (!disposed) {
-          optimisticThresholds.delete(familyKey);
-          lastOptionsSig = effectiveOptionsSignature();
-          if (isOpen && !isDraggingSlider) renderModal();
-        }
-      });
+      void saveThresholds();
     }
 
     function drawCometArc(host, catalog, selectedItem) {
@@ -742,7 +828,7 @@
       return modal;
     }
 
-    function renderModal() {
+    function renderModal(snapshot) {
       const host = ensureHost();
       if (!host) return;
       if (!isOpen) {
@@ -757,7 +843,7 @@
       host.hidden = false;
 
       const effOpts = effectiveOptionsSnapshot();
-      const { catalog, currentLabel } = collectLiveCatalog(activeTrigger);
+      const { catalog, currentLabel } = snapshot || collectLiveCatalog(activeTrigger);
       const allItems = [...catalog.elements, ...catalog.compounds, ...catalog.externals];
       const curKey = selectedFamilyKey && catalog.byFamily.has(selectedFamilyKey)
         ? selectedFamilyKey
@@ -784,13 +870,14 @@
           : (selectedItem.orderedEfforts.includes('high') ? 'high' : (selectedItem.orderedEfforts[0] || ''));
       }
 
-      const cid = activeFiber?.conversationId || currentId?.() || '';
+      const cid = activeSelector?.conversationId || currentId?.() || '';
       const convState = cid ? stateForConversation?.(cid) : null;
       const liveCw = cid ? adapter?.liveContextUsage?.(cid) : null;
       const reportedMax = Number(convState?.contextWindow?.maxTokens || liveCw?.maxContextTokens) || 0;
       const maxTokens = H.knownPeriodicContextWindowTokens(
         selectedItem.label,
-        selectedItem.familyKey === H.normalizeModelFamilyKey(currentLabel) ? reportedMax : 0
+        selectedItem.familyKey === H.normalizeModelFamilyKey(currentLabel) ? reportedMax
+          : Number(selectedItem.defaultOption?.maxContextTokens || selectedItem.defaultOption?.maxTokens)
       );
       lastRenderedCatalog = catalog;
       lastRenderedItem = selectedItem;
@@ -799,7 +886,7 @@
       const usedTokens = selectedItem.familyKey === H.normalizeModelFamilyKey(currentLabel)
         ? (Number(convState?.contextWindow?.usedTokens ?? liveCw?.estimatedTokensUsed) || 0)
         : 0;
-      const maxK = maxTokens === 524288 ? 512 : Math.max(64, Math.round(maxTokens / 1000));
+      const maxK = Math.max(1, Math.round(maxTokens / 1000));
       const usedK = Math.round(usedTokens / 1000);
       const usedPct = Math.min(100, Math.round((usedTokens / Math.max(1, maxTokens)) * 100));
 
@@ -946,14 +1033,15 @@
     }
 
     function applySelectedModel() {
-      const { fiber, catalog } = collectLiveCatalog(activeTrigger);
+      const { selector, catalog } = collectLiveCatalog(activeTrigger);
       const item = catalog.byFamily.get(selectedFamilyKey);
-      if (!item) { closeModal(); return false; }
+      if (!item) { openNativeMenu(); return false; }
       const targetOpt = (selectedEffort && item.efforts.get(selectedEffort)) || item.defaultOption;
       const orchOpt = catalog.compounds.find(c => !c.isOrchPlanner)?.defaultOption || null;
-      const ok = commitFiberSelection(fiber, targetOpt, { isOrchPlanner: Boolean(item.isOrchPlanner), orchOption: orchOpt });
-      closeModal();
-      if (!ok && activeTrigger) {
+      const ok = commitModelSelection(selector, targetOpt, { isOrchPlanner: Boolean(item.isOrchPlanner), orchOption: orchOpt });
+      if (ok) closeModal();
+      else if (activeTrigger) {
+        openNativeMenu();
         notify({ title: uiText('提示', 'Notice'), message: uiText('当前版本未能直接切换，已保留原生菜单入口（点「原生菜单」或按住 Alt 点击切换）。', 'Direct switch unavailable; use Native menu or Alt+Click.'), tag: 'agy-periodic-fallback' });
       }
       return ok;
@@ -963,14 +1051,17 @@
       if (disposed) return false;
       const wasOpen = isOpen;
       activeTrigger = triggerEl || document.querySelector?.('[data-testid="model-selector-trigger"]') || null;
+      let snapshot;
+      try { snapshot = collectLiveCatalog(activeTrigger); } catch { return false; }
+      if (!snapshot.selector || !snapshot.catalog.byFamily.size) return false;
       spotlightOnly = Boolean(options.periodicMatrixSpotlight);
       themeOverride = null;
       searchQuery = '';
       selectedFamilyKey = '';
       selectedEffort = '';
       isDraggingSlider = false;
-      optimisticThresholds.clear();
-      lastOptionsSig = effectiveOptionsSignature();
+      lastRules = effectiveOptionsSnapshot();
+      lastOptionsSig = effectiveOptionsSignature(lastRules);
       isOpen = true;
       loadQuotaSnapshot();
       const host = ensureHost();
@@ -979,8 +1070,8 @@
         clearTimeout(openingTimer);
         openingTimer = setTimeout(() => { host.classList?.remove?.('agy-pm-opening'); }, 220);
       }
-      renderModal();
-      try { activeFiber?.setIsOpen?.(false); } catch {}
+      renderModal(snapshot);
+      try { activeSelector?.setIsOpen?.(false); } catch {}
       return true;
     }
 
@@ -988,7 +1079,6 @@
       isOpen = false;
       isDraggingSlider = false;
       lastLitCol = null;
-      optimisticThresholds.clear();
       clearTimeout(openingTimer);
       openingTimer = null;
       const host = document.getElementById(HOST_ID);
@@ -996,6 +1086,7 @@
         host.classList?.remove?.('agy-pm-opening');
         host.hidden = true;
       }
+      checkAllAutoCompacts();
     }
 
     function openNativeMenu() {
@@ -1110,11 +1201,11 @@
       if (Date.now() < bypassNativeUntil || ev.altKey) return;
       const trigger = ev.target?.closest?.('[data-testid="model-selector-trigger"]');
       if (!trigger) return;
+      if (isOpen) closeModal();
+      else if (!openModal(trigger)) return;
       ev.preventDefault();
       ev.stopPropagation();
       ev.stopImmediatePropagation?.();
-      if (isOpen) closeModal();
-      else openModal(trigger);
     }
 
     function onDocumentKeydown(ev) {
@@ -1131,7 +1222,7 @@
       if (!editing && ev.altKey && !ev.ctrlKey && !ev.metaKey && String(ev.key || '').toLowerCase() === 'm') {
         ev.preventDefault();
         if (isOpen) closeModal();
-        else openModal(null);
+        else if (!openModal(null)) openNativeMenu();
       }
     }
 
@@ -1159,33 +1250,34 @@
       window.addEventListener('pointerup', onPointerUp);
       window.addEventListener('mouseup', onPointerUp);
     }
+    // The core already refreshes the transcript after an agent change. Only a standalone
+    // picker needs to sample live usage before that refresh.
     const stopAgentWatch = adapter?.onAgentStateChange?.(() => {
-      if (!disposed) checkAllAutoCompacts();
+      if (!disposed && !bus.isInstalled?.('chat-flow') && !bus.isInstalled?.('telemetry')) checkAllAutoCompacts();
     });
 
     function syncOptions() {
+      if (disposed) return;
+      const next = effectiveOptionsSnapshot();
+      const nextSig = effectiveOptionsSignature(next);
+      if (nextSig === lastOptionsSig) return;
+      const previous = lastRules;
+      lastRules = next;
+      lastOptionsSig = nextSig;
       if (options.enabled === false) {
         if (isOpen) closeModal();
-        optimisticThresholds.clear();
-        lastOptionsSig = effectiveOptionsSignature();
         return;
       }
-      const liveMap = options.modelAutoCompactMap && typeof options.modelAutoCompactMap === 'object'
-        ? options.modelAutoCompactMap
-        : {};
-      for (const [k, v] of optimisticThresholds) {
-        if (liveMap[k] === v) optimisticThresholds.delete(k);
-      }
-      const nextSig = effectiveOptionsSignature();
-      if (nextSig === lastOptionsSig) return;
-      lastOptionsSig = nextSig;
-      deferIdleAutoCompacts();
+      deferIdleAutoCompacts(previous, next);
       if (isOpen && !isDraggingSlider) renderModal();
     }
 
     function dispose() {
       if (disposed) return;
       disposed = true;
+      if (legacyView && kit.options === legacyView) kit.options = readOptions;
+      controllers.delete(kit);
+      if (activeController?.dispose === dispose) activeController = null;
       isOpen = false;
       isDraggingSlider = false;
       lastLitCol = null;
@@ -1193,6 +1285,7 @@
       openingTimer = null;
       if (resizeRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(resizeRaf);
       resizeRaf = null;
+      pendingReset = null;
       optimisticThresholds.clear();
       autoCompactLedger.clear();
       if (typeof document?.removeEventListener === 'function') {
@@ -1205,8 +1298,8 @@
         window.removeEventListener('mouseup', onPointerUp);
       }
       try { stopAgentWatch?.(); } catch {}
-      document.getElementById(HOST_ID)?.remove?.();
-      document.getElementById(STYLE_ID)?.remove?.();
+      document.getElementById?.(HOST_ID)?.remove?.();
+      document.getElementById?.(STYLE_ID)?.remove?.();
       if (globalThis.__agyPeriodicModels?.dispose === dispose) delete globalThis.__agyPeriodicModels;
     }
 
@@ -1217,7 +1310,8 @@
       renderCount: () => renderCount,
       maybeTriggerAutoCompact,
       checkAllAutoCompacts,
-      resolveThreshold: label => H.resolveModelAutoCompactThreshold(label, options),
+      resetThresholds,
+      resolveThreshold: label => H.resolveModelAutoCompactThreshold(label, effectiveOptionsSnapshot()),
       syncOptions,
       dispose
     };
@@ -1228,7 +1322,8 @@
   // Dedicated React component for the Settings Drawer (keeps Hooks off host callbacks).
   function PeriodicSettingsView({ kit, ctx }) {
     const { R, h, text, settingsSection, toggle, labelWithTip, renderNumBox, options, env, UP, TP, Select } = ctx;
-    const curDefault = options.autoCompactTokens ?? 0;
+    const curDefault = H.resolveModelAutoCompactThreshold('', options);
+    const independent = options.autoCompactTokens == null || options.periodicDefaultTokensCustomized === true;
     const modelMap = options.modelAutoCompactMap && typeof options.modelAutoCompactMap === 'object' ? options.modelAutoCompactMap : {};
     const entries = Object.entries(modelMap);
     const fmtK = tok => (tok > 0 ? H.formatAutoCompactK(tok) : '');
@@ -1255,21 +1350,31 @@
         toggle('periodicMatrixSpotlight', text('默认聚光灯聚焦可用元素', 'Spotlight active elements by default'), text('打开周期表时自动柔化暂未发布模型的空白元素。', 'Dim unreleased periodic slots when opening the matrix.'))
       )),
       settingsSection(text('分模型自动压缩阈值', 'Per-model auto-compact'), h(TP, null,
+        options.autoCompactTokens != null && toggle('periodicDefaultTokensCustomized',
+          text('使用模型台的独立默认值', 'Use a separate matrix default'),
+          text('关闭后跟随「统计与额度」的阈值。单独配置的模型规则始终优先。', 'Turn off to follow Telemetry. Per-model rules always take priority.')),
         h(UP, {
           label: labelWithTip(text('默认自动压缩阈值', 'Default auto-compact at'), text('未在周期表里单独配置阈值的模型使用此默认值（1 至 2000k，支持 200 / 200k / 50%；填 0 关闭）。', 'Fallback threshold for models without a custom rule (1–2000k or 50%; 0 disables).')),
-          description: text('在周期表弹窗中可为每个元素/模型单独拖动滑块设置专属压缩上限。', 'Customize per-model thresholds directly inside the Periodic Matrix.'),
-          'data-testid': 'agy-setting-row-autoCompactTokens',
+          description: independent
+            ? text('使用模型台的独立默认值。可在周期表里为每个模型单独设置。', 'Uses the picker default. Set per-model rules in the matrix.')
+            : text('沿用「统计与额度」的全局阈值。周期表中为模型单独设置的规则优先。', 'Uses the Telemetry threshold unless a model has its own rule.'),
+          'data-testid': independent ? 'agy-setting-row-periodicDefaultTokens' : 'agy-setting-row-autoCompactTokens',
           rightElement: renderNumBox({
-            keyId: 'periodicAutoCompactDefault',
+            keyId: independent ? 'periodicAutoCompactDefault' : 'autoCompactTok',
             displayVal: fmtK(curDefault),
             placeholder: '0',
             unit: curDefault === 0 ? text('k (已关)', 'k (Off)') : 'k',
             ariaLabel: text('默认自动压缩阈值 (k Tokens，填 0 关闭)', 'Default auto-compact threshold (k tokens, 0 for off)'),
             testId: 'agy-auto-compact-tokens-setting',
             onCommit: raw => {
-              const parsed = H.parseAutoCompactInput(raw, H.knownPeriodicContextWindowTokens('', env.state()?.contextWindow?.maxTokens));
+              const state = env.state?.();
+              const parsed = H.parseAutoCompactInput(raw, H.knownPeriodicContextWindowTokens(state?.modelName, state?.contextWindow?.maxTokens));
               const v = parsed == null ? curDefault : parsed;
-              if (v !== curDefault) void env.change({ autoCompactTokens: v });
+              if (v !== curDefault) {
+                void env.change(independent
+                  ? { periodicDefaultTokens: v, periodicDefaultTokensCustomized: true }
+                  : { autoCompactTokens: v });
+              }
               return fmtK(v);
             }
           })
@@ -1282,7 +1387,7 @@
             type: 'button',
             className: 'agy-btn-secondary px-2 py-1 rounded text-xs',
             'data-testid': 'agy-periodic-clear-rules',
-            onClick: () => { void env.change({ modelAutoCompactMap: {} }); }
+            onClick: () => activeController?.resetThresholds()
           }, text('清空全部', 'Reset all'))
         })
       ))
@@ -1299,6 +1404,7 @@
     return ctrl;
   };
 
+  bus.registerService?.('periodic-models', 'model-auto-compact', { active: () => Boolean(activeController) });
   bus.registerSettingsGroup('periodic-models', {
     id: 'periodic-models',
     order: 45,
@@ -1320,8 +1426,7 @@
   bus.onHook('conversation.refreshed', 'periodic-models', (_v, ctx = {}) => {
     const ctrl = controllerFor(ctx.kit);
     if (!ctrl || !ctx.id) return;
-    const d = ctx.kit?.stateForConversation?.(ctx.id);
-    if (d) ctrl.maybeTriggerAutoCompact(ctx.id, d, null);
+    if (!bus.isInstalled?.('chat-flow') && !bus.isInstalled?.('telemetry')) ctrl.checkAllAutoCompacts();
   });
   bus.onHook('conversation.afterRefresh', 'periodic-models', (_v, ctx = {}) => { controllerFor(ctx.kit)?.checkAllAutoCompacts(); });
   bus.onHook('host.dispose', 'periodic-models', () => { try { activeController?.dispose(); } catch {} activeController = null; });

@@ -103,7 +103,7 @@ test('PLUGIN_SETTINGS validates defaults and rejects malformed modelAutoCompactM
   assert.equal(PLUGIN_SETTINGS.validate('modelAutoCompactMap', JSON.parse('{"__proto__":200000}')), false);
 });
 
-function createClientHarness({ withTelemetryCompact = true, options = {} } = {}) {
+function createClientHarness({ withTelemetryCompact = true, options = {}, save } = {}) {
   const hooks = new Map();
   const settingsGroups = [];
   const trackFns = [];
@@ -171,29 +171,13 @@ function createClientHarness({ withTelemetryCompact = true, options = {} } = {})
   const triggerEl = makeEl('button');
   triggerEl.isTrigger = true;
   triggerEl.textContent = 'Gemini 4 Neon 极高';
-  triggerEl['__reactFiber$mock'] = {
-    memoizedProps: {
-      conversationId: 'conv-1',
-      placement: 'composer',
-      modelOptions: [
-        { label: 'Gemini 4 Hydrogen (High)' },
-        { label: 'Gemini 4 Carbon (High)' },
-        { label: 'Gemini 4 Neon (High)' },
-        { label: 'Gemini 4 Neon (XHigh)' },
-        { label: 'Claude Opus 5.5 (High)' }
-      ],
-      selectedModel: { label: 'Gemini 4 Neon (XHigh)' },
-      setSelectedModel(opt) { committed.push(['setSelectedModel', opt.label]); },
-      setIsOpen() {}
-    },
-    return: {
-      memoizedProps: {
-        value: {
-          setModelConfigByLabelForConversation(label, cid) { committed.push(['global', label, cid]); activeModel = label; }
-        }
-      },
-      return: null
-    }
+  const modelProvider = {
+    conversationId: 'conv-1',
+    modelOptions: ['Gemini 4 Hydrogen (High)', 'Gemini 4 Carbon (High)', 'Gemini 4 Neon (High)',
+      'Gemini 4 Neon (XHigh)', 'Claude Opus 5.5 (High)'].map(label => ({ label })),
+    get selectedModel() { return { label: activeModel }; },
+    setModelConfigByLabelForConversation(label, cid) { committed.push(['global', label, cid]); activeModel = label; },
+    setIsOpen() {}
   };
 
   const elementsById = new Map();
@@ -211,6 +195,8 @@ function createClientHarness({ withTelemetryCompact = true, options = {} } = {})
   };
 
   const adapter = {
+    providers: trigger => trigger === triggerEl ? [{ value: modelProvider }] : [],
+    composerCascadeId: trigger => trigger === triggerEl ? 'conv-1' : '',
     mountedAgentProviders: () => [{ conversationId: 'conv-1', selectedModel: { label: activeModel } }],
     capabilities: () => ({ model: activeModel, models: [] }),
     executionState: () => ({ running: !idle }),
@@ -238,7 +224,12 @@ function createClientHarness({ withTelemetryCompact = true, options = {} } = {})
     currentId: () => 'conv-1',
     stateForConversation: () => convState,
     isExecActive: st => Boolean(st?.running),
-    changeSettings: async patch => { opts = { ...opts, ...patch }; },
+    changeSettings: async patch => {
+      if (save && !await save(patch)) return false;
+      opts = { ...opts, ...patch };
+      ctx.__agyPeriodicModels?.syncOptions();
+      return true;
+    },
     openManagementTab: () => {},
     getService: () => null,
     notify: () => payload => notifications.push(payload)
@@ -271,7 +262,7 @@ function createClientHarness({ withTelemetryCompact = true, options = {} } = {})
   for (const fn of hooks.get('host.ready') || []) fn(undefined, { kit });
 
   return {
-    ctx,
+    ctx, kit, adapter,
     doc,
     docListeners,
     triggerEl,
@@ -288,7 +279,7 @@ function createClientHarness({ withTelemetryCompact = true, options = {} } = {})
   };
 }
 
-test('periodic-models intercepts trigger click, renders 18-column matrix, supports Alt+Click bypass, and commits via Fiber', () => {
+test('periodic-models intercepts trigger click, renders 18-column matrix, supports Alt+Click bypass, and commits via adapter providers', () => {
   const h = createClientHarness({ options: { modelAutoCompactMap: { 'gemini-4-neon': 256000 } } });
   h.setConvState({ contextWindow: { usedTokens: 320000, maxTokens: 786432 }, turns: [{ turnNumber: 1, stepIndexEnd: 2 }] });
   assert.equal(h.settingsGroups.length, 1);
@@ -456,4 +447,196 @@ test('lowering threshold on an idle session while adjusting the modal defers unt
   assert.deepEqual(h.compactCalls, [['rpc', 'conv-1']]);
 
   h.ctx.__agyPeriodicModels.dispose();
+});
+
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const turn = (stepIndexEnd = 4, usedTokens = 300000) => ({
+  contextWindow: { usedTokens }, turns: [{ turnNumber: 1, stepIndexEnd }]
+});
+
+test('non-Neon windows use the reported size when converting percentages', () => {
+  assert.equal(parseAutoCompactInput('50%', knownPeriodicContextWindowTokens('Claude Sonnet', 200000)), 100000);
+  assert.equal(knownPeriodicContextWindowTokens('Gemini 4 Carbon', 524288), 524288);
+  assert.equal(knownPeriodicContextWindowTokens('Gemini 4 Neon (High)', 786432), 1000000);
+});
+
+test('prefetch never compacts another conversation, visible split panes still work', async () => {
+  for (const withTelemetryCompact of [true, false]) {
+    const h = createClientHarness({ withTelemetryCompact, options: { autoCompactTokens: 256000 } });
+    h.fireHook('state.ingested', { cid: 'other', data: turn() });
+    assert.deepEqual(h.compactCalls, []);
+    h.adapter.store = () => ({ getState: () => ({ multiConvoLayout: {
+      rootNode: { type: 'split', children: ['conv-1', 'other'].map(cascadeId => ({ type: 'pane', cascadeId })) }
+    } }) });
+    h.fireHook('state.ingested', { cid: 'other', data: turn() });
+    h.fireHook('state.ingested', { cid: 'other', data: turn() });
+    await flush();
+    assert.deepEqual(h.compactCalls, [[withTelemetryCompact ? 'telemetry' : 'rpc', 'other']]);
+  }
+});
+
+test('standalone protects drafts, pending input and unfinished work, then compacts once', async () => {
+  const h = createClientHarness({ withTelemetryCompact: false, options: { autoCompactTokens: 256000 } });
+  delete h.adapter.isConversationIdleForKeepAlive;
+  const kit = h.adapter.kit = {};
+  const ingest = () => h.fireHook('state.ingested', { cid: 'conv-1', data: turn() });
+  kit.hasComposerDraftOrMedia = () => true;
+  ingest();
+  kit.hasComposerDraftOrMedia = () => false;
+  kit.resolveAgentProvider = () => ({ getState: () => ({ conversationId: 'conv-1', pendingUserInputs: ['queued'] }) });
+  ingest();
+  delete kit.resolveAgentProvider;
+  kit.hasVisibleStopButtonForCascade = () => true;
+  ingest();
+  assert.deepEqual(h.compactCalls, []);
+  kit.hasVisibleStopButtonForCascade = () => false;
+  ingest();
+  await flush();
+  assert.deepEqual(h.compactCalls, [['rpc', 'conv-1']]);
+});
+
+test('switching model between completed turns does not defer the new turn', async () => {
+  const h = createClientHarness({ options: { autoCompactTokens: 256000 } });
+  h.fireHook('state.ingested', { cid: 'conv-1', data: turn(1, 50000) });
+  h.setActiveModel('Gemini 4 Carbon (High)');
+  h.fireHook('state.ingested', { cid: 'conv-1', data: turn(6) });
+  await flush();
+  assert.deepEqual(h.compactCalls, [['telemetry', 'conv-1']]);
+});
+
+test('quick edits are serialized and survive closing and reopening, including an explicit zero', async () => {
+  const writes = [];
+  const h = createClientHarness({ options: { autoCompactTokens: 128000 }, save: patch => {
+    const wait = Promise.withResolvers();
+    writes.push({ patch, ...wait });
+    return wait.promise;
+  } });
+  const ctrl = h.ctx.__agyPeriodicModels;
+  ctrl.open(h.triggerEl);
+  const host = h.elementsById.get('agy-periodic-models-host');
+  const click = (key, value) => {
+    for (const fn of host.listeners.get('click')) fn({ target: { closest: sel =>
+      sel.includes(key) ? { getAttribute: k => k === key ? value : null } : null } });
+  };
+  click('data-pm-preset', '256000');
+  click('data-pm-select', 'gemini-4-carbon');
+  click('data-pm-preset', '0');
+  ctrl.close();
+  await flush();
+  assert.equal(writes.length, 1);
+  writes[0].resolve(true);
+  await flush();
+  assert.equal(writes.length, 2);
+  writes[1].resolve(true);
+  await flush();
+  ctrl.open(h.triggerEl);
+  assert.equal(ctrl.resolveThreshold('Gemini 4 Neon'), 256000);
+  assert.equal(ctrl.resolveThreshold('Gemini 4 Carbon'), 0);
+  assert.deepEqual({ ...h.kit.options().modelAutoCompactMap }, { 'gemini-4-neon': 256000, 'gemini-4-carbon': 0 });
+});
+
+test('without a model setter native click stays untouched and helper never leaks', () => {
+  const h = createClientHarness();
+  h.adapter.providers = () => [];
+  let stopped = false;
+  for (const fn of h.docListeners.get('click')) fn({ target: h.triggerEl, preventDefault() { stopped = true; }, stopPropagation() {} });
+  assert.equal(stopped, false);
+  h.ctx.__agyPeriodicModels.dispose();
+  assert.equal(h.ctx.__agyPeriodicModelsHelpers, undefined);
+});
+
+test('standalone native slash fallback supports nested schemas, never resends after ambiguous RPC errors', async () => {
+  for (const mode of ['nested', 'unsupported', 'timeout']) {
+    const h = createClientHarness({ withTelemetryCompact: false, options: { autoCompactTokens: 256000 } });
+    delete h.adapter.isConversationIdleForKeepAlive;
+    h.ctx.Wb = (_, value) => value;
+    h.ctx.__agyNativeBindings = { commonSchemas: { TextOrScopeItemSchema: {}, ContextScopeItemSchema: {
+      field: { slashCommand: { message: { fields: [{ localName: 'info', message: {} }] } } }
+    } } };
+    const calls = [];
+    h.adapter.service = () => ({
+      ...(mode === 'nested' ? {} : { compactConversation: async () => { throw Error(mode === 'timeout' ? 'timeout' : 'UNIMPLEMENTED'); } }),
+      getSlashCommands: async () => ({ commands: [{ info: { name: 'compact', displayName: 'Compact' } }] }),
+      sendUserCascadeMessage: async req => calls.push(req.items[0].chunk.value.scopeItem.value.info.displayName)
+    });
+    h.fireHook('state.ingested', { cid: 'conv-1', data: turn() });
+    await flush();
+    assert.deepEqual(calls, mode === 'timeout' ? [] : ['Compact']);
+  }
+});
+
+test('closing the matrix delivers a finished turn once, without waiting for a subsequent poll', async () => {
+  const h = createClientHarness({ options: { autoCompactTokens: 256000 } });
+  const ctrl = h.ctx.__agyPeriodicModels;
+  ctrl.open(h.triggerEl);
+  h.setConvState(turn());
+  h.fireHook('state.ingested', { cid: 'conv-1', data: turn() });
+  assert.deepEqual(h.compactCalls, []);
+  ctrl.close();
+  await flush();
+  assert.deepEqual(h.compactCalls, [['telemetry', 'conv-1']]);
+  h.fireHook('conversation.afterRefresh', {});
+  assert.equal(h.compactCalls.length, 1);
+});
+
+test('hidden windows and stale split layouts cannot start compaction', async () => {
+  const h = createClientHarness({ options: { autoCompactTokens: 256000 } });
+  h.doc.visibilityState = 'hidden';
+  h.fireHook('state.ingested', { cid: 'conv-1', data: turn() });
+  h.doc.visibilityState = 'visible';
+  h.adapter.store = () => ({ getState: () => ({ multiConvoLayout: {
+    rootNode: { type: 'split', children: [{ type: 'pane', cascadeId: 'previous' }] }
+  } }) });
+  h.fireHook('state.ingested', { cid: 'previous', data: turn() });
+  await flush();
+  assert.deepEqual(h.compactCalls, []);
+});
+
+test('clear all is serialized behind a pending rule save and wins after it returns', async () => {
+  const writes = [];
+  const h = createClientHarness({
+    options: { modelAutoCompactMap: { 'gemini-4-carbon': 320000 } },
+    save: patch => {
+      const gate = Promise.withResolvers();
+      writes.push({ patch, ...gate });
+      return gate.promise;
+    }
+  });
+  const ctrl = h.ctx.__agyPeriodicModels;
+  ctrl.open(h.triggerEl);
+  const host = h.elementsById.get('agy-periodic-models-host');
+  for (const fn of host.listeners.get('click')) {
+    fn({ target: { closest: sel => sel.includes('data-pm-preset') ? { getAttribute: () => '256000' } : null } });
+  }
+  ctrl.close();
+  const buttons = [];
+  const make = (type, props) => {
+    if (props?.['data-testid'] === 'agy-periodic-clear-rules') buttons.push(props);
+    if (typeof type === 'function') return type(props);
+    return null;
+  };
+  h.settingsGroups[0].spec.groups[0].render({ h: make }, {
+    h: make, R: {}, text: s => s, settingsSection() {}, toggle() {}, labelWithTip() {}, renderNumBox() {},
+    options: h.kit.options(), env: { change: h.kit.changeSettings }
+  });
+  buttons[0].onClick();
+  await flush();
+  assert.equal(writes.length, 1, 'do not race the pending write');
+  writes[0].resolve(true);
+  await flush();
+  assert.equal(writes.length, 2);
+  assert.deepEqual(Object.keys(writes[1].patch.modelAutoCompactMap), []);
+  writes[1].resolve(true);
+  await flush();
+  assert.equal(ctrl.resolveThreshold('Gemini 4 Neon'), 0);
+  assert.deepEqual(Object.keys(h.kit.options().modelAutoCompactMap), []);
+});
+
+test('changing theme does not defer an eligible completed turn', async () => {
+  const h = createClientHarness({ options: { autoCompactTokens: 256000 } });
+  h.setConvState(turn());
+  h.setOptions({ periodicMatrixTheme: 'light' });
+  h.fireHook('conversation.afterRefresh', {});
+  await flush();
+  assert.deepEqual(h.compactCalls, [['telemetry', 'conv-1']]);
 });
