@@ -12,16 +12,18 @@ import { installSshKey, probeHostKey } from '../plugins/ssh-remote/ssh-key.mjs';
 import { createSshTabsStore, createWindowRelay } from '../plugins/ssh-remote/window-relay.mjs';
 import { validateSshDestination } from '../plugins/ssh-remote/lib/ssh-remote.mjs';
 
-const request = (port, text) => new Promise(resolve => {
+const request = (port, text) => new Promise((resolve, reject) => {
   const socket = connect(port, '127.0.0.1', () => socket.write(text));
-  let got = '';
+  let got = '', pingSent = false;
+  socket.setTimeout(3000, () => socket.destroy(Error('proxy test timed out')));
+  socket.once('error', reject);
   socket.on('data', chunk => {
     got += chunk;
-    if (got.includes('pong')) { socket.end(); resolve(got); }
-    else if (got.includes('\r\n\r\n') && !got.startsWith('HTTP/1.1 200')) resolve(got);
-    else if (got.startsWith('HTTP/1.1 200')) socket.write('ping');
+    if (!got.includes('\r\n\r\n')) return;
+    if (!got.startsWith('HTTP/1.1 200') || got.includes('pong')) socket.end();
+    else if (!pingSent) { pingSent = true; socket.write('ping'); }
   });
-  socket.on('close', () => resolve(got));
+  socket.once('close', () => resolve(got));
 });
 
 test('egress proxy refuses this desktop\'s own and private network, and anything but HTTPS', async () => {

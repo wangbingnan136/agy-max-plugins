@@ -193,28 +193,32 @@ test('server cache validates ELF, deduplicates downloads, prunes old entries, an
 
 test('egress proxy supports SOCKS5/authenticated upstreams via openTunnel while keeping private IP blocking', async () => {
   const tunnelCalls = [];
-  const { PassThrough } = await import('node:stream');
+  const { Transform } = await import('node:stream');
   const proxy = await startEgressProxy({
     env: { HTTPS_PROXY: 'socks5h://user:pass@127.0.0.1:1080' },
     resolve: async host => (host === 'private.local' ? '192.168.1.5' : '142.250.72.10'),
     openTunnel: async (upstream, opts) => {
       tunnelCalls.push({ protocol: upstream.url.protocol, socks: upstream.socks, targetHost: opts.targetHost, targetPort: opts.targetPort });
-      const sock = new PassThrough();
-      sock.destroy = () => sock.end();
-      sock.on('data', chunk => { if (String(chunk) === 'ping') sock.write('pong'); });
-      return sock;
+      return new Transform({
+        transform(chunk, _encoding, done) {
+          if (String(chunk) !== 'ping') return done(Error('unexpected tunnel payload'));
+          done(null, 'pong');
+        }
+      });
     }
   });
-  const send = text => new Promise(resolve => {
-    const s = connect(proxy.port, '127.0.0.1', () => s.write(text));
-    let got = '';
-    s.on('data', chunk => {
+  const send = text => new Promise((resolve, reject) => {
+    const socket = connect(proxy.port, '127.0.0.1', () => socket.write(text));
+    let got = '', pingSent = false;
+    socket.setTimeout(3000, () => socket.destroy(Error('proxy test timed out')));
+    socket.once('error', reject);
+    socket.on('data', chunk => {
       got += chunk;
-      if (got.includes('pong')) { s.end(); resolve(got); }
-      else if (got.includes('\r\n\r\n') && !got.startsWith('HTTP/1.1 200')) resolve(got);
-      else if (got.startsWith('HTTP/1.1 200')) s.write('ping');
+      if (!got.includes('\r\n\r\n')) return;
+      if (!got.startsWith('HTTP/1.1 200') || got.includes('pong')) socket.end();
+      else if (!pingSent) { pingSent = true; socket.write('ping'); }
     });
-    s.on('close', () => resolve(got));
+    socket.once('close', () => resolve(got));
   });
   try {
     assert.match(await send('CONNECT private.local:443 HTTP/1.1\r\n\r\n'), /^HTTP\/1\.1 403/);
