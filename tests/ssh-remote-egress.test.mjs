@@ -12,16 +12,18 @@ import { installSshKey, probeHostKey } from '../plugins/ssh-remote/ssh-key.mjs';
 import { createSshTabsStore, createWindowRelay } from '../plugins/ssh-remote/window-relay.mjs';
 import { validateSshDestination } from '../plugins/ssh-remote/lib/ssh-remote.mjs';
 
-const request = (port, text) => new Promise(resolve => {
+const request = (port, text) => new Promise((resolve, reject) => {
   const socket = connect(port, '127.0.0.1', () => socket.write(text));
-  let got = '';
+  let got = '', pingSent = false;
+  socket.setTimeout(3000, () => socket.destroy(Error('proxy test timed out')));
+  socket.once('error', reject);
   socket.on('data', chunk => {
     got += chunk;
-    if (got.includes('pong')) { socket.end(); resolve(got); }
-    else if (got.includes('\r\n\r\n') && !got.startsWith('HTTP/1.1 200')) resolve(got);
-    else if (got.startsWith('HTTP/1.1 200')) socket.write('ping');
+    if (!got.includes('\r\n\r\n')) return;
+    if (!got.startsWith('HTTP/1.1 200') || got.includes('pong')) socket.end();
+    else if (!pingSent) { pingSent = true; socket.write('ping'); }
   });
-  socket.on('close', () => resolve(got));
+  socket.once('close', () => resolve(got));
 });
 
 test('egress proxy refuses this desktop\'s own and private network, and anything but HTTPS', async () => {
@@ -362,4 +364,24 @@ test('a server that is off fails fast with the reason, and native connect errors
     native = { ok: false, code: 'CANCELLED', message: 'The connection was cancelled.' };
     assert.deepEqual(await relay.switchTo({ sourceTargetId: 'local', targetHost: 'gpu' }), { ok: false, cancelled: true });
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('closing the SSH egress proxy also cancels clients still waiting for DNS', async t => {
+  const pending = Promise.withResolvers();
+  const resolving = Promise.withResolvers();
+  let upstreamCalls = 0;
+  const proxy = await startEgressProxy({
+    resolve: () => { resolving.resolve(); return pending.promise; },
+    resolveUpstream: () => { upstreamCalls++; throw Error('unexpected upstream'); }
+  });
+  const client = connect(proxy.port, '127.0.0.1');
+  const closed = new Promise(resolve => client.once('close', resolve));
+  client.on('error', () => {});
+  t.after(() => { client.destroy(); proxy.close(); });
+  client.write('CONNECT example.invalid:443 HTTP/1.1\r\n\r\n');
+  await resolving.promise;
+  proxy.close();
+  pending.resolve('203.0.113.1');
+  await closed;
+  assert.equal(upstreamCalls, 0);
 });

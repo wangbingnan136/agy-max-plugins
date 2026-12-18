@@ -230,13 +230,14 @@ if [ "$action" = check_egress ]; then
       https_proxy=$proxy wget -q -T 6 -O /dev/null https://oauth2.googleapis.com/ 2>/dev/null; rc=$?; { [ $rc -eq 0 ] || [ $rc -eq 8 ]; } && tg=1
     fi
   fi
-  running=0; stale_count=0; cred_import=0
+  running=0; stale_count=0; stale_proxy=0; cred_import=0
   for p in $(ls_pids); do
     running=$((running+1))
     stale "$p" && stale_count=$((stale_count+1))
+    proxied "$p" || stale_proxy=$((stale_proxy+1))
     tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -q '^ANTIGRAVITY_ENABLE_CREDENTIAL_IMPORT=1$' && cred_import=1
   done
-  echo "AGY_MAX_PREP={\"directGoogle\":$dg,\"tunnelListening\":$tl,\"tunnelGoogle\":$tg,\"tunnelHttp\":\"$th\",\"needsProxy\":$np,\"running\":$running,\"stale\":$stale_count,\"credImport\":$cred_import}"
+  echo "AGY_MAX_PREP={\"directGoogle\":$dg,\"tunnelListening\":$tl,\"tunnelGoogle\":$tg,\"tunnelHttp\":\"$th\",\"needsProxy\":$np,\"running\":$running,\"stale\":$stale_count,\"staleProxy\":$stale_proxy,\"credImport\":$cred_import}"
   exit 0
 fi
 if [ "$action" = node ]; then

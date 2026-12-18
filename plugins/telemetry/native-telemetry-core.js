@@ -171,17 +171,23 @@
     }
     return null;
   }
-  async function sendBackgroundCompact(cascadeId){
-    if(!isConversationIdleForKeepAlive(cascadeId))return {ok:false,reason:'busy'};
+  async function sendBackgroundCompact(cascadeId,stillIdle){
+    const ready=()=>!disposed&&isConversationIdleForKeepAlive(cascadeId)&&(!stillIdle||stillIdle());
+    if(!ready())return {ok:false,reason:'busy'};
     let svc=null;
     try{svc=adapter.service();}catch{}
     const chatCtx=kit.findChatContextForCascade(cascadeId);
     const pre=await resolvePrePingState(cascadeId,svc);
-    if(pre.tailInFlight||!isConversationIdleForKeepAlive(cascadeId))return {ok:false,reason:'busy'};
+    if(pre.tailInFlight||!ready())return {ok:false,reason:'busy'};
     if(pre.isCompactedTail)return {ok:false,reason:'already_compacted'};
     if(typeof svc?.compactConversation==='function'){
       try{await svc.compactConversation({cascadeId});return {ok:true,method:'rpc'};}
-      catch{if(!isConversationIdleForKeepAlive(cascadeId))return {ok:false,reason:'busy'};}
+      catch(err){
+        if(!ready())return {ok:false,reason:'busy'};
+        if(err?.code!==12&&!/\b(?:unimplemented|method not found|unknown method)\b/i.test(String(err?.code||'')+' '+err?.message)){
+          return {ok:false,reason:'error',error:String(err?.message||err||'rpc_failed')};
+        }
+      }
     }
     if(typeof chatCtx?.sendMessage!=='function'&&typeof svc?.sendUserCascadeMessage!=='function')return {ok:false,reason:'no_send'};
     const schemas=globalThis.__agyNativeBindings?.commonSchemas||(typeof I==='object'?I:null);
@@ -203,7 +209,7 @@
         const match=cmds.find(c=>String(c?.info?.name||'').trim().toLowerCase()==='compact');
         if(match?.info)compactInfo=match.info;
       }catch{}
-      if(!isConversationIdleForKeepAlive(cascadeId))return {ok:false,reason:'busy'};
+      if(!ready())return {ok:false,reason:'busy'};
     }
     const infoInit={name:'compact',type:1,icon:'collapse_all'};
     const infoVal=compactInfo||(slashInfoSchema?Wb(slashInfoSchema,infoInit):infoInit);

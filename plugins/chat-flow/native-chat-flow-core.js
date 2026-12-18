@@ -8,7 +8,7 @@
   const activeRouteCascadeId = kit.activeRouteCascadeId;
   const refreshSidebarList = kit.refreshSidebarList;
 
-  let contextLimit=0,stageUpdatesEnabled=false,goalBarEnabled=false,inlineImagesEnabled=false,prefixLockEnabled=false,docCompactEnabled=false;
+  let stageUpdatesEnabled=false,goalBarEnabled=false,inlineImagesEnabled=false,prefixLockEnabled=false,docCompactEnabled=false;
   const frozenPlannerSnapshots=new Map();
   const conversationGoals=new Map(),goalDetectListeners=new Set();
   let pendingEdit=null;
@@ -102,7 +102,6 @@
   }
   function configureRequest(base,cascadeId='',inlineImagePromptOverride=null) {
     const config=tc(I.CascadeConfigSchema,base);
-    if(contextLimit>0)config.checkpointConfig=Wb(I.CheckpointConfigSchema,{...config.checkpointConfig,maxTokenLimit:contextLimit,tokenThreshold:contextLimit});
     const targetCid=cascadeId||activeRouteCascadeId();
     const staticFlags=resolveStaticPlannerFlags(targetCid);
     if(staticFlags.stageUpdates){
@@ -208,7 +207,7 @@
   function onConfigure(ctx){
     if(!kit.isEnabled())return;
     if(ctx.type==='resolve'){
-      const hasConfigOverride=prefixLockEnabled||contextLimit>0||stageUpdatesEnabled||inlineImagesEnabled||hasActiveGoalOverrides();
+      const hasConfigOverride=prefixLockEnabled||stageUpdatesEnabled||inlineImagesEnabled||hasActiveGoalOverrides();
       if(!hasConfigOverride)return;
       ctx.config=configureRequest(ctx.config,ctx.cascadeId||'',ctx.internal?'':null);
       return;
@@ -218,8 +217,8 @@
     const inlinePrompt=ctx.chatFlow?.inlinePrompt||'';
     const hasFrozenSnap=Boolean(prefixLockEnabled&&outCid&&frozenPlannerSnapshots.has(outCid));
     const activeConfigOverride=ctx.internal
-      ?(hasFrozenSnap||contextLimit>0||stageUpdatesEnabled)
-      :(hasFrozenSnap||contextLimit>0||stageUpdatesEnabled||(!prefixLockEnabled&&(hasActiveGoalOverrides()||Boolean(inlinePrompt))));
+      ?(hasFrozenSnap||stageUpdatesEnabled)
+      :(hasFrozenSnap||stageUpdatesEnabled||(!prefixLockEnabled&&(hasActiveGoalOverrides()||Boolean(inlinePrompt))));
     if(activeConfigOverride){
       ctx.payload={...ctx.payload,cascadeConfig:configureRequest(Wb(I.CascadeConfigSchema,ctx.payload.cascadeConfig||{}),outCid,ctx.internal?'':inlinePrompt)};
     }
@@ -244,7 +243,7 @@
         await edit.stepHandler.revertToIndex(edit.cascadeId,edit.stepIndex-1,{conversationOnly:true});
         const inlinePrompt=ctx.chatFlow.inlinePrompt||'';
         const hasFrozenSnap=Boolean(prefixLockEnabled&&outCid&&frozenPlannerSnapshots.has(outCid));
-        const activeConfigOverride=hasFrozenSnap||contextLimit>0||stageUpdatesEnabled||(!prefixLockEnabled&&(hasActiveGoalOverrides()||Boolean(inlinePrompt)));
+        const activeConfigOverride=hasFrozenSnap||stageUpdatesEnabled||(!prefixLockEnabled&&(hasActiveGoalOverrides()||Boolean(inlinePrompt)));
         const nextPayload={
           ...ctx.payload,
           ...(ctx.payload.artifactComments?.length?{}:{artifactComments:edit.comments.artifactComments}),
@@ -263,10 +262,6 @@
         throw error;
       }finally{optimisticRevert?.dispose?.();}
     }finally{edit.submitting=false;edit.rewinding=false;syncEditBusy();}
-  }
-  function setContextLimit(limit) {
-    if (![0,256000,500000,524288,1000000].includes(limit)) throw new Error('不支持的上下文上限');
-    contextLimit=limit;
   }
   function setGoalBar(enabled){goalBarEnabled=enabled===true;}
   function setPrefixLock(enabled){prefixLockEnabled=enabled===true;if(!prefixLockEnabled)frozenPlannerSnapshots.clear();syncScopePill();}
@@ -1450,7 +1445,7 @@
     get stageUpdates(){return kit.isEnabled()&&stageUpdatesEnabled;},
     onEditChange,onGoalDetected,beginEdit,suspendEdit,resumeEdit,getSuspendedEdit,clearSuspendedEdits,editDraftSnapshots,cancelEdit,
     resumeGoalInvocation:(cascadeId,text='继续推进当前目标')=>kit.sendPlainUserMessage(cascadeId,String(text||'').trim()||'继续推进当前目标',{allowComposerFallback:true}),
-    setConversationGoal,setContextLimit,setStageUpdates,setGoalBar,setPrefixLock,getFrozenPlannerSnapshot,
+    setConversationGoal,setStageUpdates,setGoalBar,setPrefixLock,getFrozenPlannerSnapshot,
     setInlineImages,setInlineImagesLanguage,setDocCompact,
     setBtwSubtree,setBtwPersistenceHooks,setBtwTreeState,btwTreeSnapshot,hydrateBtwSummaries,archiveBtwConversation,deleteBtwConversation,detachBtwConversation,
     userMessage,userMessageText,finalResponseText,navigateTurn,replaceText,editAndResend,

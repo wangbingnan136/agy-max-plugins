@@ -13,7 +13,7 @@
   const stallTrack = new Map(), errorSeen = new Map(), eligibilityPending = new Map(), lowQuotaAlerted = new Set();
   const ELIGIBILITY_GRACE_MS = 8000;
   let subagentList = [], btwList = [], subagentStats = new Map(), lastSubagentKey = '', loadingSubagents = null;
-  const cacheKeepAliveSessions = new Map(), autoCompactLedger = new Map();
+  const cacheKeepAliveSessions = new Map();
   let lastComposerTypingAtMs = 0, keepAliveQueueBusy = false, keepAliveRetryTimer = null;
   const quotaRingKeys = new WeakMap();
   const changedLabels = new Map();
@@ -1392,7 +1392,7 @@
         && Boolean(adapter.isConversationIdleForKeepAlive?.(cid));
     }
 
-    function compactIdleConversation(cid, source, refresh, { allowBackground = false, onSettled = null } = {}) {
+    function compactIdleConversation(cid, source, refresh, { allowBackground = false, onSettled = null, stillIdle } = {}) {
       if (!canCompactIdleConversation(cid, source, { allowBackground })) {
         onSettled?.({ ok: false, reason: 'not_idle' });
         return false;
@@ -1401,7 +1401,7 @@
       sess.inFlight = true;
       refresh?.();
       let outcome = { ok: false, reason: 'error' };
-      void adapter.sendBackgroundCompact(cid).then(result => {
+      void adapter.sendBackgroundCompact(cid, stillIdle).then(result => {
         outcome = result || { ok: false, reason: 'error' };
         if (result?.ok || result?.reason === 'already_compacted') sess.compacted = true;
         else if (result?.reason !== 'busy') sess.tripReason = 'error';
@@ -1415,207 +1415,42 @@
       return true;
     }
 
-    function formatAutoCompactK(tok) {
-      const n = Number(tok) || 0;
-      if (n <= 0) return '';
-      return n % 1000 === 0 ? String(n / 1000) : String(Number((n / 1000).toFixed(1)));
-    }
-
-    function parseAutoCompactInput(raw, maxTokens = 0) {
-      const s = String(raw ?? '').trim().toLowerCase().replace(/,/g, '');
-      if (!s || s === '0' || s === '0k' || s === 'off' || s === '关' || s === '关闭') return 0;
-      let tok;
-      if (s.endsWith('%')) {
-        const pct = Number(s.slice(0, -1));
-        if (!Number.isFinite(pct)) return null;
-        if (pct <= 0) return 0;
-        const cap = Number(maxTokens) > 0 ? Number(maxTokens) : 1000000;
-        tok = Math.round((pct / 100) * cap);
-      } else if (s.endsWith('m')) {
-        const num = Number(s.slice(0, -1));
-        if (!Number.isFinite(num)) return null;
-        if (num <= 0) return 0;
-        tok = Math.round(num * 1000000);
-      } else if (s.endsWith('w') || s.endsWith('万')) {
-        const num = Number(s.slice(0, -1));
-        if (!Number.isFinite(num)) return null;
-        if (num <= 0) return 0;
-        tok = Math.round(num * 10000);
-      } else {
-        const hasK = s.endsWith('k');
-        const num = Number(hasK ? s.slice(0, -1) : s);
-        if (!Number.isFinite(num)) return null;
-        if (num <= 0) return 0;
-        // Bare numbers within the documented 1–2000k range are k; anything larger is raw tokens.
-        tok = !hasK && num > 2000 ? Math.round(num) : Math.round(num * 1000);
-      }
-      return Math.max(1000, Math.min(2000000, tok));
-    }
-
-    function autoCompactTurnSig(dataObj) {
-      const turns = Array.isArray(dataObj?.turns) ? dataObj.turns : [];
-      if (turns.length > 0) {
-        const last = turns.at(-1);
-        return `t:${turns.length}:${last?.stepIndexEnd ?? last?.turnNumber ?? ''}`;
-      }
-      const reqLen = Array.isArray(dataObj?.requests) ? dataObj.requests.length : 0;
-      const used = Number(dataObj?.contextWindow?.usedTokens) || 0;
-      return `r:${reqLen}:${used}`;
-    }
-
-    function maybeTriggerAutoCompact(cid, dataObj, source = null) {
-      if (disposed || !cid || !dataObj || dataObj._degraded || !options.enabled || !hasMod('telemetry')) return false;
-      const threshold = Number(options.autoCompactTokens) || 0;
-      if (threshold <= 0) return false;
-      if (source && adapter.isNestedComposer?.(source)) return false;
-      const isVisibleTarget = Boolean(source) || isForegroundMainConversation(cid, source) || visiblePaneConversationIds().has(cid);
-      if (!isVisibleTarget) return false;
-
-      const cw = dataObj.contextWindow || {};
-      const usedTokens = Number(cw.usedTokens) || 0;
-      const sig = autoCompactTurnSig(dataObj);
-      let entry = autoCompactLedger.get(cid);
-      if (!entry) {
-        entry = { inFlight: false, compactedSig: '', failedSig: '', lastThreshold: threshold };
-        autoCompactLedger.set(cid, entry);
-        if (autoCompactLedger.size > 128) autoCompactLedger.delete(autoCompactLedger.keys().next().value);
-      }
-      if (entry.lastThreshold !== threshold) {
-        entry.lastThreshold = threshold;
-        entry.failedSig = '';
-      }
-      const sess = cacheKeepAliveSessions.get(cid);
-      const rawCompacted = Boolean(cw.compacted || dataObj.compacted);
-      if (!rawCompacted && entry.compactedSig && entry.compactedSig !== sig && sess?.compacted) {
-        sess.compacted = false;
-      }
-      if (rawCompacted || sess?.compacted) {
-        entry.compactedSig = sig;
-        return false;
-      }
-      if (usedTokens < threshold || entry.inFlight || entry.compactedSig === sig || entry.failedSig === sig) {
-        return false;
-      }
-      if (!canCompactIdleConversation(cid, source, { allowBackground: true })) return false;
-      entry.inFlight = true;
-      return compactIdleConversation(cid, source, emit, {
-        allowBackground: true,
-        onSettled: res => {
-          entry.inFlight = false;
-          if (res?.ok || res?.reason === 'already_compacted') entry.compactedSig = sig;
-          else if (res?.reason && res.reason !== 'busy' && res.reason !== 'not_idle') entry.failedSig = sig;
-          emit();
-        }
+    // Keep the existing threshold working on desktops without the optional picker.
+    // Reuse the keep-alive lock for the picker, manual compact and automatic compact.
+    const compactTurns = new Map();
+    function dispatchCompact(cid, stillIdle) {
+      return new Promise(resolve => {
+        compactIdleConversation(cid, null, emit, { allowBackground: true, stillIdle, onSettled: resolve });
       });
     }
-
-    function checkAllAutoCompacts() {
-      if (disposed || !options.enabled || !hasMod('telemetry') || !(Number(options.autoCompactTokens) > 0)) return;
-      for (const cid of visiblePaneConversationIds()) {
-        const d = stateForConversation(cid);
-        if (d) maybeTriggerAutoCompact(cid, d, null);
-      }
-    }
-
-    function AutoCompactIcon({ size = 13.5, spinning = false }) {
-      return h('svg', {
-        viewBox: '0 0 16 16', width: size, height: size, 'aria-hidden': true,
-        className: spinning ? 'shrink-0 agy-cache-arc-spin' : 'shrink-0',
-        fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round'
-      },
-        spinning
-          ? h('path', { d: 'M8 2a6 6 0 1 0 6 6' })
-          : h(R.Fragment, null,
-              h('path', { d: 'M3 5.5h10M5.5 2.5L8 5l2.5-2.5M3 10.5h10M5.5 13.5L8 11l2.5 2.5' })));
-    }
-
-    function AutoCompactPill({ data, cid, source, mutedIndicators, compactIndicators }) {
-      const cw = data?.contextWindow || {};
-      const threshold = Number(options.autoCompactTokens) || 0;
-      const displayVal = threshold > 0 ? formatAutoCompactK(threshold) : '';
-      const ledgerEntry = cid ? autoCompactLedger.get(cid) : null;
-      const sess = cid ? cacheKeepAliveSessions.get(cid) : null;
-      const inFlight = Boolean(ledgerEntry?.inFlight || sess?.inFlight);
-      const usedTokens = Number(cw.usedTokens) || 0;
-      const isCompacted = Boolean(cw.compacted || data?.compacted || sess?.compacted);
-      const overThreshold = threshold > 0 && usedTokens >= threshold && !isCompacted;
-      const execNow = cid ? adapter.executionState?.(cid) : null;
-      const isIdle = Boolean(cid && !isExecActive(execNow) && (!adapter.isConversationIdleForKeepAlive || adapter.isConversationIdleForKeepAlive(cid)));
-
-      R.useEffect(() => {
-        if (cid && threshold > 0) maybeTriggerAutoCompact(cid, data, source);
-      }, [cid, usedTokens, isCompacted, threshold, isIdle]);
-
-      const pillColor = mutedIndicators
-        ? undefined
-        : inFlight
-          ? 'var(--primary)'
-          : overThreshold
-            ? 'var(--warning, #f59e0b)'
-            : undefined;
-
-      const tip = inFlight
-        ? uiText('正在自动执行 /compact 压缩上下文…', 'Running /compact automatically…')
-        : overThreshold
-          ? uiText(`已达压缩阈值 ${tokens(threshold)}，本轮回复结束后自动执行 /compact`, `Reached ${tokens(threshold)}; /compact will run once this turn finishes`)
-          : threshold > 0
-            ? uiText(`自动压缩阈值 ${tokens(threshold)}：达标后在轮次结束时自动执行 /compact（填 0 或清空关闭）`, `Auto-compact at ${tokens(threshold)} when turn ends (0 or clear to disable)`)
-            : uiText('输入自动压缩阈值（单位 k，如填 200 代表满 200k 自动执行 /compact；支持 50%）', 'Auto-compact threshold in k tokens (e.g. 200 = auto /compact at 200k; 50% supported)');
-
-      const commit = ev => {
-        const el = ev?.currentTarget || ev?.target;
-        const parsed = parseAutoCompactInput(el?.value, cw.maxTokens);
-        const next = parsed == null ? threshold : parsed;
-        const nextDisplay = next > 0 ? formatAutoCompactK(next) : '';
-        if (el && el.value !== nextDisplay) el.value = nextDisplay;
-        if (next !== threshold) {
-          void changeSettings({ autoCompactTokens: next });
-        } else if (next > 0 && cid) {
-          maybeTriggerAutoCompact(cid, data, source);
-        }
+    function checkGlobalThreshold(cid, data) {
+      const threshold = options.autoCompactTokens;
+      if (!threshold || disposed || !options.enabled || !cid || !data || data._degraded
+          || (data.conversationId && data.conversationId !== cid) || bus.getService?.('model-auto-compact')?.active()) return;
+      const cw = data.contextWindow;
+      if (!(cw?.usedTokens >= threshold) || cw.compacted || data.compacted) return;
+      const stillIdle = () => {
+        if (disposed || !options.enabled || options.autoCompactTokens !== threshold || document.visibilityState === 'hidden'
+            || bus.getService?.('model-auto-compact')?.active()) return false;
+        const current = currentId();
+        if (!current) return false;
+        if (current === cid) return true;
+        const root = adapter.store?.()?.getState?.()?.multiConvoLayout?.rootNode;
+        if (root?.type !== 'split') return false;
+        const contains = (node, id) => node?.type === 'pane' ? node.cascadeId === id
+          : Array.isArray(node?.children) && node.children.some(child => contains(child, id));
+        return contains(root, current) && contains(root, cid);
       };
-
-      return h('label', {
-        className: 'agy-auto-compact-pill',
-        'data-testid': 'agy-auto-compact-pill',
-        'data-indicator-tone': mutedIndicators ? 'muted' : 'semantic',
-        'data-indicator-compact': compactIndicators ? 'true' : undefined,
-        'data-active': threshold > 0 ? 'true' : undefined,
-        'data-over-threshold': overThreshold ? 'true' : undefined,
-        title: tip,
-        style: { color: pillColor },
-        onClick: ev => ev.stopPropagation?.()
-      },
-        h(AutoCompactIcon, { size: 13.5, spinning: inFlight }),
-        !compactIndicators && h('span', { className: 'agy-under-compact-prefix whitespace-nowrap' },
-          inFlight ? uiText('压缩中…', 'Compacting…') : uiText('压缩', 'Compact')),
-        !inFlight && h(R.Fragment, null,
-          h('input', {
-            key: `auto-compact:${displayVal}`,
-            type: 'text',
-            inputMode: 'decimal',
-            maxLength: 8,
-            defaultValue: displayVal,
-            placeholder: uiText('关', 'Off'),
-            'aria-label': uiText('自动压缩阈值 (k Tokens)', 'Auto-compact threshold (k tokens)'),
-            'data-testid': 'agy-auto-compact-input',
-            className: 'agy-auto-compact-input',
-            onBlur: commit,
-            onKeyDown: ev => {
-              ev.stopPropagation?.();
-              if (ev?.key === 'Enter') {
-                ev.preventDefault?.();
-                if (typeof ev.currentTarget?.blur === 'function') ev.currentTarget.blur();
-                else commit(ev);
-              } else if (ev?.key === 'Escape') {
-                ev.preventDefault?.();
-                const el = ev.currentTarget || ev.target;
-                if (el) el.value = displayVal;
-                el?.blur?.();
-              }
-            }
-          }),
-          h('span', { className: 'text-[11px] opacity-80 select-none' }, 'k')));
+      if (!stillIdle()) return;
+      const tail = data.turns?.at(-1);
+      const sig = tail ? `turn:${data.turns.length}:${tail.stepIndexEnd ?? tail.turnNumber}`
+        : `request:${data.requests?.length || 0}:${cw.usedTokens}`;
+      if (compactTurns.get(cid) === sig || !canCompactIdleConversation(cid, null, { allowBackground: true })) return;
+      compactTurns.set(cid, sig);
+      if (compactTurns.size > 128) compactTurns.delete(compactTurns.keys().next().value);
+      void dispatchCompact(cid, stillIdle).then(result => {
+        if (['busy', 'not_idle'].includes(result?.reason) && compactTurns.get(cid) === sig) compactTurns.delete(cid);
+      });
     }
 
     function keepAliveQuota(model, fallback) {
@@ -1949,7 +1784,6 @@
       }, []);
 
       R.useEffect(() => {
-        if (cid && (Number(options.autoCompactTokens) || 0) > 0) maybeTriggerAutoCompact(cid, data, source);
         if (!evalState || !sess || !cid || sess.inFlight) return;
         if (evalState.action === 'ping' || evalState.action === 'compact') {
           dispatchDueKeepAlive(now);
@@ -2614,7 +2448,6 @@
     }
     function onSettingsChanged(patch) {
       if (patch?.composerQuota && !account) void refreshAccount(true).catch(() => {});
-      if (patch && 'autoCompactTokens' in patch) checkAllAutoCompacts();
     }
     // During a rolling update, chat-flow <= 3.0.1 may still own the host's state route.
     // Request only missing telemetry, never a second transcript. New hosts need no extra RPC.
@@ -2650,7 +2483,7 @@
       if (disposed || !cid || !data) return;
       requestMissingMetrics(cid, data);
       ingestStateForKeepAlive(cid, withMetrics(data));
-      maybeTriggerAutoCompact(cid, data);
+      checkGlobalThreshold(cid, data);
     }
     function onConversationRefreshed(id, execution) {
       if (disposed) return;
@@ -2667,8 +2500,10 @@
         .slice(0, 2);
     }
     function afterRefresh() {
+      if (options.autoCompactTokens && !bus.getService?.('model-auto-compact')?.active()) {
+        for (const cid of visiblePaneConversationIds()) checkGlobalThreshold(cid, stateForConversation?.(cid));
+      }
       dispatchDueKeepAlive(Date.now());
-      checkAllAutoCompacts();
     }
     function restoreLabels() {
       for (const [label, original] of changedLabels) {
@@ -2779,13 +2614,6 @@
                 onClick: () => { if (!cw.compacted) compactIdleConversation(cid, source, emit); }
               }, uiText('立即压缩', 'Compact now'))),
             options.contextStyle === 'vial' && vialApi() && h(ContextVial, { data: effectiveData, source }), h(ContextDetails, { data: effectiveData }))),
-        showContext && h(AutoCompactPill, {
-          data: effectiveData,
-          cid,
-          source,
-          mutedIndicators,
-          compactIndicators
-        }),
         hasConversation && h(ComposerCachePill, {
           visible: showCachePill,
           data,
@@ -2937,8 +2765,8 @@
       clearTimeout(keepAliveRetryTimer);
       keepAliveQueueBusy = false;
       cacheKeepAliveSessions.clear();
+      compactTurns.clear();
       legacyMetrics.clear();
-      autoCompactLedger.clear();
       subagentStats.clear();
       subagentList = [];
       btwList = [];
@@ -2989,7 +2817,7 @@
       }
     };
 
-    return { renderComposer, composerHidden, syncConversation, health, cleanup, onOptions, onSettingsChanged, onStateIngested, onConversationRefreshed, backgroundIds, afterRefresh, refreshAccount, loadDashboard, ensureFxRate };
+    return { dispatchCompact, renderComposer, composerHidden, syncConversation, health, cleanup, onOptions, onSettingsChanged, onStateIngested, onConversationRefreshed, backgroundIds, afterRefresh, refreshAccount, loadDashboard, ensureFxRate };
   }
 
   const clients = new WeakMap();
@@ -3002,6 +2830,9 @@
   const clientNow = () => clientFor(activeKit);
   const withClient = (kit, fn) => { try { const client = clientFor(kit); if (client) fn(client); } catch (error) { console.error('[agy-max] module "telemetry" client hook failed', error); } };
 
+  bus.registerService('telemetry', 'compact-dispatch', {
+    send: (cid, stillIdle) => clientNow()?.dispatchCompact(cid, stillIdle)
+  });
   bus.registerService('telemetry', 'dashboard', {
     read: () => dashboard,
     account: () => account,

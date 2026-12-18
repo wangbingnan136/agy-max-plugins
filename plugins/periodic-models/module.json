@@ -1,0 +1,42 @@
+{
+  "id": "periodic-models",
+  "version": "1.0.1",
+  "coreApi": 4,
+  "order": 45,
+  "defaultInstalled": false,
+  "category": "optional-pack",
+  "displayName": {
+    "zh-CN": "元素周期模型台",
+    "zh-TW": "元素週期模型台",
+    "en": "Periodic Model Matrix"
+  },
+  "description": {
+    "zh-CN": "18 列全息元素周期表模型选择器，自动识别 Google 化学元素家族并支持为每个模型独立配置自动压缩阈值。",
+    "zh-TW": "18 列全息元素週期表模型選擇器，自動識別 Google 化學元素家族並支援為每個模型獨立配置自動壓縮閾值。",
+    "en": "18-column holographic periodic table model picker with automatic IUPAC element matching and per-model auto-compact thresholds."
+  },
+  "settingsSchema": "./settings.mjs",
+  "inlineModuleScripts": [
+    "lib/elements.mjs"
+  ],
+  "clientScripts": [
+    "periodic-models-client.js"
+  ],
+  "clientStage": "late",
+  "clientOrder": 40,
+  "clientGlobals": [
+    "__agyPeriodicModels",
+    "__agyPeriodicModelsHelpers"
+  ],
+  "clientTeardown": [
+    "globalThis.__agyPeriodicModels?.dispose?.()"
+  ],
+  "settingsKeys": [
+    "periodicModelPicker",
+    "periodicMatrixTheme",
+    "periodicMatrixSpotlight",
+    "periodicDefaultTokens",
+    "periodicDefaultTokensCustomized",
+    "modelAutoCompactMap"
+  ]
+}

@@ -18,13 +18,13 @@ test('master switch restores renamed native hooks and reuses saved enhancements 
     __agyNativeBindings:{names:{resolve:'renamedResolve',segment:'renamedSegment',menu:'renamedMenu'}},I:{},tc:(_,value)=>structuredClone(value),Wb:(_,value)=>value});
   boot(context);
   const adapter=context.__agyNativeAdapter;
-  adapter.setStageUpdates(true);adapter.setContextLimit(1000000);
-  assert.equal(context.renamedResolve().checkpointConfig.maxTokenLimit,1000000);
+  adapter.setStageUpdates(true);
+  assert.equal(context.renamedResolve().plannerConfig.noToolExplanation,false);
   adapter.setEnabled(false);
   assert.equal(context.renamedResolve,nativeResolve);assert.equal(context.renamedSegment,nativeSegment);assert.equal(service.sendUserCascadeMessage,send);
   assert.equal(adapter.stageUpdates,false);assert.equal(context.sjc,undefined);assert.equal(context.Yyc,undefined);
   adapter.setEnabled(true);
-  const config=context.renamedResolve();assert.equal(config.checkpointConfig.maxTokenLimit,1000000);
+  const config=context.renamedResolve();assert.equal(config.plannerConfig.noToolExplanation,false);
   assert.equal(config.plannerConfig.promptSectionCustomizationConfig,undefined,'stage/IO/coding rules ship as plugin rule files, not injected prompt sections');
   adapter.setGoalBar(true);
   adapter.setConversationGoal('conv-goal',{
@@ -382,25 +382,7 @@ test('suspendEdit preserves edited text and media across session switch without 
 });
 
 
-test('context override reaches the native config resolver and restores the default without mutating base config', () => {
-  const service={forkConversation(){},sendUserCascadeMessage(payload){return payload;}};
-  const element={'__reactFiber$fixture':{tag:10,type:{},memoizedProps:{value:service},return:null}};
-  const originalConfig={plannerConfig:{planModel:1417},checkpointConfig:{enabled:true}};
-  const originalResolve=()=>originalConfig;
-  const context=vm.createContext({document:{querySelector:()=>element},sjc:originalResolve,I:{CascadeConfigSchema:{},CheckpointConfigSchema:{}},tc:(_,value)=>structuredClone(value),Wb:(_,value)=>value});
-  boot(context);
-  context.__agyNativeAdapter.setContextLimit(256000);assert.equal(context.sjc({}).checkpointConfig.maxTokenLimit,256000);
-  context.__agyNativeAdapter.setContextLimit(500000);
-  const resolved=context.sjc({});
-  assert.equal(resolved.checkpointConfig.maxTokenLimit,500000);assert.equal(resolved.checkpointConfig.tokenThreshold,500000);
-  assert.equal(resolved.checkpointConfig.enabled,true);assert.equal(originalConfig.checkpointConfig.maxTokenLimit,undefined);
-  context.__agyNativeAdapter.setContextLimit(1000000);assert.equal(context.sjc({}).checkpointConfig.maxTokenLimit,1000000);
-  context.__agyNativeAdapter.setContextLimit(0);assert.equal(context.sjc({}),originalConfig);
-  assert.throws(()=>context.__agyNativeAdapter.setContextLimit(42),/上下文/);
-});
-
-
-test('stage updates compose with context limits, show live updates and fold them before the final answer',()=>{
+test('stage updates reach the native config resolver, show live updates and fold them before the final answer',()=>{
   const service={forkConversation(){},sendUserCascadeMessage(payload){return payload;}};
   const element={'__reactFiber$fixture':{tag:10,type:{},memoizedProps:{value:service},return:null}};
   const base={plannerConfig:{noToolExplanation:true,promptSectionCustomizationConfig:{appendPromptSections:[{title:'existing',content:'preserve'}]}},checkpointConfig:{enabled:true}};
@@ -411,16 +393,18 @@ test('stage updates compose with context limits, show live updates and fold them
   const context=vm.createContext({document:{querySelector:()=>element},sjc:resolve,Yyc:render,I:{},tc:(_,value)=>structuredClone(value),Wb:(_,value)=>value});
   boot(context);
   const adapter=context.__agyNativeAdapter;
-  adapter.setStageUpdates(true);adapter.setContextLimit(1000000);
+  assert.equal(adapter.setContextLimit,undefined,'retired experimental contextLimit setter is removed');
+  adapter.setStageUpdates(true);
   const patchedResolve=context.sjc;
   boot(context);
   // The window re-runs plugin scripts after the core; native-ui then applies saved settings again.
-  adapter.setStageUpdates(true);adapter.setContextLimit(1000000);
+  adapter.setStageUpdates(true);
   assert.equal(context.__agyNativeAdapter,adapter);
   assert.equal(context.sjc,patchedResolve);
   const config=context.sjc({});
   assert.equal(config.plannerConfig.noToolExplanation,false);
-  assert.equal(config.checkpointConfig.maxTokenLimit,1000000);
+  assert.equal(config.checkpointConfig.enabled,true);
+  assert.equal(config.checkpointConfig.maxTokenLimit,undefined);
   assert.deepEqual(Array.from(config.plannerConfig.promptSectionCustomizationConfig.appendPromptSections,p=>p.title),['existing']);
   assert.equal(base.plannerConfig.noToolExplanation,true);
   assert.equal(base.plannerConfig.promptSectionCustomizationConfig.appendPromptSections.length,1);
@@ -434,10 +418,7 @@ test('stage updates compose with context limits, show live updates and fold them
   assert.equal(context.Yyc({groups:[thinking]}).body.type,'collapsible');
   adapter.setStageUpdates(false);
   assert.equal(context.Yyc,render);
-  assert.equal(context.sjc({}).checkpointConfig.maxTokenLimit,1000000);
-  assert.equal(context.sjc({}).plannerConfig.noToolExplanation,true);
-  assert.deepEqual(Array.from(context.sjc({}).plannerConfig.promptSectionCustomizationConfig.appendPromptSections,p=>p.title),['existing']);
-  adapter.setContextLimit(0);assert.equal(context.sjc({}),base);
+  assert.equal(context.sjc({}),base);
   adapter.dispose();assert.equal(context.Yyc,render);
   assert.equal(adapter.active,false);
   boot(context);
@@ -490,7 +471,6 @@ test('stable sendUserCascadeMessage wrapper preserves edit revert even when comp
   const adapter = context.__agyNativeAdapter;
   // All config overrides OFF when conversation mounts and destructures sendUserCascadeMessage (just like native useMemo)
   adapter.setStageUpdates(false);
-  adapter.setContextLimit(0);
   adapter.ensureRequestHook();
   const capturedSend = service.sendUserCascadeMessage;
 
@@ -641,12 +621,10 @@ test('installRequestOverrides fails soft when conversation service is unmounted 
     adapter.setEnabled(true);
     adapter.setStageUpdates(true);
     adapter.setGoalBar(true);
-    adapter.setContextLimit(500000);
   });
 
   // Global hooks that do not require sendService are already active immediately
   const cfg = context.sjc({});
-  assert.equal(cfg.checkpointConfig.maxTokenLimit, 500000);
   assert.equal(cfg.plannerConfig.noToolExplanation, false);
   assert.equal(cfg.plannerConfig.promptSectionCustomizationConfig, undefined);
   assert.notEqual(context.Yyc, nativeSegment);
@@ -661,7 +639,6 @@ test('installRequestOverrides fails soft when conversation service is unmounted 
   adapter.ensureRequestHook(currentElement);
   await mountedService.sendUserCascadeMessage({ cascadeId: 'conv-late', items: [{ chunk: { case: 'text', value: 'hi' } }] });
   assert.equal(sentPayloads.length, 1);
-  assert.equal(sentPayloads[0].cascadeConfig.checkpointConfig.maxTokenLimit, 500000);
   assert.equal(sentPayloads[0].cascadeConfig.plannerConfig.noToolExplanation, false);
   assert.equal(sentPayloads[0].cascadeConfig.plannerConfig.promptSectionCustomizationConfig, undefined);
 
@@ -675,7 +652,7 @@ test('installRequestOverrides fails soft when conversation service is unmounted 
   adapter.ensureRequestHook(currentElement);
   await rebuiltService.sendUserCascadeMessage({ cascadeId: 'conv-rebuilt', items: [{ chunk: { case: 'text', value: 'after-auth' } }] });
   assert.equal(rebuiltPayloads.length, 1);
-  assert.equal(rebuiltPayloads[0].cascadeConfig.checkpointConfig.maxTokenLimit, 500000);
+  assert.equal(rebuiltPayloads[0].cascadeConfig.plannerConfig.noToolExplanation, false);
 
   // A new service copied from the wrapped one already carries our wrapper; it must not become the "native" send (RangeError loop)
   const copiedService = { ...rebuiltService };
@@ -683,7 +660,7 @@ test('installRequestOverrides fails soft when conversation service is unmounted 
   adapter.ensureRequestHook(currentElement);
   await copiedService.sendUserCascadeMessage({ cascadeId: 'conv-copied', items: [{ chunk: { case: 'text', value: 'after-copy' } }] });
   assert.equal(rebuiltPayloads.length, 2);
-  assert.equal(rebuiltPayloads[1].cascadeConfig.checkpointConfig.maxTokenLimit, 500000);
+  assert.equal(rebuiltPayloads[1].cascadeConfig.plannerConfig.noToolExplanation, false);
 
   adapter.dispose();
   assert.equal(context.sjc, nativeResolve);

@@ -183,6 +183,7 @@ test('Settings & Page persist tab memory in localStorage, drop the retired AI As
   assert.ok(findByTestId(telTree, 'agy-setting-row-composerIndicatorCompact'));
   assert.ok(findByTestId(telTree, 'agy-setting-row-composerQuota'));
   assert.ok(findByTestId(telTree, 'agy-setting-row-composerQuotaWindow'));
+  assert.ok(findByTestId(telTree, 'agy-setting-row-autoCompactTokens'), 'existing users retain the threshold setting without the picker');
   assert.equal(findByTestId(telTree, 'agy-setting-row-composerCachePill'), null);
 
   // Telemetry cache sub-tab ('telemetry:cache' / legacy 'context') collapses 6 keep-alive sub-rows when cacheKeepAlive is OFF, and omits chat-flow keys
@@ -198,13 +199,13 @@ test('Settings & Page persist tab memory in localStorage, drop the retired AI As
   // Modified filter pill reflects modified keys compared against defaults
   assert.ok(findByTestId(ctxCollapsedTree, 'agy-settings-modified-filter'));
 
-  // Chat-flow efficiency sub-tab owns prefixLock, contextLimit, and actualMaxTokens
+  // Chat-flow efficiency sub-tab owns prefixLock and actualMaxTokens (retired contextLimit removed)
   storage.set('agy-max:settings-cat', 'chat-flow:efficiency');
   states = [];
   const pChatEff = makePanels();
   const chatEffTree = renderTree(pChatEff.Settings);
   assert.ok(findByTestId(chatEffTree, 'agy-setting-row-prefixLock'));
-  assert.ok(findByTestId(chatEffTree, 'agy-setting-row-contextLimit'));
+  assert.equal(findByTestId(chatEffTree, 'agy-setting-row-contextLimit'), null);
   assert.ok(findByTestId(chatEffTree, 'agy-setting-row-actualMaxTokens'));
   assert.equal(collectText(chatEffTree).includes('\u00b7'), false);
 

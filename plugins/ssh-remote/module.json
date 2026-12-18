@@ -1,6 +1,6 @@
 {
   "id": "ssh-remote",
-  "version": "3.2.1",
+  "version": "3.2.2",
   "coreApi": 4,
   "order": 80,
   "defaultInstalled": false,

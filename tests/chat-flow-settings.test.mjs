@@ -103,9 +103,10 @@ test('chat-flow registers its composer/efficiency settings groups with the moved
   }
 
   const efficiency = h.render(spec.groups[1].render(h.kit, h.ctx));
-  for (const key of ['conversationMove', 'btwSubtree', 'keepTurnOutline', 'keepOverviewOpen', 'pinOverview', 'prefixLock', 'docCompact', 'docCompactInlineChars', 'stageUpdates', 'efficientIO', 'pragmaticCoding', 'contextLimit', 'actualMaxTokens']) {
+  for (const key of ['conversationMove', 'btwSubtree', 'keepTurnOutline', 'keepOverviewOpen', 'pinOverview', 'prefixLock', 'docCompact', 'docCompactInlineChars', 'stageUpdates', 'efficientIO', 'pragmaticCoding', 'actualMaxTokens']) {
     assert.ok(h.byTestId(efficiency, `agy-setting-row-${key}`), `efficiency missing ${key}`);
   }
+  assert.equal(h.byTestId(efficiency, 'agy-setting-row-contextLimit'), null);
   assert.equal(settingsSource.includes('·'), false, 'settings UI text must not contain middle dots');
   h.opts.language = 'en';
   assert.equal(spec.groups[0].label(h.ctx), 'Input & Reading');

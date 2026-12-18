@@ -1259,7 +1259,6 @@
       adapter.setDocCompact?.(Boolean(active && o.docCompact !== false));
       adapter.setInlineImagesLanguage?.(o.language);
       globalThis.__agyLongPaste?.setOptions?.({ mode: active ? (o.longPasteMode ?? 'chip') : 'off', threshold: o.longPasteThreshold, language: o.language, active, messageEdit: Boolean(o.messageEdit), docCompact: Boolean(active && o.docCompact !== false), request, notify });
-      adapter.setContextLimit?.(active ? o.contextLimit : 0);
       globalThis.__agyHdImagePaste?.setOptions?.({ enabled: Boolean(active && o.hdImagePaste === true), request, notify: details => notify?.(details), uiText });
       globalThis.__agyQueueReorder?.setOptions?.({ enabled: Boolean(active && o.queueReorder !== false), notify: details => notify?.(details), uiText });
       globalThis.__agyReplyChips?.setOptions?.({ enabled: active, isTurnRunning: () => env.isTurnRunning() });

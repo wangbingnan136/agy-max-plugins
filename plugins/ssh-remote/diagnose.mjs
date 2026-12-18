@@ -162,6 +162,7 @@ export function parseDiagnoseOutput(stdout) {
 const fmtDisk = mb => (mb == null ? '未知' : mb >= 1024 ? `${(mb / 1024).toFixed(mb >= 10240 ? 0 : 1)} GB` : `${Math.round(mb)} MB`);
 
 export function createServerDiagnoser({
+  signal,
   targetOf,
   configOf,
   sshMux = null,
@@ -178,14 +179,16 @@ export function createServerDiagnoser({
   const ssh = env.ANTIGRAVITY_SSH_BIN || (platform === 'win32' ? 'ssh.exe' : 'ssh');
 
   async function resolveSshTarget(host) {
+    signal?.throwIfAborted();
     const { host: destination, port } = targetOf(host);
     const { configFile } = configOf(host);
     const args = ['-G', ...(port ? ['-p', String(port)] : []), ...(configFile ? ['-F', configFile] : []), '--', destination];
     let parsed = { hostName: destination, user: '', port: Number(port) || 22, proxyJump: '', proxyCommand: '' };
     try {
-      const { stdout } = await execute(ssh, args, { timeout: 4000, maxBuffer: 64 * 1024, windowsHide: true });
+      const { stdout } = await execute(ssh, args, { signal, timeout: 4000, maxBuffer: 64 * 1024, windowsHide: true });
       parsed = { ...parsed, ...parseSshGConfig(stdout) };
     } catch {}
+    signal?.throwIfAborted();
     const hostName = parsed.hostName || destination;
     let resolvedIps = [];
     if (isIP(hostName)) {
@@ -208,6 +211,7 @@ export function createServerDiagnoser({
   }
 
   async function runRemoteScript(host, { attempt = 0, noMux = false } = {}) {
+    signal?.throwIfAborted();
     const { host: destination, port } = targetOf(host);
     const { configFile } = configOf(host);
     const muxArgs = sshMux ? sshMux.argsFor(host, { configFile, disabled: noMux || isMuxDisabled(host) }) : [];
@@ -222,7 +226,7 @@ export function createServerDiagnoser({
     const safeVer = /^\d+(?:\.\d+)+$/.test(ver) ? ver : '';
     const cmd = `sh -s -- ${Number(egressPort)}${safeVer ? ` ${safeVer}` : ''}`;
     const started = Date.now();
-    const query = execute(ssh, [...args, cmd], { timeout: 18000, maxBuffer: 64 * 1024, windowsHide: true });
+    const query = execute(ssh, [...args, cmd], { signal, timeout: 18000, maxBuffer: 64 * 1024, windowsHide: true });
     if (query.child?.stdin) {
       query.child.stdin.on('error', () => {});
       query.child.stdin.end(REMOTE_DIAGNOSE_SCRIPT);
@@ -231,6 +235,7 @@ export function createServerDiagnoser({
       const { stdout } = await query;
       return { ok: true, latencyMs: Date.now() - started, retried: attempt > 0, data: parseDiagnoseOutput(stdout) };
     } catch (error) {
+      signal?.throwIfAborted();
       if (error.code === 255 && attempt === 0) {
         const muxFailed = isMuxOnlyError(error.stderr);
         const transient = isTransientSshError(error.stderr);
@@ -253,6 +258,7 @@ export function createServerDiagnoser({
     const expectedVer = localVersion();
     const target = await resolveSshTarget(host);
     const remote = await runRemoteScript(host);
+    signal?.throwIfAborted();
     const items = [];
     const actions = [];
 

@@ -1917,7 +1917,7 @@
       const runUpgrade = scope => {
         // No card while it runs: its mask would block the window for minutes. The strip shows the steps.
         close();
-        void env.request('sshTabs.upgrade', { host: info.host, scope }, 480000)
+        void env.request('sshTabs.upgrade', { host: info.host, scope }, 2400000)
           .then(result => {
             if (!result?.ok) throw new Error(result?.error || uiText('操作未完成', 'The action did not finish'));
             if (scope === 'max') {
@@ -2020,6 +2020,7 @@
         if (!signInProbe || signInProbe.loading) return uiText('正在探测 Google 登录网络…', 'Checking Google sign-in path…');
         const t = signInProbe.tunnel;
         if (!t) return '—';
+        if (t.staleProxy) return uiText('远端服务未加载代理，请重新连接', 'Reconnect to load the server proxy');
         if (t.directGoogle) return uiText('服务器直连 Google 正常', 'Direct Google access OK');
         if (t.tunnelGoogle) return t.autoHealed
           ? uiText('37845 隧道已自动修复并连通 Google', '37845 tunnel auto-healed & OK')
@@ -2070,7 +2071,7 @@
         primary: !canAct
           ? [uiText('切换过去', 'Switch there'), () => { close(); void handleSwitch(info.host, tab.configFile); }]
           : [working ? uiText('正在核对隧道并打开…', 'Checking tunnel…') : (lastSignInErr ? uiText('一键重发登录', 'Retry sign-in') : uiText('登录 Google 账号', 'Sign in with Google')), () => void triggerRelogin()],
-        extra: canAct && signInProbe && !signInProbe.loading && signInProbe.tunnel && !signInProbe.tunnel.ok
+        extra: canAct && signInProbe && !signInProbe.loading && signInProbe.tunnel && !signInProbe.tunnel.ok && !signInProbe.tunnel.staleProxy
           ? [uiText('重建 37845 隧道', 'Rebuild 37845 tunnel'), () => void repairTunnelAndCheck()]
           : null,
         secondary: [uiText('稍后', 'Later'), close]
@@ -2087,7 +2088,7 @@
         primary: !canAct
           ? [uiText('切换过去', 'Switch there'), () => { close(); void handleSwitch(info.host, tab.configFile); }]
           : [working ? uiText('正在核对隧道…', 'Checking tunnel…') : (lastSignInErr ? uiText('一键重发登录', 'Retry sign-in') : uiText('在远端切换账号', 'Sign in on server')), () => void triggerRelogin()],
-        extra: canAct && signInProbe && !signInProbe.loading && signInProbe.tunnel && !signInProbe.tunnel.ok
+        extra: canAct && signInProbe && !signInProbe.loading && signInProbe.tunnel && !signInProbe.tunnel.ok && !signInProbe.tunnel.staleProxy
           ? [uiText('重建 37845 隧道', 'Rebuild 37845 tunnel'), () => void repairTunnelAndCheck()]
           : null,
         secondary: [uiText('忽略这台', 'Ignore'), () => void act('sshTabs.ignoreAccount', { host: info.host, ignore: true }, 10000)]
@@ -2389,7 +2390,7 @@
           if (kind === 'repairTunnel') {
             await env.request('sshServers.repairTunnel', { host }, 25000);
           } else if (kind === 'recover') {
-            await env.request('sshTabs.recover', { reason: 'diagnose', force: true }, 25000);
+            await env.request('sshTabs.recover', { host, reason: 'diagnose', force: true }, 25000);
           } else if (providerAction && kind === providerAction.id) {
             await providerAction.run(env.request, host);
             await refreshData();

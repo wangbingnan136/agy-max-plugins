@@ -115,7 +115,7 @@ export async function registerModule(bus, ctx) {
       const previous = colab.describe().filter(host => host.running);
       if (previous.length && !previous.some(host => host.mounting)) {
         const active = await colab.syncSessions().catch(() => null);
-        if (!active) return;
+        if (!active || bus.signal?.aborted) return;
         const known = new Set(colab.describe().filter(host => host.running).map(host => host.alias));
         const lost = previous.filter(host => !known.has(host.alias));
         const local = (ctx.hubWindows?.list() || []).find(win => !win.sshHost && win.sshKind !== 'ssh');
@@ -123,6 +123,7 @@ export async function registerModule(bus, ctx) {
           const items = lost.map(({ alias, driveFolder }) => ({ alias, driveFolder }));
           void ctx.hubWindows.evalIn(local.targetId, `globalThis.__agyColabExpired?.(${JSON.stringify(items)})`, { awaitPromise: false }).catch(() => {});
         }
+        for (const { alias } of lost) sshTabs()?.dropMux?.(alias, { configFile: colab.configFor(alias) });
         if (lost.length) broadcastRefresh();
       }
       for (const host of colab.describe()) {
@@ -130,6 +131,8 @@ export async function registerModule(bus, ctx) {
         else colab.dropKeepAlive(host.alias);
       }
       const released = await colab.sweep(isHostInUse);
+      if (bus.signal?.aborted) return;
+      for (const alias of released) sshTabs()?.dropMux?.(alias, { configFile: colab.configFor(alias) });
       if (released.length) broadcastRefresh();
     } catch { /* A failed check must not stop a runtime. */ }
     finally { sweepRunning = false; }
@@ -316,6 +319,7 @@ export async function registerModule(bus, ctx) {
           }
         }
       });
+      if (bus.signal?.aborted) return result;
       tabsSvc?.dropMux?.(host, { configFile: colab.configFor(host) });
       void refreshColabUsage().catch(() => {});
       broadcastRefresh();

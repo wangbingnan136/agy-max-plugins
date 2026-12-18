@@ -226,7 +226,7 @@ test('native-ui __agyPowertoolsReceive enforces instanceId isolation while stayi
     HC() {},
     __agyNativeAdapter: { wrap: el => el },
     __agyInstalledModules: ['telemetry', 'chat-flow', 'workspace-nav', 'i18n'],
-    __agyInitialSettings: { enabled: true, contextLimit: 128000 },
+    __agyInitialSettings: { enabled: true, autoCompactTokens: 128000 },
     __agyPanels: env => { panelEnv = env; },
     MutationObserver: class { observe() {} disconnect() {} },
     setInterval: cb => { intervalCb = cb; return 1; },
@@ -240,7 +240,7 @@ test('native-ui __agyPowertoolsReceive enforces instanceId isolation while stayi
     sent.push(req);
     if (req.method === 'settings.get') {
       // Legacy 2-arg receiver call (no instanceId) must still succeed
-      queueMicrotask(() => context.__agyPowertoolsReceive(req.id, { enabled: true, contextLimit: 256000 }));
+      queueMicrotask(() => context.__agyPowertoolsReceive(req.id, { enabled: true, autoCompactTokens: 256000 }));
       return;
     }
     if (req.method === 'state') {
@@ -255,7 +255,7 @@ test('native-ui __agyPowertoolsReceive enforces instanceId isolation while stayi
             _wireCompact: true,
             turns: [{ turnNumber: 1, promptTitle: 'hello', toolCalls: [] }],
             requests: [{ id: 'r1', inputTokens: 100 }],
-            settings: { enabled: true, contextLimit: 256000 }
+            settings: { enabled: true, autoCompactTokens: 256000 }
           }, req.__rpcInstanceId);
           assert.equal(accepted, true);
         } else if (statePhase === 'unchanged') {
@@ -266,7 +266,7 @@ test('native-ui __agyPowertoolsReceive enforces instanceId isolation while stayi
             _degraded: true,
             turns: [],
             requests: [],
-            settings: { enabled: true, contextLimit: 0 }
+            settings: { enabled: true, autoCompactTokens: 0 }
           }, req.__rpcInstanceId);
         }
       });
@@ -288,7 +288,7 @@ test('native-ui __agyPowertoolsReceive enforces instanceId isolation while stayi
   assert.equal(typeof firstStateReq.__rpcInstanceId, 'string');
   assert.ok(firstStateReq.__rpcInstanceId.length > 0);
   assert.equal(panelEnv.state().turns.length, 1);
-  assert.equal(panelEnv.options().contextLimit, 256000);
+  assert.equal(panelEnv.options().autoCompactTokens, 256000);
 
   // Second refresh passes ifStamp and preserves cached state on unchanged reply
   statePhase = 'unchanged';
@@ -302,7 +302,7 @@ test('native-ui __agyPowertoolsReceive enforces instanceId isolation while stayi
   await intervalCb();
   assert.equal(panelEnv.state()._degraded, true);
   assert.equal(panelEnv.state().turns.length, 1);
-  assert.equal(panelEnv.options().contextLimit, 256000);
+  assert.equal(panelEnv.options().autoCompactTokens, 256000);
 
   context.__agyPowertools.dispose();
 });

@@ -309,6 +309,7 @@ export function createServerCache({
   }
 
   async function runSshText(host, remoteCmd, { signal, noMux = false } = {}) {
+    signal?.throwIfAborted();
     const configFile = configOf(host)?.configFile || '';
     const muxArgs = sshMux ? sshMux.argsFor(host, { configFile, disabled: noMux || isMuxDisabled(host) }) : [];
     const child = spawnProcess(ssh, [...baseSshArgs, ...muxArgs, ...sshArgsFor(host), remoteCmd], {
@@ -417,9 +418,9 @@ export function createServerCache({
       return null;
     } finally {
       try { unlinkSync(localRaw); } catch {}
-      if (!finalized) {
+      if (!finalized && !signal?.aborted) {
         const cleanCmd = `rm -f "$HOME/${relTmp}" 2>/dev/null`;
-        void runSshText(host, cleanCmd, { noMux }).catch(() => {});
+        void runSshText(host, cleanCmd, { noMux, signal }).catch(() => {});
       }
     }
   }
