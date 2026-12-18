@@ -144,13 +144,11 @@ export function createEgressTunnels({
     const args = ['-N', '-T', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=15',
       '-o', 'ServerAliveCountMax=3', '-o', 'StrictHostKeyChecking=yes', '-o', 'ControlMaster=no', '-o', 'ControlPath=none',
       '-R', `127.0.0.1:${remotePort}:127.0.0.1:${localPort()}`, ...sshArgsFor(host)];
-    const child = spawn(ssh, args, { stdio: 'ignore', windowsHide: true });
-    entry.child = child;
-    entry.startedAt = Date.now();
-    notify(host, 'up');
-    child.once('error', () => {});
-    child.once('exit', () => {
+    let child;
+    const failed = () => {
+      // Node may emit error and exit for one process, or only error if spawn failed.
       if (entry.gen !== gen) return;
+      entry.gen++;
       entry.child = null;
       if (!entry.wanted) { notify(host, 'off'); return; }
       notify(host, 'reconnecting');
@@ -160,7 +158,15 @@ export function createEgressTunnels({
         start(host);
       }, entry.delay);
       entry.timer?.unref?.();
-    });
+    };
+    entry.startedAt = Date.now();
+    try {
+      child = spawn(ssh, args, { stdio: 'ignore', windowsHide: true });
+    } catch { failed(); return; }
+    entry.child = child;
+    child.once('error', failed);
+    child.once('exit', failed);
+    notify(host, 'up');
   }
 
   function restart(host) {
