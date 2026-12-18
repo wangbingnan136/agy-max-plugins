@@ -22,7 +22,6 @@ export const CHAT_FLOW_DEFAULTS = Object.freeze({
   omniViewer: false,
   linkTarget: 'builtin',
   quickContextMenu: false,
-  contextLimit: 0,
   longPasteMode: 'chip',
   longPasteThreshold: 1000,
   docCompact: true,
@@ -36,7 +35,6 @@ export const CHAT_FLOW_DEFAULTS = Object.freeze({
 export const CHAT_FLOW_KEYS = Object.freeze(Object.keys(CHAT_FLOW_DEFAULTS));
 
 const ENUMS = Object.freeze({
-  contextLimit: [0, 256000, 500000, 524288, 1000000],
   linkTarget: ['builtin', 'external'],
   longPasteMode: ['chip', 'attachment', 'off'],
   longPasteThreshold: [500, 1000, 2000, 4000],

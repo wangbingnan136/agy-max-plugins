@@ -198,13 +198,13 @@ test('Settings & Page persist tab memory in localStorage, drop the retired AI As
   // Modified filter pill reflects modified keys compared against defaults
   assert.ok(findByTestId(ctxCollapsedTree, 'agy-settings-modified-filter'));
 
-  // Chat-flow efficiency sub-tab owns prefixLock, contextLimit, and actualMaxTokens
+  // Chat-flow efficiency sub-tab owns prefixLock and actualMaxTokens (retired contextLimit removed)
   storage.set('agy-max:settings-cat', 'chat-flow:efficiency');
   states = [];
   const pChatEff = makePanels();
   const chatEffTree = renderTree(pChatEff.Settings);
   assert.ok(findByTestId(chatEffTree, 'agy-setting-row-prefixLock'));
-  assert.ok(findByTestId(chatEffTree, 'agy-setting-row-contextLimit'));
+  assert.equal(findByTestId(chatEffTree, 'agy-setting-row-contextLimit'), null);
   assert.ok(findByTestId(chatEffTree, 'agy-setting-row-actualMaxTokens'));
   assert.equal(collectText(chatEffTree).includes('\u00b7'), false);
 
