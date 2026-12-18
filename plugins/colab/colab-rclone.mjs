@@ -1,4 +1,78 @@
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 export const RCLONE_REMOTE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
+
+export function findRclone({ env = process.env, home = homedir(), exists = existsSync } = {}) {
+  const dirs = [...String(env.PATH || '').split(delimiter), join(home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin'];
+  return dirs.filter(Boolean).map(dir => join(dir, 'rclone')).find(file => exists(file)) || '';
+}
+
+// Summarizes local Google Drive remotes from `rclone config dump` JSON without ever exposing tokens or secrets.
+export function summarizeRcloneDriveRemotes(dumpJson) {
+  let parsed = dumpJson;
+  if (typeof dumpJson === 'string') {
+    try { parsed = JSON.parse(dumpJson); } catch { return []; }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+  const remotes = [];
+  for (const [name, fields] of Object.entries(parsed)) {
+    if (!RCLONE_REMOTE.test(name) || !fields || typeof fields !== 'object' || fields.type !== 'drive') continue;
+    const customOauth = Boolean(typeof fields.client_id === 'string' && fields.client_id.endsWith('.apps.googleusercontent.com') && fields.client_secret);
+    let authorized = false;
+    try {
+      const tok = typeof fields.token === 'string' ? JSON.parse(fields.token) : fields.token;
+      authorized = Boolean(typeof tok?.refresh_token === 'string' && tok.refresh_token);
+    } catch {}
+    remotes.push({
+      name,
+      customOauth,
+      authorized,
+      ready: customOauth && authorized,
+      scope: typeof fields.scope === 'string' ? fields.scope : ''
+    });
+  }
+  return remotes;
+}
+
+export async function inspectLocalRclone({
+  env = process.env,
+  home = homedir(),
+  exists = existsSync,
+  execute = execFileAsync,
+  probeQuota = false
+} = {}) {
+  const bin = findRclone({ env, home, exists });
+  if (!bin) return { installed: false, remotes: [] };
+  let remotes = [];
+  try {
+    const { stdout } = await execute(bin, ['config', 'dump'], { timeout: 10000, windowsHide: true });
+    remotes = summarizeRcloneDriveRemotes(stdout);
+  } catch {
+    return { installed: true, remotes: [], error: '无法读取本机 rclone 配置' };
+  }
+  if (probeQuota && remotes.length) {
+    await Promise.all(remotes.slice(0, 5).map(async item => {
+      if (!item.authorized) return;
+      try {
+        const { stdout } = await execute(bin, ['about', `${item.name}:`, '--json'], { timeout: 10000, windowsHide: true });
+        const info = JSON.parse(stdout);
+        if (Number.isFinite(info?.total) || Number.isFinite(info?.free)) {
+          item.quota = {
+            total: Number(info.total) || 0,
+            used: Number(info.used) || 0,
+            free: Number(info.free) || 0
+          };
+        }
+      } catch {}
+    }));
+  }
+  return { installed: true, remotes };
+}
 
 // Only forward the supported fields from the one Drive remote the user picked.
 export function colabRcloneConfig(text, name) {

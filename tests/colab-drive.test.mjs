@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { COLAB_DRIVE_FLUSH } from '../plugins/ssh-remote/colab-drive.mjs';
+import { COLAB_DRIVE_FLUSH } from '../plugins/colab/colab-drive.mjs';
 
 test('official Drive flush distinguishes a lost mount from a confirmed unmount', { skip: process.platform === 'win32' }, () => {
   const base = mkdtempSync(join(tmpdir(), 'agy-drive-flush-'));

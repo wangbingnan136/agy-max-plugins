@@ -291,7 +291,7 @@ export function createWindowRelay({
   tunnelStateOf = () => 'off',
   lastRecoveryAt = () => 0,
   restartStaleServer,
-  // Google Colab runtimes (colab.mjs): started and mounted before anything connects to them.
+  // Optional external Colab runtime provider (supplied by the independent `colab` plugin via ctx.use('colab')).
   colab = null,
   // Local Windows WSL distributions (wsl-hosts.mjs): discovered on Windows only.
   wslHosts = null,
@@ -300,6 +300,7 @@ export function createWindowRelay({
   hiddenHosts = () => [], // servers the user hid in the server manager; left out of the + SSH list
   sleep = ms => new Promise(r => setTimeout(r, ms))
 }) {
+  const getColab = () => (typeof colab === 'function' ? colab() : colab) || null;
   const connectingHosts = new Set();
   const closedUnpinnedHosts = new Set();
   const upgradingHosts = new Set();
@@ -460,7 +461,8 @@ export function createWindowRelay({
     const saved = tabsStore.list();
     const configHosts = listLocalSshConfigHosts({ home });
     const configAliases = new Set(configHosts.map(c => c.alias));
-    const colabHosts = new Map((colab?.describe() || []).map(item => [item.alias, item]));
+    const colabSvc = getColab();
+    const colabHosts = new Map((colabSvc?.describe?.() || []).map(item => [item.alias, item]));
     const wslHostMap = new Map((wslHosts?.describe() || []).filter(item => !configAliases.has(item.alias)).map(item => [item.alias, item]));
     const runningHosts = [...colabHosts.values()].filter(host => host.running).map(host => host.alias);
     // A running Colab host needs a shutdown button even after its window closes.
@@ -500,7 +502,7 @@ export function createWindowRelay({
         maxVersion: maxVersions.get(t.host) || '',
         maxEnabled: !maxDisabled.has(t.host),
         ...(wslInfo ? { wsl: { distro: wslInfo.distro, version: wslInfo.version, running: wslInfo.running, isDefault: wslInfo.isDefault, prepared: wslInfo.prepared } } : {}),
-        ...(runtime ? { colab: { gpu: runtime.gpu, ...(runtime.activeGpu ? { activeGpu: runtime.activeGpu } : {}), running: runtime.running, mounting: runtime.mounting, autoStop: runtime.autoStop === true, driveFolder: runtime.driveFolder, startedAt: runtime.startedAt, ...(runtime.rcloneRemote ? { rcloneRemote: runtime.rcloneRemote } : {}), ...(runtime.keepSignIn ? { keepSignIn: true } : {}), ...(runtime.installRequirements ? { installRequirements: true } : {}) } } : {})
+        ...(runtime ? { colab: { gpu: runtime.gpu, ...(runtime.activeGpu ? { activeGpu: runtime.activeGpu } : {}), ...(runtime.highMem ? { highMem: true } : {}), running: runtime.running, ...(runtime.uncertain ? { uncertain: true } : {}), mounting: runtime.mounting, autoStop: runtime.autoStop === true, driveFolder: runtime.driveFolder, startedAt: runtime.startedAt, ...(runtime.rcloneRemote ? { rcloneRemote: runtime.rcloneRemote } : {}), ...(runtime.keepSignIn ? { keepSignIn: true } : {}), ...(runtime.installRequirements ? { installRequirements: true } : {}), ...(runtime.allocationPending ? { allocationPending: runtime.allocationPending } : {}), ...(runtime.lastError ? { lastError: runtime.lastError } : {}) } } : {})
       };
     });
 
@@ -541,9 +543,9 @@ export function createWindowRelay({
       candidateMap.set(runtime.alias, {
         host: runtime.alias,
         detail: `Colab ${runtime.gpu}`,
-        configFile: colab.configFor(runtime.alias),
+        configFile: colabSvc?.configFor?.(runtime.alias) || '',
         source: 'colab',
-        colab: { gpu: runtime.gpu, ...(runtime.activeGpu ? { activeGpu: runtime.activeGpu } : {}), running: runtime.running, mounting: runtime.mounting, autoStop: runtime.autoStop === true, driveFolder: runtime.driveFolder, startedAt: runtime.startedAt, ...(runtime.rcloneRemote ? { rcloneRemote: runtime.rcloneRemote } : {}), ...(runtime.keepSignIn ? { keepSignIn: true } : {}), ...(runtime.installRequirements ? { installRequirements: true } : {}) },
+        colab: { gpu: runtime.gpu, ...(runtime.activeGpu ? { activeGpu: runtime.activeGpu } : {}), ...(runtime.highMem ? { highMem: true } : {}), running: runtime.running, ...(runtime.uncertain ? { uncertain: true } : {}), mounting: runtime.mounting, autoStop: runtime.autoStop === true, driveFolder: runtime.driveFolder, startedAt: runtime.startedAt, ...(runtime.rcloneRemote ? { rcloneRemote: runtime.rcloneRemote } : {}), ...(runtime.keepSignIn ? { keepSignIn: true } : {}), ...(runtime.installRequirements ? { installRequirements: true } : {}), ...(runtime.allocationPending ? { allocationPending: runtime.allocationPending } : {}), ...(runtime.lastError ? { lastError: runtime.lastError } : {}) },
         open: openHosts.has(runtime.alias)
       });
     }
@@ -584,7 +586,8 @@ export function createWindowRelay({
     return null;
   }
 
-  async function switchTo({ sourceTargetId, callerHost = '', targetHost = '', gpu, openManager = '' }) {
+  async function switchTo({ sourceTargetId, callerHost = '', targetHost = '', gpu, highMem, openManager = '' }) {
+    signal?.throwIfAborted();
     const wantLocal = !targetHost || targetHost === 'local';
     const destHost = wantLocal ? '' : validateDestination(targetHost);
     if (callerHost === destHost && sourceTargetId) {
@@ -619,12 +622,13 @@ export function createWindowRelay({
       return { ok: true, host: '' };
     }
 
-    if (colab?.isHost(destHost) && connectingHosts.has(destHost)) throw Error('这台 Colab 主机正在连接，请稍等。');
+    const colabSvc = getColab();
+    if (colabSvc?.isHost?.(destHost) && connectingHosts.has(destHost)) throw Error('这台 Colab 主机正在连接，请稍等。');
     closedUnpinnedHosts.delete(destHost);
     const savedEntry = tabsStore.list().find(t => t.host === destHost);
     const isUserConfigHost = listLocalSshConfigHosts({ home }).some(c => c.alias === destHost);
     // The config file is looked up here, never taken from the caller: ssh -F runs whatever that file says.
-    let resolvedConfigFile = colab?.configFor(destHost) || (!isUserConfigHost ? wslHosts?.configFor(destHost) : '') || savedEntry?.configFile
+    let resolvedConfigFile = colabSvc?.configFor?.(destHost) || (!isUserConfigHost ? wslHosts?.configFor(destHost) : '') || savedEntry?.configFile
       || readRecentAppSshHosts(userDataDir).find(entry => entry.host === destHost)?.configFile || '';
     tabsStore.upsert(destHost, { configFile: resolvedConfigFile });
 
@@ -656,13 +660,24 @@ export function createWindowRelay({
       }
 
       // The local window owns the paid start and handles the Drive consent URL.
-      if (colab?.isHost(destHost)) {
+      if (colabSvc?.isHost?.(destHost)) {
         if (callerHost) throw Error('请在本机窗口开机或重新连接 Colab。');
-        await colab.ensureRunning(destHost, () => onProgress(destHost, 'colab'), gpu);
-        const mount = await colab.ensureMounted(destHost);
+        const canConnect = await hubWindows.evalIn(localWin.targetId, "typeof globalThis.sshRemote?.connect === 'function'");
+        if (canConnect !== true) throw Error('SSH 连接接口不可用，未申请新机器。');
+        signal?.throwIfAborted();
+        await colabSvc.ensureRunning(destHost, () => onProgress(destHost, 'colab'), gpu, {
+          ...(typeof highMem === 'boolean' ? { highMem } : {}),
+          allowCreate: Boolean(gpu),
+          onDetail: (stage, detail) => onProgress(destHost, stage || 'colab', detail || '')
+        });
+        signal?.throwIfAborted();
+        if (getColab() !== colabSvc) throw Error('Colab 插件已切换，请重新连接。');
+        const mount = await colabSvc.ensureMounted(destHost);
         if (mount.needsConsent) return { ok: true, host: destHost, needsDriveConsent: mount.needsConsent };
         if (!mount.mounted) throw Error(mount.failed || 'Google Drive 尚未挂载');
-        await colab.prepareHost(destHost);
+        signal?.throwIfAborted();
+        await colabSvc.prepareHost(destHost);
+        signal?.throwIfAborted();
       }
 
       if (!isUserConfigHost && wslHosts?.isHost(destHost)) {
@@ -690,6 +705,8 @@ export function createWindowRelay({
         if (ensureRemoteServer) await ensureRemoteServer(destHost, prep).catch(() => {});
         if (ensureRemoteNode) await ensureRemoteNode(destHost, prep).catch(() => {});
       }
+      signal?.throwIfAborted();
+      if (colabSvc && getColab() !== colabSvc) throw Error('Colab 插件已切换，请重新连接。');
       onProgress(destHost, 'connect');
       const connectRes = await hubWindows.evalIn(
         localWin.targetId,
@@ -878,7 +895,7 @@ export function createWindowRelay({
       signal?.throwIfAborted();
       const local = findLocalWindow();
       if (local) {
-        const restartConfigFile = colab?.configFor(host) || (!listLocalSshConfigHosts({ home }).some(c => c.alias === host) ? wslHosts?.configFor(host) : '') || tabsStore.list().find(tab => tab.host === host)?.configFile
+        const restartConfigFile = getColab()?.configFor?.(host) || (!listLocalSshConfigHosts({ home }).some(c => c.alias === host) ? wslHosts?.configFor(host) : '') || tabsStore.list().find(tab => tab.host === host)?.configFile
           || readRecentAppSshHosts(userDataDir).find(entry => entry.host === host)?.configFile || '';
         await hubWindows.evalIn(local.targetId, buildNativeConnectExpr(host, restartConfigFile, { optional: true }), { timeout: NATIVE_CONNECT_EVAL_TIMEOUT_MS }).catch(() => {});
         const reopened = await waitForHostWindow(host, 20000, targetId);
@@ -1004,7 +1021,7 @@ export function createWindowRelay({
         applyRemoteStatus(targetHost, status);
         broadcastRefresh();
       }
-      const configFile = colab?.configFor(targetHost) || (!listLocalSshConfigHosts({ home }).some(c => c.alias === targetHost) ? wslHosts?.configFor(targetHost) : '') || tabsStore.list().find(tab => tab.host === targetHost)?.configFile
+      const configFile = getColab()?.configFor?.(targetHost) || (!listLocalSshConfigHosts({ home }).some(c => c.alias === targetHost) ? wslHosts?.configFor(targetHost) : '') || tabsStore.list().find(tab => tab.host === targetHost)?.configFile
         || readRecentAppSshHosts(userDataDir).find(entry => entry.host === targetHost)?.configFile || '';
       // Pre-stage the new server binary (using rsync delta when possible) BEFORE stopping the running server,
       // keeping downtime down to the ~2-second process switch.
@@ -1063,6 +1080,7 @@ export function createWindowRelay({
     relogin,
     ignoreAccount,
     upgrade,
+    isConnecting: host => connectingHosts.has(host),
     isInUse: host => connectingHosts.has(host) || Boolean(findHostWindow(host)),
     broadcastRefresh
   };

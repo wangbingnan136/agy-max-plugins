@@ -172,7 +172,8 @@ export function createServerDiagnoser({
   execute = execFileAsync,
   dnsLookup = (host) => dnsLookupDefault(host, { all: true }),
   env = process.env,
-  platform = process.platform
+  platform = process.platform,
+  hostProvider = null
 } = {}) {
   const ssh = env.ANTIGRAVITY_SSH_BIN || (platform === 'win32' ? 'ssh.exe' : 'ssh');
 
@@ -244,6 +245,10 @@ export function createServerDiagnoser({
   }
 
   async function diagnose(host) {
+    const provider = typeof hostProvider === 'function' ? hostProvider() : hostProvider;
+    if (provider?.isHost?.(host) && typeof provider.diagnose === 'function') {
+      return provider.diagnose(host, { runRemoteScript });
+    }
     const startedAt = Date.now();
     const expectedVer = localVersion();
     const target = await resolveSshTarget(host);

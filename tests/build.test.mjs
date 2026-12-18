@@ -5,7 +5,9 @@ import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createHookBus } from '@agy-max/core-src/packages/core/hook-bus.mjs';
+import { CORE_DIR } from '../scripts/core-path.mjs';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { assertSignedBundle, bundleSigningPayload, parseSignedCatalog } from '@agy-max/core-src/packages/core/plugin-trust.mjs';
 import { createModuleRegistry } from '@agy-max/core-src/packages/core/module-registry.mjs';
@@ -67,6 +69,33 @@ test('build signs bundles the core installs offline and purges only on request',
 
     const dataDir = join(dir, 'data');
     const registry = createModuleRegistry({ home: dir, dataDir, trustedKeys: keys, fetcher: null });
+    // Model a v1.6.2 core which can only install one signed asset. The
+    // separate provider may be installed later without restarting the host.
+    const home = join(dir,'legacy');
+    const legacyData = join(home,'data');
+    mkdirSync(legacyData,{recursive:true});
+    writeFileSync(join(legacyData,'colab-hosts.json'),JSON.stringify({hosts:[{alias:'test',gpu:'T4'}]}));
+    writeFileSync(join(legacyData,'colab-sessions.json'),JSON.stringify({test:{endpoint:'fixture'}}));
+    const legacy = createModuleRegistry({ home, dataDir:legacyData, trustedKeys:keys, fetcher:null });
+    const bus = createHookBus(), services = new Map();
+    const ctx = { home, dataDir:legacyData, platform:'darwin', pluginRoot:CORE_DIR, coreLibDir:join(CORE_DIR,'lib'),
+      userDataDir:home, settings:{get:()=>({})}, vault:{}, hubWindows:{list:()=>[]},
+      use:name=>services.get(name), provide:(name,api)=>services.set(name,api) };
+    try {
+      for (const id of ['ssh-remote','colab']) {
+        const entry = catalog.plugins.find(item=>item.id===id);
+        await legacy.importOffline(readFileSync(join(outDir,entry.asset)));
+        const entrypoint = pathToFileURL(join(legacy.moduleDir(id),'service.mjs'));
+        const service = await import(entrypoint.href);
+        await service.registerModule(bus.scope(id),ctx);
+        const result = await bus.dispatchRpc('colab.list',{method:'colab.list'},{sshKind:'local'});
+        assert.equal(result.moduleId,id);
+        assert.equal(result.reply.hosts[0].running,true);
+        assert.equal(bus.canHandleRpc('colab.stop'),true);
+        assert.equal(bus.canHandleRpc('colab.connect'),id==='colab');
+      }
+    } finally { await bus.clear(); }
+
     const owned = {
       'chat-flow': ['pasted-text/conv-test/original.txt'],
       'workspace-nav': ['client-version.json', 'index-snapshots/test/conversation_summaries.db'],

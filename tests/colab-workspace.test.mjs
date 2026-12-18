@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { COLAB_WORKSPACE_PREP } from '../plugins/ssh-remote/colab-workspace.mjs';
+import { COLAB_WORKSPACE_PREP } from '../plugins/colab/colab-workspace.mjs';
 
 test('workspace survives runtime replacement; Python and shell integration rebuild without overwriting files', { skip: process.platform === 'win32' }, () => {
   const base = mkdtempSync(join(tmpdir(), 'agy-workspace-'));

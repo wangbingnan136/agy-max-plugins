@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, unlinkSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, unlinkSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -11,8 +11,54 @@ import { createNodeCache } from './node-cache.mjs';
 import { createServerDiagnoser } from './diagnose.mjs';
 import { createSshMux } from './ssh-mux.mjs';
 import { installSshKey, markSshConfig, probeHostKey } from './ssh-key.mjs';
-import { createColab, findColabCli, renderColabSshConfig } from './colab.mjs';
 import { createWslHosts, renderWslSshConfig } from './wsl-hosts.mjs';
+
+// Keep old users able to stop a paid runtime before the separate provider is
+// installed. Never start machines, probe in the background or duplicate routes.
+async function legacyColabAccess(bus, ctx) {
+  const entry = new URL('./legacy-colab/colab.mjs', import.meta.url);
+  if (!existsSync(entry) || !existsSync(join(ctx.dataDir, 'colab-hosts.json'))) return null;
+  const { createColab } = await import(entry.href);
+  const { createCredentialVault } = await import('@agy-max/core/credential-vault.mjs');
+  const { createColabNetBridge } = await import(new URL('./legacy-colab/colab-net.mjs', import.meta.url).href);
+  let bridge;
+  const runtime = createColab({
+    home: ctx.home, dataDir: ctx.dataDir, platform: ctx.platform ?? process.platform, signal: bus.signal,
+    vault: ctx.vault || createCredentialVault({ home: ctx.home }),
+    netBridge: {
+      proxyEnv: env => (bridge ??= createColabNetBridge({ home: ctx.home, dataDir: ctx.dataDir })).proxyEnv(env),
+      reportFailure: reason => bridge?.reportFailure(reason),
+      close: () => bridge?.close()
+    }
+  });
+  const fallback = () => {
+    if (ctx.use?.('colab')) return false;
+    try {
+      const manifest = JSON.parse(readFileSync(join(ctx.dataDir, 'modules-manifest.json'), 'utf8'));
+      if (manifest.explicitlyUninstalled?.includes('colab')) return false;
+    } catch {}
+    return true;
+  };
+  bus.onUnload('ssh-remote', () => runtime.close());
+  bus.registerRpc('ssh-remote', method => (method === 'colab.stop' || method === 'colab.list') && fallback(), async (request, rpcCtx) => {
+    const current = rpcCtx.sshKind === 'ssh' ? await rpcCtx.resolveHost() : '';
+    if (rpcCtx.sshKind === 'ssh' && (!current || current !== request.host || request.method !== 'colab.stop')) throw Error('请在本机窗口管理 Colab');
+    if (request.method === 'colab.list') return { ok: true, legacy: true, hosts: runtime.describe() };
+    if (!runtime.isHost(request.host)) throw Error('不是 Colab 服务器');
+    const tabs = ctx.use?.('ssh-tabs');
+    const result = await runtime.stop(request.host, {
+      beforeRelease: () => tabs?.closeTab({ host:request.host, callerHost:current, sourceTargetId:rpcCtx.clientId, keepPinnedTab:true })
+    });
+    tabs?.broadcastRefresh();
+    return result;
+  });
+  return {
+    isHost: host => fallback() && runtime.isHost(host),
+    configFor: host => fallback() ? runtime.configFor(host) : '',
+    describe: () => fallback() ? runtime.describe() : [],
+    ensureRunning: async () => { throw Error('请先在插件市场安装 Google Colab GPU。原有主机的右键菜单仍可安全关机。'); }
+  };
+}
 
 export async function registerModule(bus, ctx) {
   const importCoreLib = name => import(`@agy-max/core/${name}`);
@@ -24,8 +70,7 @@ export async function registerModule(bus, ctx) {
     { checkForUpdates, compareVersions },
     { fetchVerifiedUpdatePackage },
     { createRemoteMaxInstaller },
-    { portableSettingKeys },
-    { createCredentialVault }
+    { portableSettingKeys }
   ] = await Promise.all([
     import('./lib/ssh-config.mjs'),
     import('./lib/ssh-remote.mjs'),
@@ -34,8 +79,7 @@ export async function registerModule(bus, ctx) {
     importCoreLib('updates.mjs'),
     importCoreLib('update-manager.mjs'),
     import('./remote-max.mjs'),
-    importCoreLib('settings.mjs'),
-    importCoreLib('credential-vault.mjs')
+    importCoreLib('settings.mjs')
   ]);
   const {
     parseSshTarget,
@@ -78,19 +122,21 @@ export async function registerModule(bus, ctx) {
   };
 
   const userDataDir = ctx.userDataDir || antigravityUserDataDir();
-  const colab = createColab({ home: ctx.home, dataDir: ctx.dataDir, vault: createCredentialVault({ home: ctx.home }) });
+  // Optional external runtime provider (e.g. the standalone `colab` plugin); looked up dynamically so enable/disable needs no restart.
+  const rescue = await legacyColabAccess(bus, ctx);
+  const getColab = () => ctx.use?.('colab') || rescue;
   const wslHosts = ctx.wslHosts || createWslHosts({ home: ctx.home, dataDir: ctx.dataDir, platform: ctx.platform ?? process.platform });
   const isUserConfigHost = host => listLocalSshConfigHosts({ home: ctx.home }).some(c => c.alias === host);
-  // Colab and discovered Windows WSL hosts live in their own ssh configs, which Antigravity only records once a window has used them.
+  // External providers (Colab) and discovered Windows WSL hosts live in their own ssh configs, which Antigravity only records once a window has used them.
   const configOf = host => {
-    const customConfig = colab.configFor(host) || (!isUserConfigHost(host) ? wslHosts.configFor(host) : '');
+    const customConfig = getColab()?.configFor?.(host) || (!isUserConfigHost(host) ? wslHosts.configFor(host) : '');
     return customConfig ? { configFile: customConfig } : resolveSshWindowConfig(host, { userDataDir });
   };
   let installedBundle;
   const lifecycle = new AbortController();
   const { signal } = lifecycle;
   const sshMux = createSshMux({ platform: ctx.platform ?? process.platform });
-  const isMuxDisabled = host => colab.isHost(host);
+  const isMuxDisabled = host => Boolean(getColab()?.isHost?.(host));
   bus.onUnload('ssh-remote', () => { lifecycle.abort(); sshMux.closeAll(); });
   const installRemoteMax = createRemoteMaxInstaller({
     signal,
@@ -185,7 +231,8 @@ export async function registerModule(bus, ctx) {
     localVersion: () => serverCache.localVersion(),
     tunnelStateOf: host => tunnels.state(host),
     execute: ctx.sshExecute,
-    platform: ctx.platform ?? process.platform
+    platform: ctx.platform ?? process.platform,
+    hostProvider: getColab
   });
   const prepareRemote = async host => {
     const prep = await installRemoteMax.prepare(host, 'prepare', serverCache.localVersion());
@@ -399,60 +446,21 @@ export async function registerModule(bus, ctx) {
     tunnelStateOf: host => tunnels.state(host),
     lastRecoveryAt: () => lastRecoveryAt,
     restartStaleServer: host => installRemoteMax.prepare(host, 'restart'),
-    colab,
+    colab: getColab,
     wslHosts,
     onProgress: reportProgress
   });
   relayRef = relay;
 
-  // Compute-unit balance for the Colab tabs, refreshed while a Colab window is open.
-  let colabUsage = null;
-  const refreshColabUsage = async () => {
-    const status = await colab.status();
-    colabUsage = status.signedIn ? { balance: status.balance, ratePerHour: status.ratePerHour, checkedAt: Date.now() } : null;
-    return status;
-  };
-  const usageTimer = setInterval(() => {
-    const open = (ctx.hubWindows?.list() || []).some(win => colab.isHost(win.sshHost || ''));
-    if (open) void refreshColabUsage().then(() => relay.broadcastRefresh()).catch(() => {});
-  }, 300000);
-  usageTimer.unref?.();
-  bus.onUnload('ssh-remote', () => clearInterval(usageTimer));
-
-  // Closing a window leaves training running. Unknown activity blocks idle release.
-  let colabSweepRunning = false;
-  const colabTimer = setInterval(async () => {
-    if (colabSweepRunning) return;
-    colabSweepRunning = true;
-    try {
-      const previous = colab.describe().filter(host => host.running);
-      if (previous.length && !previous.some(host => host.mounting)) {
-        const active = await colab.syncSessions().catch(() => null);
-        if (!active) return;
-        if (active) {
-          const known = new Set(colab.describe().filter(host => host.running).map(host => host.alias));
-          const lost = previous.filter(host => !known.has(host.alias));
-          const local = (ctx.hubWindows?.list() || []).find(win => !win.sshHost && win.sshKind !== 'ssh');
-          if (lost.length && local) {
-            const items = lost.map(({ alias, driveFolder }) => ({ alias, driveFolder }));
-            void ctx.hubWindows.evalIn(local.targetId, `globalThis.__agyColabExpired?.(${JSON.stringify(items)})`, { awaitPromise: false }).catch(() => {});
-          }
-          if (lost.length) relay.broadcastRefresh();
-        }
-      }
-      for (const host of colab.describe()) {
-        if (host.running) colab.ensureKeepAlive(host.alias);
-        else colab.dropKeepAlive(host.alias);
-      }
-      const released = await colab.sweep(relay.isInUse);
-      if (released.length) relay.broadcastRefresh();
-    } catch { /* A failed check must not stop a runtime. */ }
-    finally { colabSweepRunning = false; }
-  }, 60000);
-  colabTimer.unref?.();
-  bus.onUnload('ssh-remote', () => {
-    clearInterval(colabTimer);
-    for (const host of colab.describe()) colab.dropKeepAlive(host.alias);
+  // Neutral service for external host plugins (such as `colab`) to coordinate sidebar refreshes, window closing, and mux cleanup.
+  ctx.provide?.('ssh-tabs', {
+    broadcastRefresh: () => relay.broadcastRefresh(),
+    closeTab: opts => relay.closeTab(opts),
+    switchTo: opts => relay.switchTo(opts),
+    isConnecting: host => relay.isConnecting(host),
+    isInUse: host => relay.isInUse(host),
+    dropMux: (host, opts) => sshMux.drop(host, opts),
+    listHostNames: () => listServers().map(row => row.host)
   });
 
   // Keyed by window and server address: native Reconnect reuses the window, while a new server
@@ -496,7 +504,7 @@ export async function registerModule(bus, ctx) {
       else if (sourceTargetId) provisionWindows(sourceTargetId);
       const snapshot = relay.snapshot(callerHost);
       if (rpcCtx.sshKind !== 'ssh') refreshOpenChecks();
-      return { ...snapshot, progress: currentProgress, skillSyncs: [...activeSkillSyncs.values()], colabUsage, checks: checkSummaries(snapshot), localCpu: localCpu() };
+      return { ...snapshot, progress: currentProgress, skillSyncs: [...activeSkillSyncs.values()], colabUsage: getColab()?.getUsage?.() || null, checks: checkSummaries(snapshot), localCpu: localCpu() };
     }
     if (request.method === 'sshTabs.switch') {
       return relay.switchTo({
@@ -504,6 +512,7 @@ export async function registerModule(bus, ctx) {
         callerHost,
         targetHost: request.host || '',
         gpu: request.gpu,
+        ...(typeof request.highMem === 'boolean' ? { highMem: request.highMem } : {}),
         openManager: request.openManager === 'hidden' ? 'hidden' : request.openManager ? 'list' : ''
       });
     }
@@ -548,50 +557,7 @@ export async function registerModule(bus, ctx) {
     throw new Error('不支持的顶栏服务器标签操作');
   });
 
-  bus.registerRpc('ssh-remote', 'colab.', async (request, rpcCtx) => {
-    const callerHost = rpcCtx.sshKind === 'ssh' ? (await rpcCtx.resolveHost()) || '' : '';
-    // A Colab window may stop its own runtime; everything else is managed from the local window.
-    const ownStop = request.method === 'colab.stop' && callerHost && callerHost === request.host;
-    if (rpcCtx.sshKind === 'ssh' && request.method !== 'colab.status' && !ownStop) throw Error('只能在本机窗口管理 Colab');
-    if (request.method === 'colab.status') return refreshColabUsage();
-    if (request.method === 'colab.installCli') return colab.installCli();
-    if (request.method === 'colab.loginStart') return colab.startLogin();
-    if (request.method === 'colab.loginFinish') {
-      const status = await colab.finishLogin(request.code);
-      colabUsage = { balance: status.balance, ratePerHour: status.ratePerHour, checkedAt: Date.now() };
-      return status;
-    }
-    if (request.method === 'colab.save') {
-      const alias = String(request.alias || '').trim();
-      if (!colab.isHost(alias) && listServers().some(row => row.host === alias)) throw Error('这个名称已被另一台 SSH 主机使用。');
-      const saved = await colab.saveHost(request);
-      relay.broadcastRefresh();
-      return saved;
-    }
-    if (request.method === 'colab.mountContinue') {
-      const host = validateSshDestination(request.host || '');
-      if (!colab.isHost(host)) throw Error('不是 Colab 服务器');
-      const result = await colab.mountContinue(host);
-      relay.broadcastRefresh();
-      return result;
-    }
-    if (request.method === 'colab.stop') {
-      const host = validateSshDestination(request.host || '');
-      if (!colab.isHost(host)) throw Error('不是 Colab 服务器');
-      // Reconnects are refused while stopping. The window closes only after Drive is confirmed written,
-      // so a failed flush is reported in a window that is still open and the runtime is left as it was.
-      const result = await colab.stop(host, {
-        beforeRelease: () => relay.closeTab({ sourceTargetId: rpcCtx.clientId || '', callerHost, host, mode: 'window', keepPinnedTab: true })
-      });
-      sshMux.drop(host, { configFile: colab.configFor(host) });
-      void refreshColabUsage().catch(() => {});
-      relay.broadcastRefresh();
-      return result;
-    }
-    throw new Error('不支持的 Colab 操作');
-  });
-
-  // Every server this desktop knows: ~/.ssh/config, Antigravity's recent connections, plus local WSL distros on Windows.
+  // Every server this desktop knows: ~/.ssh/config, Antigravity's recent connections, external runtime providers, plus local WSL distros.
   const listServers = ({ refreshWsl = false } = {}) => {
     const { hidden, notes, checks } = servers.get();
     const open = new Set((ctx.hubWindows?.list() || []).map(win => win.sshHost).filter(Boolean));
@@ -611,7 +577,7 @@ export async function registerModule(bus, ctx) {
       // Recent aliases absent from the parsed config can come from Include or wildcard blocks.
       else rows.set(recent.host, { host: recent.host, detail: '', inConfig: false, manualOnly: true });
     }
-    for (const { alias, gpu } of colab.describe()) {
+    for (const { alias, gpu } of getColab()?.describe?.() || []) {
       const row = rows.get(alias) || { host: alias, detail: `Colab ${gpu}`, inConfig: false };
       rows.set(alias, { ...row, manualOnly: true });
     }
@@ -918,26 +884,13 @@ export async function uninstallModule(ctx, { purgeData } = {}) {
       const error = '无法读取 ' + name + '，已保留文件，请修复后重试';
       keep.add(name.split('/')[0]);
       warnings.push(error);
-      if (purgeData && (name === 'colab-hosts.json' || name === 'ssh-projects/hosts.json')) {
+      if (purgeData && name === 'ssh-projects/hosts.json') {
         failures.push({ kind: 'credential-index', id: name, error });
       }
       return fallback;
     }
   };
-  const colab = readIndex('colab-hosts.json', value => Array.isArray(value?.hosts)
-    && value.hosts.every(item => typeof item?.alias === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(item.alias)), { hosts: [] });
-  const sessions = readIndex('colab-sessions.json', object, {});
   const wslHosts = readIndex('wsl-hosts.json', value => object(value?.hosts), { hosts: {} }).hosts;
-  const active = Object.values(sessions).some(Boolean) || keep.has('colab-sessions.json') || colab.hosts.some(item => item.allocationPending);
-  if (active) {
-    for (const name of ['colab-hosts.json', 'colab-sessions.json', 'colab-ssh.log']) keep.add(name);
-    warnings.push('Colab 尚未确认关机，可能继续消耗配额。已保留会话和主机记录，请在 Colab 管理会话中确认或重装插件后安全关机。');
-  } else {
-    removeGeneratedConfig(ctx, 'colab', (configPath, keyPath) => renderColabSshConfig({
-      hosts: colab.hosts, configPath, keyPath, endpoints: sessions, colabPath: findColabCli({ home: ctx.home }),
-      storePath: join(ctx.dataDir, 'colab-sessions.json'), logPath: join(ctx.dataDir, 'colab-ssh.log')
-    }), warnings);
-  }
   removeGeneratedConfig(ctx, 'wsl', (file, keyPath) => {
     const hosts = Object.entries(wslHosts).map(([alias, value]) => ({ ...value, alias }));
     const systemExe = (process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows') + '\\System32\\wsl.exe';
@@ -946,7 +899,6 @@ export async function uninstallModule(ctx, { purgeData } = {}) {
   const report = async () => {
     if (failures.length) {
       keep.add('ssh-projects');
-      keep.add('colab-hosts.json');
     }
     const result = purgeData ? { credentialFailures: failures, keepDataFiles: [...keep], credentialRemoved: removed } : {};
     if (warnings.length) {
@@ -980,33 +932,14 @@ export async function uninstallModule(ctx, { purgeData } = {}) {
       failures.push(...hostIds.map(id => ({ kind: 'ssh-host', id, error: String(error?.message || error) })));
     }
   }
-  const aliases = colab.hosts.map(host => host.alias);
   // Only remove per-host files for aliases this plugin actually recorded.
-  for (const [kind, names] of [['wsl', Object.keys(wslHosts)], ['colab', active ? [] : aliases]]) {
-    for (const name of names) {
-      if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(name)) continue;
-      try { unlinkSync(join(ctx.dataDir, kind + '-known-' + name)); }
-      catch (err) {
-        if (err.code === 'ENOENT') continue;
-        keep.add(kind + '-hosts.json');
-        warnings.push('无法清理 ' + kind + '-known-' + name + '，已保留对应索引');
-      }
-    }
-  }
-  if (aliases.length) {
-    try {
-      const vault = ctx.vault || (await import('@agy-max/core/credential-vault.mjs')).createCredentialVault({ home: ctx.home });
-      for (const alias of aliases) {
-        try {
-          const res = await vault.deleteSecret(`colab-signin:${alias}`);
-          if (removeSucceeded(res, 'secret')) removed++;
-          else failures.push({ kind: 'colab-signin', id: alias, error: res?.error || '凭据删除失败' });
-        } catch (error) {
-          failures.push({ kind: 'colab-signin', id: alias, error: String(error?.message || error) });
-        }
-      }
-    } catch (error) {
-      failures.push(...aliases.map(alias => ({ kind: 'colab-signin', id: alias, error: String(error?.message || error) })));
+  for (const name of Object.keys(wslHosts)) {
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(name)) continue;
+    try { unlinkSync(join(ctx.dataDir, 'wsl-known-' + name)); }
+    catch (err) {
+      if (err.code === 'ENOENT') continue;
+      keep.add('wsl-hosts.json');
+      warnings.push('无法清理 wsl-known-' + name + '，已保留对应索引');
     }
   }
   return report();

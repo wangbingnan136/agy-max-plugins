@@ -174,6 +174,12 @@ test('server cache validates ELF, deduplicates downloads, prunes old entries, an
     const secondPush = await cache.pushToHost('gpu', '2.41.1', 'x64');
     assert.equal(secondPush.already, true);
 
+    // A partial transfer can leave a valid ELF magic but no executable.
+    writeFileSync(installedPath,payload.subarray(0,4));
+    const repaired = await cache.pushToHost('gpu', '2.41.1', 'x64');
+    assert.equal(repaired.already, false);
+    assert.deepEqual(readFileSync(installedPath),payload);
+
     // Cache prunes older versions once more than 2 exist.
     await cache.ensureCached('2.41.2', 'x64');
     await new Promise(r => setTimeout(r, 10));
@@ -327,4 +333,21 @@ test('sshMux reuses short ControlPath on POSIX, stays disabled on Windows, and r
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('upload handshake bounds silent sessions and distinguishes split ALREADY_INSTALLED', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { waitForUploadReady } = await import('../plugins/ssh-remote/ssh-mux.mjs');
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  let kills = 0;
+  child.kill = () => { kills++; child.emit('close', 1); };
+  const ready = waitForUploadReady(child, 1000);
+  child.stdout.emit('data', 'not READY\nALREADY');
+  child.stdout.emit('data', '_INSTALLED\r\n');
+  assert.equal(await ready, 'already');
+  assert.equal(kills, 0);
+  assert.equal(await waitForUploadReady(child, 10), 'timeout');
+  assert.equal(kills, 1);
+  assert.equal(child.stdout.listenerCount('data'),0);
 });

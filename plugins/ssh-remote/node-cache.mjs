@@ -9,7 +9,7 @@ import { createGunzip, createGzip } from 'node:zlib';
 import { createProxyFetcher } from '@agy-max/core/proxy.mjs';
 import { unreachableError } from './remote-max.mjs';
 import { isValidLinuxElfHeader } from './server-cache.mjs';
-import { isMuxOnlyError } from './ssh-mux.mjs';
+import { isMuxOnlyError, waitForUploadReady } from './ssh-mux.mjs';
 
 export const NODE_OFFICIAL_BASE = 'https://nodejs.org/dist';
 // Use the direct CDN origin to avoid 302 redirects while keeping redirect:'error' SSRF protection.
@@ -286,7 +286,7 @@ printf 'READY\n'
 gzip -dc > "$tmp" || exit 3
 [ -s "$tmp" ] || exit 4
 if [ "$(dd if="$tmp" bs=4 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')" != "7f454c46" ]; then exit 5; fi
-if [ -n "$expected_sha" ] && command -v sha256sum >/dev/null 2>&1; then
+if [ -n "$expected_sha" ]; then
   got=$(sha256sum "$tmp" 2>/dev/null | awk '{print $1}')
   [ "$got" = "$expected_sha" ] || { printf 'SHA_MISMATCH\n' >&2; exit 6; }
 fi
@@ -310,6 +310,7 @@ export function createNodeCache({
   isMuxDisabled = () => false,
   ssh = env.ANTIGRAVITY_SSH_BIN || (platform === 'win32' ? 'ssh.exe' : 'ssh'),
   spawnProcess = spawn,
+  handshakeTimeoutMs = 45000,
   fetchImpl = null,
   officialBase = NODE_OFFICIAL_BASE,
   mirrorBase = NODE_MIRROR_BASE,
@@ -487,7 +488,7 @@ export function createNodeCache({
     const quote = s => "'" + String(s).replaceAll("'", "'\\''") + "'";
     const remoteCmd = `sh -c ${quote(REMOTE_NODE_INSTALL_SCRIPT)} _ ${quote(cached.sha256)}`;
     const child = spawnProcess(ssh, [...baseSshArgs, ...muxArgs, ...sshArgsFor(host), remoteCmd], {
-      windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env
+      windowsHide: true, timeout: 600000, stdio: ['pipe', 'pipe', 'pipe'], env
     });
     const onAbort = () => { try { child.kill(); } catch {} };
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -501,35 +502,18 @@ export function createNodeCache({
       child.once('close', code => resolve(code));
     });
 
-    const handshake = await new Promise(resolve => {
-      let buf = '';
-      let settled = false;
-      const done = state => {
-        if (settled) return;
-        settled = true;
-        child.stdout?.off('data', onData);
-        child.off('close', onClose);
-        child.off('error', onClose);
-        resolve(state);
-      };
-      const onClose = () => done('closed');
-      const onData = chunk => {
-        buf += String(chunk);
-        if (buf.includes('ALREADY_INSTALLED')) done('already');
-        else if (buf.includes('READY')) done('ready');
-      };
-      child.stdout?.on('data', onData);
-      child.once('close', onClose);
-      child.once('error', onClose);
-    });
-
+    const handshake = await waitForUploadReady(child, handshakeTimeoutMs);
     try {
       if (handshake === 'already') {
         child.stdin?.end();
-        await exited;
+        if (await exited !== 0) throw Error('远端安装状态确认失败');
         return { installed: true, already: true, version: cached.version, gzSize: cached.gzSize };
       }
       if (handshake !== 'ready') {
+        if (handshake === 'timeout') {
+          void exited.catch(() => {});
+          throw Error('远端预推送握手超时');
+        }
         const code = await exited;
         if (!noMux && code === 255 && isMuxOnlyError(stderr)) {
           sshMux?.drop(host, { configFile });

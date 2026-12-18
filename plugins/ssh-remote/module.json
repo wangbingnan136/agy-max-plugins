@@ -1,6 +1,6 @@
 {
   "id": "ssh-remote",
-  "version": "3.2.0",
+  "version": "3.2.1",
   "coreApi": 4,
   "order": 80,
   "defaultInstalled": false,
@@ -26,7 +26,6 @@
   "clientGlobals": [
     "__agyCreateSshProjects",
     "__agySshTabsRefresh",
-    "__agyColabExpired",
     "__agyOpenSkillSync",
     "__agySkillPrompt",
     "__agySkillSyncProgress",
@@ -37,15 +36,15 @@
   ],
   "clientStage": "late",
   "clientOrder": 50,
+  "splitPlugins": [
+    { "id": "colab", "files": ["colab-hosts.json", "colab-sessions.json"] }
+  ],
   "dataFiles": [
     "ssh-tabs.json",
     "ssh-projects",
     "ssh-server-cache",
-    "colab-hosts.json",
     "ssh-servers.json",
-    "wsl-hosts.json",
-    "colab-ssh.log",
-    "colab-sessions.json"
+    "wsl-hosts.json"
   ],
   "settingsKeys": [
     "sshServerTabs",

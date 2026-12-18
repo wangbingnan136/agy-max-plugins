@@ -133,6 +133,16 @@ function main() {
     if (manifest.id !== id) throw new Error(`module.json id mismatch in ${pluginDir}`);
     if (!VERSION_RE.test(manifest.version || '')) throw new Error(`Invalid version for ${id}: ${manifest.version}`);
     const { files } = collectFiles(pluginDir);
+    // Older API-4 cores cannot install a split plugin during update. Keep a
+    // signed, shutdown-only adapter for their existing runtimes, built from
+    // the same sources. No extra sidecar, credentials, or runtime dependency.
+    if (id === 'ssh-remote') {
+      const runtime = collectFiles(join(PLUGINS_DIR, 'colab')).files
+        .filter(file => file.path.endsWith('.mjs') && !['service.mjs', 'settings.mjs', 'colab-diagnose.mjs'].includes(file.path));
+      files.push(...runtime.map(file => ({ ...file, path: 'legacy-colab/' + file.path })));
+      files.sort((a, b) => a.path.localeCompare(b.path, 'en'));
+      if (files.length > MAX_FILES || files.reduce((n, f) => n + f.size, 0) > MAX_UNPACKED_BYTES) throw Error('SSH compatibility bundle is too large');
+    }
     const bundle = { format: 1, kind: 'agy-max-module', id, version: manifest.version, files };
     bundle.signature = signBytes(privateKey, keyId, signingPayload(bundle));
     const bundleBytes = gzipJson(bundle);

@@ -1,0 +1,40 @@
+{
+  "id": "colab",
+  "version": "1.0.1",
+  "coreApi": 4,
+  "order": 75,
+  "defaultInstalled": false,
+  "category": "optional-pack",
+  "displayName": {
+    "zh-CN": "Google Colab GPU",
+    "zh-TW": "Google Colab GPU",
+    "en": "Google Colab GPU"
+  },
+  "description": {
+    "zh-CN": "把 Google Colab 临时 GPU 运行时作为远端主机连接，自动挂载 Google Drive 持久化工作目录与会话，内置代理/Fake-IP 自愈桥接、防重锁核对、一键体检与独立控制台；装有 SSH 插件时自动融入侧栏列表。",
+    "zh-TW": "把 Google Colab 臨時 GPU 執行階段作為遠端主機連線，自動掛載 Google Drive 持久化工作目錄與會話，內建代理/Fake-IP 自癒橋接、防重鎖核對、一鍵體檢與獨立主控台；裝有 SSH 外掛時自動融入側欄列表。",
+    "en": "Connect Google Colab GPU runtimes as remote Antigravity workspaces with automatic Google Drive persistence, proxy/Fake-IP self-healing bridge, one-click diagnostics, and a dedicated control tab; integrates into the SSH sidebar when installed."
+  },
+  "serverEntry": "./service.mjs",
+  "settingsSchema": "./settings.mjs",
+  "clientScripts": [
+    "native-colab.js"
+  ],
+  "clientGlobals": [
+    "__agyColabExpired",
+    "__agyColabCleanupWarning",
+    "__agyColabRefresh",
+    "__agyColabProgress"
+  ],
+  "clientStage": "late",
+  "clientOrder": 45,
+  "dataFiles": [
+    "colab-hosts.json",
+    "colab-sessions.json",
+    "colab-ssh.log",
+    "colab-proxy.url"
+  ],
+  "settingsKeys": [
+    "colabSidebar"
+  ]
+}

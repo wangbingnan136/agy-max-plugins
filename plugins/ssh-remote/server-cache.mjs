@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
 import { createProxyFetcher } from '@agy-max/core/proxy.mjs';
 import { unreachableError } from './remote-max.mjs';
-import { isMuxOnlyError } from './ssh-mux.mjs';
+import { isMuxOnlyError, waitForUploadReady } from './ssh-mux.mjs';
 
 export const RELEASES_URL = 'https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/releases';
 export const ARTIFACT_BASE_URL = 'https://storage.googleapis.com/antigravity-public/antigravity-hub';
@@ -44,7 +44,8 @@ bindir="$HOME/.antigravity-hub-server/bin/$ver-$arch"
 bin="$bindir/language_server"
 umask 077
 mkdir -p "$bindir" || exit 1
-if [ -f "$bin" ] && [ "$(dd if="$bin" bs=4 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "7f454c46" ]; then
+command -v sha256sum >/dev/null 2>&1 || exit 6
+if [ -s "$bin" ] && [ -n "$expected_sha" ] && [ "$(sha256sum "$bin" | awk '{print $1}')" = "$expected_sha" ]; then
   [ -x "$bin" ] || chmod 755 "$bin" 2>/dev/null
   printf 'ALREADY_INSTALLED\n'
   exit 0
@@ -57,7 +58,7 @@ printf 'READY\n'
 gzip -dc > "$tmp" || exit 3
 [ -s "$tmp" ] || exit 4
 if [ "$(dd if="$tmp" bs=4 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')" != "7f454c46" ]; then exit 5; fi
-if [ -n "$expected_sha" ] && command -v sha256sum >/dev/null 2>&1; then
+if [ -n "$expected_sha" ]; then
   got=$(sha256sum "$tmp" 2>/dev/null | awk '{print $1}')
   [ "$got" = "$expected_sha" ] || { printf 'SHA_MISMATCH\n' >&2; exit 6; }
 fi
@@ -67,13 +68,14 @@ printf 'INSTALLED\n'
 `;
 
 export const REMOTE_RSYNC_PREP_SCRIPT = String.raw`set -u
-ver="$1"; arch="$2"
+ver="$1"; arch="$2"; expected_sha="$3"
 root="$HOME/.antigravity-hub-server/bin"
 bindir="$root/$ver-$arch"
 bin="$bindir/language_server"
 umask 077
 mkdir -p "$bindir" || exit 1
-if [ -f "$bin" ] && [ "$(dd if="$bin" bs=4 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "7f454c46" ]; then
+command -v sha256sum >/dev/null 2>&1 || exit 6
+if [ -s "$bin" ] && [ -n "$expected_sha" ] && [ "$(sha256sum "$bin" | awk '{print $1}')" = "$expected_sha" ]; then
   [ -x "$bin" ] || chmod 755 "$bin" 2>/dev/null
   printf 'ALREADY_INSTALLED\n'
   exit 0
@@ -113,7 +115,7 @@ esac
 case "$rel" in *..*) exit 1 ;; esac
 [ -s "$tmp" ] || { cleanup; exit 4; }
 if [ "$(dd if="$tmp" bs=4 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')" != "7f454c46" ]; then cleanup; exit 5; fi
-if [ -n "$expected_sha" ] && command -v sha256sum >/dev/null 2>&1; then
+if [ -n "$expected_sha" ]; then
   got=$(sha256sum "$tmp" 2>/dev/null | awk '{print $1}')
   [ "$got" = "$expected_sha" ] || { cleanup; printf 'SHA_MISMATCH\n' >&2; exit 6; }
 fi
@@ -153,6 +155,7 @@ export function createServerCache({
   ssh = env.ANTIGRAVITY_SSH_BIN || (platform === 'win32' ? 'ssh.exe' : 'ssh'),
   rsync = env.ANTIGRAVITY_RSYNC_BIN || 'rsync',
   spawnProcess = spawn,
+  handshakeTimeoutMs = 45000,
   hasRsyncLocal = null,
   fetchImpl = null,
   releasesUrl = RELEASES_URL,
@@ -309,7 +312,7 @@ export function createServerCache({
     const configFile = configOf(host)?.configFile || '';
     const muxArgs = sshMux ? sshMux.argsFor(host, { configFile, disabled: noMux || isMuxDisabled(host) }) : [];
     const child = spawnProcess(ssh, [...baseSshArgs, ...muxArgs, ...sshArgsFor(host), remoteCmd], {
-      windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env
+      windowsHide: true, timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'], env
     });
     const onAbort = () => { try { child.kill(); } catch {} };
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -350,7 +353,7 @@ export function createServerCache({
     if (!rshTokens.every(tok => SAFE_RSH_TOKEN_RE.test(tok))) return null;
 
     const quote = s => "'" + String(s).replaceAll("'", "'\\''") + "'";
-    const prepCmd = `sh -c ${quote(REMOTE_RSYNC_PREP_SCRIPT)} _ ${quote(version)} ${quote(arch)}`;
+    const prepCmd = `sh -c ${quote(REMOTE_RSYNC_PREP_SCRIPT)} _ ${quote(version)} ${quote(arch)} ${quote(cached.sha256)}`;
     const prep = await runSshText(host, prepCmd, { signal, noMux });
     if (prep.code !== 0) return null;
     if (prep.stdout.includes('ALREADY_INSTALLED')) {
@@ -369,7 +372,7 @@ export function createServerCache({
       try { onProgress?.({ phase: 'uploading', uploadedBytes: 0, totalBytes: rawSize, delta: true, prevVersion }); } catch {}
 
       const rsyncArgs = ['-I', '--inplace', '--no-whole-file', '-z', '--stats', '--progress', '-e', rshTokens.join(' '), '--', localRaw, `${destination}:${relTmp}`];
-      const child = spawnProcess(rsync, rsyncArgs, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env });
+      const child = spawnProcess(rsync, rsyncArgs, { windowsHide: true, timeout: 600000, stdio: ['ignore', 'pipe', 'pipe'], env });
       const onAbort = () => { try { child.kill(); } catch {} };
       signal?.addEventListener('abort', onAbort, { once: true });
       let stdout = '';
@@ -436,7 +439,7 @@ export function createServerCache({
     // Pass the install script via sh -c so stdin stays dedicated to the gzip binary stream after READY.
     const remoteCmd = `sh -c ${quote(REMOTE_SERVER_INSTALL_SCRIPT)} _ ${quote(version)} ${quote(arch)} ${quote(cached.sha256)}`;
     const child = spawnProcess(ssh, [...baseSshArgs, ...muxArgs, ...sshArgsFor(host), remoteCmd], {
-      windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env
+      windowsHide: true, timeout: 600000, stdio: ['pipe', 'pipe', 'pipe'], env
     });
     const onAbort = () => { try { child.kill(); } catch {} };
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -451,35 +454,18 @@ export function createServerCache({
     });
 
     // Wait for READY (send stream) or ALREADY_INSTALLED (skip transfer).
-    const handshake = await new Promise(resolve => {
-      let buf = '';
-      let settled = false;
-      const done = state => {
-        if (settled) return;
-        settled = true;
-        child.stdout?.off('data', onData);
-        child.off('close', onClose);
-        child.off('error', onClose);
-        resolve(state);
-      };
-      const onClose = () => done('closed');
-      const onData = chunk => {
-        buf += String(chunk);
-        if (buf.includes('ALREADY_INSTALLED')) done('already');
-        else if (buf.includes('READY')) done('ready');
-      };
-      child.stdout?.on('data', onData);
-      child.once('close', onClose);
-      child.once('error', onClose);
-    });
-
+    const handshake = await waitForUploadReady(child, handshakeTimeoutMs);
     try {
       if (handshake === 'already') {
         child.stdin?.end();
-        await exited;
+        if (await exited !== 0) throw Error('远端安装状态确认失败');
         return { installed: true, already: true, gzSize: cached.gzSize };
       }
       if (handshake !== 'ready') {
+        if (handshake === 'timeout') {
+          void exited.catch(() => {});
+          throw Error('远端预推送握手超时');
+        }
         const code = await exited;
         if (!noMux && code === 255 && isMuxOnlyError(stderr)) {
           sshMux?.drop(host, { configFile });
