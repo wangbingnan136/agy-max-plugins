@@ -4,8 +4,7 @@
   globalThis.__agyReplyChips?.dispose?.();
   const MAX = 5;
   const TOKEN = '[next-button:';
-  const MARK = /\[next-button:([^\]\n]+)\]/g;
-  const STRIP = /[ \t]*\[next-button:[^\]\n]*\]?/g; // also eats a half-streamed marker
+  const CODE = 'pre,code,.monaco-editor,.monaco-diff-editor,.xterm';
   const HIDE = 'data-agy-reply-marks';
   const REPLY = '[data-testid="agent-response"]'; // the whole reply: 2.38 no longer tags the answer text itself
   const CSS = `[${HIDE}]{display:none!important}
@@ -17,6 +16,45 @@
   const parsed = new WeakMap(); // reply element -> its last marker line and what it suggested
   let opts = { enabled: false }, bar = null, style = null, observer = null, timer = 0, recheck = 0;
 
+  // One bracket-aware boundary rule for both chip extraction and marker stripping, so nested
+  // brackets in a label ("查看 [SSH] 设置") stay whole. Unclosed markers are half-streamed text.
+  function scanMarkers(text) {
+    const tokens = [];
+    let from = 0;
+    while (from < text.length) {
+      const start = text.indexOf(TOKEN, from);
+      if (start < 0) break;
+      let depth = 1, i = start + TOKEN.length;
+      for (; i < text.length; i++) {
+        const ch = text[i];
+        if (ch === '\n' || ch === '\r') break;
+        if (ch === '[') depth++;
+        else if (ch === ']' && --depth === 0) { i++; break; }
+      }
+      const closed = depth === 0;
+      tokens.push({ start, end: i, closed, value: closed ? text.slice(start + TOKEN.length, i - 1) : '' });
+      from = Math.max(i, start + TOKEN.length);
+    }
+    return tokens;
+  }
+
+  function markersIn(text) {
+    return scanMarkers(text).filter(token => token.closed && token.value.trim()).map(token => token.value.trim());
+  }
+
+  function stripMarkers(text) {
+    const tokens = scanMarkers(text);
+    if (!tokens.length) return text;
+    let out = '', pos = 0;
+    for (const token of tokens) {
+      let start = token.start;
+      while (start > pos && (text[start - 1] === ' ' || text[start - 1] === '\t')) start--;
+      out += text.slice(pos, start);
+      pos = token.end;
+    }
+    return out + text.slice(pos);
+  }
+
   // Hide the marker line of one reply and remember what it suggested.
   function harvest(el) {
     if (!el.textContent.includes(TOKEN)) return;
@@ -24,20 +62,20 @@
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
     const blocks = new Set();
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-      if (!n.data.includes(TOKEN) || n.parentElement?.closest('pre,code,.monaco-editor,.monaco-diff-editor,.xterm')) continue;
+      if (!n.data.includes(TOKEN) || n.parentElement?.closest(CODE)) continue;
       const block = n.parentElement?.closest('p,li') || n.parentElement;
       if (block && el.contains(block)) blocks.add(block);
     }
     for (const block of blocks) {
-      const marks = [...new Set([...block.textContent.matchAll(MARK)].map(m => m[1].trim()).filter(Boolean))].slice(0, MAX);
+      const marks = [...new Set(markersIn(block.textContent))].slice(0, MAX);
       // The last marker line wins over any quoted earlier (e.g. in expanded thinking), even after its text was cut.
       if (marks.length && (!best || best.block === block || !el.contains(best.block) || best.block.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING)) {
         best = { block, marks };
       }
-      if (!block.textContent.replace(STRIP, '').trim()) { block.setAttribute(HIDE, ''); continue; }
+      if (!stripMarkers(block.textContent).trim()) { block.setAttribute(HIDE, ''); continue; }
       // shortcut: markers sharing a paragraph with prose are cut from the text node itself; a marker split across nodes stays visible.
       const inner = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
-      for (let n = inner.nextNode(); n; n = inner.nextNode()) if (n.data.includes(TOKEN)) n.data = n.data.replace(STRIP, '');
+      for (let n = inner.nextNode(); n; n = inner.nextNode()) if (n.data.includes(TOKEN)) n.data = stripMarkers(n.data);
     }
     if (best) parsed.set(el, best);
   }
