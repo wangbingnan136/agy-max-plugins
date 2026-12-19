@@ -426,7 +426,7 @@ export function syncBundledAgyFast({ home = homedir(), enabled = true, vendorDir
       const replace = existsSync(targetDir);
       if (!existsSync(join(sourceDir, 'plugin.json'))) return { ok: false, enabled: true, reason: 'missing-vendor' };
       if (replace) assertCleanTree(targetDir);
-      const vendorVer = JSON.parse(readFileSync(join(sourceDir, 'plugin.json'), 'utf8')).version || '0.3.5';
+      const vendorVer = JSON.parse(readFileSync(join(sourceDir, 'plugin.json'), 'utf8')).version || '0.4.0';
       const { previousUpdater } = managedState(resolvedHome, managedStateFile, targetDir);
       const marker = { managedBy: 'agy-max', version: vendorVer, previousUpdater };
       const localRules = replace ? snapshotLocalRules(targetDir) : readLocalRulesFromDir(localRulesBackupDir);

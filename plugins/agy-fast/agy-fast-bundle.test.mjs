@@ -26,7 +26,7 @@ const VENDOR = (() => {
   const dir = join(mkdtempSync(join(tmpdir(), 'agy-fast-vendor-')), 'agy-fast');
   mkdirSync(join(dir, 'dist'), { recursive: true });
   mkdirSync(join(dir, 'rules'), { recursive: true });
-  writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ name: 'agy-fast', version: '0.3.5' }));
+  writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ name: 'agy-fast', version: '0.4.0' }));
   writeFileSync(join(dir, 'mcp_config.json'), JSON.stringify({ mcpServers: { fast: { command: 'node', args: ['${PLUGIN_ROOT}/dist/mcp-server.mjs'] } } }));
   writeFileSync(join(dir, 'hooks.json'), '{}');
   writeFileSync(join(dir, 'dist', 'mcp-server.mjs'), '');
@@ -54,8 +54,8 @@ test('syncing deploys the managed agy-fast, toggle disables/restores it while pr
     assert.equal(existsSync(join(fastDir, 'plugin.json')), true);
     assert.equal(existsSync(join(fastDir, 'dist', 'mcp-server.mjs')), true);
     assert.equal(existsSync(join(fastDir, MANAGED_MARKER)), true);
-    assert.equal(JSON.parse(readFileSync(join(fastDir, 'plugin.json'), 'utf8')).version, '0.3.5');
-    assert.equal(JSON.parse(readFileSync(join(fastDir, MANAGED_MARKER), 'utf8')).version, '0.3.5');
+    assert.equal(JSON.parse(readFileSync(join(fastDir, 'plugin.json'), 'utf8')).version, '0.4.0');
+    assert.equal(JSON.parse(readFileSync(join(fastDir, MANAGED_MARKER), 'utf8')).version, '0.4.0');
     assert.equal(JSON.parse(readFileSync(s.paths.config, 'utf8')).plugins['agy-fast'].enabled, true);
 
     // User adds a personal rules/AGENTS.local.md and then turns agyFast OFF
@@ -91,6 +91,8 @@ test('managed install disables agy-fast self-updater without touching unrelated 
     atomicJson(cacheConfig, { toolLoading: 'lazy', channel: 'main' });
     sync({ home: s.home });
     assert.deepEqual(JSON.parse(readFileSync(cacheConfig, 'utf8')), { toolLoading: 'lazy', channel: 'main', autoUpdate: 'off' });
+    // The 0.4.0 workspace GEMINI.md swarm-rules writer stays off unless the user opts in.
+    assert.equal(JSON.parse(readFileSync(cacheConfig, 'utf8')).swarmRules, undefined);
     // An unreadable cache config is left as is and does not block the sync.
     writeFileSync(cacheConfig, '{not json');
     sync({ home: s.home });
