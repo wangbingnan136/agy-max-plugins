@@ -90,11 +90,14 @@
       if (claude) return `claude-${claude[1].toLowerCase()}-${claude[2]}${claude[3] ? `-${claude[3]}` : ''}`;
       const gFlash = raw.match(/gemini[\s-]*(\d+(?:\.\d+)?)[\s-]*flash/i);
       if (gFlash) return `gemini-${gFlash[1]}-flash`;
+      if (/helium/i.test(raw)) return 'gemini-helium';
       if (/helix/i.test(raw)) return 'gemini-4-helix';
       if (/hydrogen/i.test(raw)) return 'gemini-4-hydrogen';
       if (/neon/i.test(raw)) return 'gemini-4-neon';
       if (/argon/i.test(raw)) return 'gemini-4-argon';
       if (/carbon/i.test(raw)) return 'gemini-4-carbon';
+      const leftover = raw.replace(/^orchestrator\b/i, '').replace(/\((?:low|medium|high|xhigh|extra\s+high|max|minimal|thinking)\)/gi, ' ').replace(/\b(?:low|medium|high|xhigh|max|minimal|thinking)\b/gi, ' ').replace(/[\s()_-]+/g, ' ').trim();
+      if (leftover) return modelKey(raw);
       if (request?.role === 'execution') return 'gemini-4-hydrogen';
       return 'gemini-4-carbon';
     }
@@ -124,15 +127,23 @@
     if (!model || !Array.isArray(rates) || !rates.length) return null;
     const key = pricingKey({ model, role });
     if (!key) return null;
-    let rate = rates.find(r => r && key === r.model);
-    if (!rate) {
-      let bestLen = -1;
-      for (const r of rates) {
-        if (r && typeof r.model === 'string' && key.startsWith(r.model + '-') && r.model.length > bestLen) {
-          rate = r;
-          bestLen = r.model.length;
+    const findRate = target => {
+      let rate = rates.find(r => r && target === r.model);
+      if (!rate) {
+        let bestLen = -1;
+        for (const r of rates) {
+          if (r && typeof r.model === 'string' && target.startsWith(r.model + '-') && r.model.length > bestLen) {
+            rate = r;
+            bestLen = r.model.length;
+          }
         }
       }
+      return rate || null;
+    };
+    let rate = findRate(key);
+    if (!rate) {
+      if (/^gemini-4-[a-z]/.test(key)) rate = findRate(`gemini-${key.slice('gemini-4-'.length)}`);
+      else if (/^gemini-(?!\d)[a-z]/.test(key)) rate = findRate(`gemini-4-${key.slice('gemini-'.length)}`);
     }
     if (!rate) return null;
     const ms = Number.isFinite(timestampMs) ? timestampMs : Date.now();
