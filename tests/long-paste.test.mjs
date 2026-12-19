@@ -16,7 +16,7 @@ const json = v => JSON.parse(JSON.stringify(v));
 const mention = item => ({ type: 'contextScopeItemMention', data: { data: JSON.stringify({ dynamicContext: item.scopeItem.value }) } });
 const toItem = node => node.type === 'text' ? plain(node.text) : scope({ scopeItem: { case: 'dynamicContext', value: JSON.parse(node.data.data).dynamicContext } });
 
-function harness({ mode = 'chip', threshold, language = 'en', attach, send, revert, insert = true, existing = [] } = {}) {
+function harness({ mode = 'chip', threshold, language = 'en', attach, send, revert, insert = true, existing = [], supportedMimeTypes } = {}) {
   const listeners = new Map(), dialogs = [], calls = [];
   let media = [...existing], cursor = 0, state;
   const doc = {
@@ -29,6 +29,7 @@ function harness({ mode = 'chip', threshold, language = 'en', attach, send, reve
   };
   const service = { forkConversation() {}, async sendUserCascadeMessage(payload) { calls.push(payload); return send ? send(payload) : payload; } };
   const box = {
+    supportedMimeTypes,
     getMediaAttachments: () => media, setMediaAttachments: next => { media = [...next]; },
     attachFiles: async ([file]) => {
       const part = attach ? await attach(file) : file.size <= 1024 * 1024 ? { description: file.name, file } : null;
@@ -331,9 +332,9 @@ test('40k/1000-line boundaries do not attach; 3500-line paste defers native atta
   assert.equal(h.getMedia().length, 1);
 });
 
-test('SSH, no-op, rejection, oversize and slot-limit fall back to an exact appendix', async () => {
+test('SSH oversize, no-op, rejection and slot-limit fall back to an exact appendix', async () => {
   for (const [opts, ssh, text] of [
-    [{}, true, multi(1001)], [{ attach: () => undefined }, false, multi(1001)],
+    [{}, true, 'x'.repeat(1024 * 1024 + 1)], [{ attach: () => undefined }, false, multi(1001)],
     [{ attach: () => { throw new Error('failed'); } }, false, multi(1001)],
     [{ existing: Array(5).fill({ description: 'busy' }) }, false, multi(1001)]
   ]) {
@@ -408,12 +409,86 @@ test('legacy attachment mode uses the next filename and offers recovery on no-op
   assert.equal(restoredText, text);
   assert.equal(restored.dialogs.length, 0);
   h.doc.title = '(SSH: server)';
-  assert.equal(h.paste(text).prevented, undefined);
+  assert.equal(h.paste('x'.repeat(1024 * 1024 + 1)).prevented, undefined);
   h.doc.title = '';
   const oversize = harness({ mode: 'attachment' });
   assert.equal(oversize.paste('中'.repeat(400000)).prevented, undefined);
   h.ctx.__agyLongPaste.dispose();
   assert.equal(h.paste(text).prevented, undefined);
+});
+
+test('SSH windows attach only supported <= 1 MiB plain text as an in-memory file and recover on failure', async () => {
+  const done = () => new Promise(resolve => setImmediate(resolve));
+  const MiB = 1024 * 1024;
+
+  let attachedFile = null;
+  const attachment = harness({ mode: 'attachment', attach: file => { attachedFile = file; return { description: file.name, file }; } });
+  attachment.doc.title = 'Test (SSH: host)';
+  const small = 'r'.repeat(1000);
+  const evt = attachment.paste(small);
+  assert.equal(evt.prevented, true);
+  assert.equal(evt.stopped, true);
+  await done();
+  assert.ok(attachedFile);
+  assert.equal(attachedFile.name, 'pasted-1.txt');
+  assert.equal(attachedFile.type, 'text/plain');
+  assert.equal(attachedFile.size, small.length);
+  assert.equal(attachedFile.path, undefined);
+  assert.equal(await attachedFile.text(), small);
+  assert.equal(attachment.getMedia().length, 1);
+  assert.equal(attachment.getMedia()[0].description, 'pasted-1.txt');
+  assert.equal(attachment.nodes().length, 0);
+
+  const boundary = harness({ mode: 'attachment', attach: file => ({ description: file.name, file }) });
+  boundary.doc.title = 'Test (SSH: host)';
+  assert.equal(boundary.paste('x'.repeat(MiB)).prevented, true);
+  await done();
+  assert.equal(boundary.getMedia().length, 1);
+  const over = harness({ mode: 'attachment' });
+  over.doc.title = 'Test (SSH: host)';
+  assert.equal(over.paste('x'.repeat(MiB + 1)).prevented, undefined);
+  assert.equal(over.paste('中'.repeat(400000)).prevented, undefined);
+  assert.equal(over.getMedia().length, 0);
+
+  const unsupported = harness({ mode: 'attachment', supportedMimeTypes: new Map([['text/plain', false]]) });
+  unsupported.doc.title = 'Test (SSH: host)';
+  assert.equal(unsupported.paste(small).prevented, undefined);
+  assert.equal(unsupported.getMedia().length, 0);
+
+  for (const attach of [() => undefined, () => { throw new Error('remote failed'); }]) {
+    const failed = harness({ mode: 'attachment', attach });
+    failed.doc.title = 'Test (SSH: host)';
+    assert.equal(failed.paste(small).prevented, true);
+    await done();
+    assert.equal(failed.getMedia().length, 0);
+    assert.equal(failed.dialogs[0].children[1].value, small);
+  }
+  const restored = harness({ mode: 'attachment', attach: () => undefined });
+  restored.doc.title = 'Test (SSH: host)';
+  let restoredText = '';
+  restored.doc.execCommand = (command, _ui, value) => { assert.equal(command, 'insertText'); restoredText = value; return true; };
+  restored.paste(small);
+  await done();
+  assert.equal(restoredText, small);
+  assert.equal(restored.dialogs.length, 0);
+
+  let chipFile = null;
+  const chip = harness({ attach: file => { chipFile = file; return { description: file.name, file }; } });
+  chip.doc.title = 'Project (SSH: host)';
+  const text = multi(1001);
+  chip.paste(text);
+  const sent = await chip.sendDraft();
+  assert.equal(chipFile?.name, 'pasted-1.txt');
+  assert.equal(chipFile.path, undefined);
+  assert.equal(sent.items[0].chunk.value, '[Pasted text #1 +1001 lines] (pasted-1.txt)');
+  assert.equal(await sent.media[0].file.text(), text);
+  assert.equal(sent.items.length, 1);
+  const failedChip = harness({ attach: () => undefined });
+  failedChip.doc.title = 'Project (SSH: host)';
+  failedChip.paste(text);
+  const fallback = await failedChip.sendDraft();
+  assert.ok(!fallback.items[0].chunk.value.includes('.txt'));
+  assert.equal(fallback.items[1].chunk.value, appendix(fallback.items[0].chunk.value, text));
 });
 
 test('attachment mode handles exact UTF-8 limits, native bypass and file recovery', async () => {

@@ -63,9 +63,11 @@
   const mediaList = box => box?.getMediaAttachments?.() || [];
 
   function attachmentFile(text, taken, box) {
-    if (isSsh() || typeof box?.attachFiles !== 'function' || typeof box.getMediaAttachments !== 'function' || typeof File !== 'function') return null;
+    if (typeof box?.attachFiles !== 'function' || typeof box.getMediaAttachments !== 'function' || typeof File !== 'function') return null;
     const allowed = box.supportedMimeTypes;
     if ((typeof allowed?.get === 'function' ? allowed.get('text/plain') : allowed?.['text/plain']) === false) return null;
+    // SSH windows may attach only small in-memory plain text: the File carries bytes, never a reference to a local path.
+    if (isSsh() && (text.length > PASTE_INLINE_ATTACH_MAX_BYTES || new TextEncoder().encode(text).byteLength > PASTE_INLINE_ATTACH_MAX_BYTES)) return null;
     let n = 1;
     while (taken.has(`pasted-${n}.txt`)) n++;
     return new File([text], `pasted-${n}.txt`, { type: 'text/plain' });
