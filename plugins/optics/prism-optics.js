@@ -1485,15 +1485,21 @@
           + `${headerScope} .agy-priority-panel:not([data-collapsed="true"]){padding-bottom:6px!important;gap:4px!important}`
           + `${headerScope} .agy-priority-list{padding-left:18px!important;box-sizing:border-box!important}`
           + `${headerScope} [data-testid="agy-sidebar-focus-empty"]{padding-left:27px!important}`
-          + `${headerScope} [data-agy-proj-indent="1"]:not(.pl-5){padding-left:25px!important;box-sizing:border-box!important}`
-          + `${headerScope} [data-agy-proj-indent="1"].pl-5{padding-left:45px!important;box-sizing:border-box!important}`
-          + `${headerScope} [data-agy-pinned-indent="1"]:not(.pl-5){padding-left:25px!important;box-sizing:border-box!important}`
-          + `${headerScope} [data-agy-pinned-indent="1"].pl-5{padding-left:45px!important;box-sizing:border-box!important}`
-          // Race-free CSS :has(): when chat-flow /btw (+18px) is active on a Pinned row, add only the remaining +7px so total shift stays +25px regardless of script load order.
-          + `${headerScope} [data-agy-pinned-indent="1"]:not([data-agy-btw-folder-child="1"]):is([data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]),[data-agy-btw-child="1"]:not([data-agy-btw-project-row="1"]),[data-agy-btw-gutter="1"]):not(.pl-5),`
-          + `${headerScope} [data-agy-pinned-indent="1"]:not([data-agy-btw-folder-child="1"]):has([data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]),[data-agy-btw-child="1"]:not([data-agy-btw-project-row="1"]),[data-agy-btw-gutter="1"]):not(.pl-5){padding-left:7px!important;box-sizing:border-box!important}`
-          + `${headerScope} [data-agy-pinned-indent="1"]:not([data-agy-btw-folder-child="1"]):is([data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]),[data-agy-btw-child="1"]:not([data-agy-btw-project-row="1"]),[data-agy-btw-gutter="1"]).pl-5,`
-          + `${headerScope} [data-agy-pinned-indent="1"]:not([data-agy-btw-folder-child="1"]):has([data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]),[data-agy-btw-child="1"]:not([data-agy-btw-project-row="1"]),[data-agy-btw-gutter="1"]).pl-5{padding-left:27px!important;box-sizing:border-box!important}`
+          // Align Projects and Pinned rows onto the exact same +25px plumb line under "项" and "置":
+          // - Without /btw gutter, indent the outer vRow by +25px (+45px for .pl-5).
+          // - With chat-flow /btw active (+18px already on inner selectors), leave vRow untouched and bump those inner selectors by the exact remaining +7px so alignment never depends on vRow wrappers or script load order.
+          + (() => {
+            const btwInner = '[data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]),[data-agy-btw-child="1"]:not([data-agy-btw-project-row="1"]),[data-agy-btw-gutter="1"]';
+            const plainRow = `:not([data-agy-btw-folder-child="1"]):not(:is(${btwInner})):not(:has(${btwInner}))`;
+            return `${headerScope} :is([data-agy-proj-indent="1"],[data-agy-pinned-indent="1"])${plainRow}:not(.pl-5){padding-left:25px!important;box-sizing:border-box!important}`
+              + `${headerScope} :is([data-agy-proj-indent="1"],[data-agy-pinned-indent="1"])${plainRow}.pl-5{padding-left:45px!important;box-sizing:border-box!important}`
+              + `${headerScope} [data-testid="conversation-list-sidebar"] :is([data-sidebar-row-id][data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]) .agy-sidebar-row,[data-sidebar-row-id][data-agy-btw-gutter="1"] .agy-sidebar-row,[data-testid="project-header"][data-agy-btw-gutter="1"]){padding-left:33px!important}`
+              + `${headerScope} [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]) .agy-btw-fold-btn{left:12px!important}`
+              + `${headerScope} [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-child="1"]:not(.pl-5):not([data-agy-btw-project-row="1"]) .agy-sidebar-row{margin-left:45px!important;width:calc(100% - 45px)!important}`
+              + `${headerScope} [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-child="1"]:not(.pl-5):not([data-agy-btw-project-row="1"])::before,${headerScope} [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-child="1"][data-agy-btw-child-more="1"]:not(.pl-5):not([data-agy-btw-project-row="1"])::after{left:40px!important}`
+              + `${headerScope} [data-testid="conversation-list-sidebar"] [data-agy-btw-folder-child="1"]:not(.pl-5){padding-left:25px!important;box-sizing:border-box!important}`
+              + `${headerScope} [data-testid="conversation-list-sidebar"] [data-agy-btw-folder-child="1"].pl-5{padding-left:45px!important;box-sizing:border-box!important}`;
+          })()
           + `${headerScope} .agy-priority-head{height:36px!important;min-height:36px!important;padding:0 4px 0 2px!important;box-sizing:border-box!important;font-family:inherit!important;font-size:14px!important;font-weight:400!important;line-height:20px!important;letter-spacing:0!important;color:${secFg}!important}`
           + `${headerScope} .agy-priority-toggle{padding:0!important;margin:0!important;gap:6px!important}`
           + `${headerScope} .agy-priority-count{background:${secCountBg}!important;color:var(--muted-foreground)!important;padding:1px 6px!important;border-radius:999px!important;font-size:11.5px!important;font-weight:500!important}`
@@ -1962,10 +1968,18 @@
       const m = t.match(/translateY\(\s*(-?\d+(?:\.\d+)?)px\s*\)/i);
       return m ? Number(m[1]) : null;
     };
-    const isProjectsSectionHeader = secEl => {
-      if (!secEl || secEl.getAttribute?.('data-testid') === 'pinned-section-header') return false;
+    const isPinnedSectionHeader = secEl => {
+      if (!secEl) return false;
+      if (secEl.getAttribute?.('data-testid') === 'pinned-section-header') return true;
       const secId = String(secEl.getAttribute?.('data-section-id') || '').trim().toLowerCase();
-      if (secId === 'pinned' || secId === 'section-pinned') return false;
+      if (secId === 'pinned' || secId === 'section-pinned') return true;
+      const titleAttr = String(secEl.getAttribute?.('data-title') || '').trim().toLowerCase();
+      const rawText = String(secEl.textContent || '').trim().toLowerCase();
+      return /^(pinned|置顶|置頂|ピン留め)/.test(titleAttr || rawText);
+    };
+    const isProjectsSectionHeader = secEl => {
+      if (!secEl || isPinnedSectionHeader(secEl)) return false;
+      const secId = String(secEl.getAttribute?.('data-section-id') || '').trim().toLowerCase();
       const titleAttr = String(secEl.getAttribute?.('data-title') || '').trim().toLowerCase();
       const rawText = String(secEl.textContent || '').trim().toLowerCase();
       const isProjectsId = !secId || secId === 'projects' || secId === 'section-projects' || secId === 'main-section-header' || secId === 'all' || secId.includes('project') || secId.includes('workspace');
@@ -2049,13 +2063,18 @@
         });
         let section = !hasAnyHeader ? (hasPinnedRow ? 'pinned' : 'projects') : (!hasPinHdr && hasSecHdr ? 'pinned' : '');
         for (const vRow of vRows) {
-          const secEl = vRow.getAttribute?.('data-testid') === 'pinned-section-header' || vRow.getAttribute?.('data-testid') === 'section-header'
+          const pinEl = vRow.getAttribute?.('data-testid') === 'pinned-section-header'
             ? vRow
-            : vRow.querySelector?.('[data-testid="pinned-section-header"],[data-testid="section-header"]');
+            : vRow.querySelector?.('[data-testid="pinned-section-header"]');
+          if (pinEl) {
+            section = 'pinned';
+            continue;
+          }
+          const secEl = vRow.getAttribute?.('data-testid') === 'section-header'
+            ? vRow
+            : vRow.querySelector?.('[data-testid="section-header"]');
           if (secEl) {
-            const isPinSec = secEl.getAttribute?.('data-testid') === 'pinned-section-header'
-              || /^(pinned|section-pinned)$/.test(String(secEl.getAttribute?.('data-section-id') || '').trim().toLowerCase());
-            section = isPinSec ? 'pinned' : (isProjectsSectionHeader(secEl) ? 'projects' : '');
+            section = isPinnedSectionHeader(secEl) ? 'pinned' : (isProjectsSectionHeader(secEl) ? 'projects' : '');
             continue;
           }
           if (section === 'projects') mark(vRow, 'data-agy-proj-indent', '1');

@@ -311,7 +311,7 @@ test('prism-optics emits Scheme A light/dark 3-pane inset CSS, unified sidebar h
     assert.ok(css.includes('[data-testid="pinned-section-header"]{margin:0!important;height:36px!important;min-height:36px!important;padding:0 10px 0 8px!important;border-top:0!important'), 'pinned header matches 36px native nav rhythm and x=8 icon column');
     assert.ok(css.includes('[data-testid="section-header"]{margin:0!important;height:36px!important;min-height:36px!important;padding:0 10px 0 2px!important;border-top:0!important'), 'projects header matches 36px native nav rhythm and x=8 icon column');
     assert.ok(css.includes('.agy-priority-head-label::before') && css.includes('.agy-ssh-sec-title>span:first-child::before') && css.includes('[data-agy-sec-icon="pinned"]::before') && css.includes('[data-agy-sec-icon="projects"]::before'), 'all 4 sidebar section headers render matching 16px leading icons');
-    assert.ok(css.includes('.agy-priority-list{padding-left:18px!important') && css.includes('[data-agy-proj-indent="1"]:not(.pl-5){padding-left:25px!important') && css.includes('[data-agy-pinned-indent="1"]:not([data-agy-btw-folder-child="1"]):has([data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]),[data-agy-btw-child="1"]:not([data-agy-btw-project-row="1"]),[data-agy-btw-gutter="1"]):not(.pl-5){padding-left:7px!important'), 'Priority items, Pinned items, and Projects rows align under header first character without script load-order race');
+    assert.ok(css.includes('.agy-priority-list{padding-left:18px!important') && css.includes(':is([data-agy-proj-indent="1"],[data-agy-pinned-indent="1"]):not([data-agy-btw-folder-child="1"])') && css.includes('[data-testid="project-header"][data-agy-btw-gutter="1"]){padding-left:33px!important}') && css.includes('.agy-btw-fold-btn{left:12px!important}') && css.includes('[data-agy-btw-folder-child="1"]:not(.pl-5){padding-left:25px!important'), 'Priority items, Pinned items (with or without /btw gutter), and Projects rows align under header first character');
     inst.sync({ enabled: true, themePalette: 'obsidian', ambientIntensity: 70 });
     assert.equal(doc.documentElement.getAttribute('data-agy-optics-family'), 'classic');
     const obsidianCss = styles.at(-1).textContent;
@@ -346,6 +346,8 @@ test('prism-optics emits Scheme A light/dark 3-pane inset CSS, unified sidebar h
       querySelector(sel) {
         if (sel.includes('h2')) return this.children.find(c => c.tagName === 'H2') || null;
         if (sel === 'svg') return this.children.find(c => c.tagName === 'SVG') || null;
+        if (sel === '[data-testid="pinned-section-header"]') return this.children.find(c => c.getAttribute('data-testid') === 'pinned-section-header') || this.children.map(c => c.querySelector?.(sel)).find(Boolean) || null;
+        if (sel === '[data-testid="section-header"]') return this.children.find(c => c.getAttribute('data-testid') === 'section-header') || null;
         if (sel.includes('pinned-section-header')) return this.children.find(c => ['pinned-section-header', 'section-header'].includes(c.getAttribute('data-testid'))) || null;
         if (sel === '[data-sidebar-row-id]') return this.children.find(c => c.hasAttribute('data-sidebar-row-id')) || null;
         return null;
@@ -365,7 +367,8 @@ test('prism-optics emits Scheme A light/dark 3-pane inset CSS, unified sidebar h
   const emptyDivider = link(aside, makeNode('div', {}, ''));
   const listHost = link(aside, makeNode('div'));
   const convList = link(listHost, makeNode('div', { 'data-testid': 'conversation-list-sidebar' }));
-  const pinHdr = link(convList, makeNode('div', { 'data-testid': 'pinned-section-header' }));
+  const pinWrapRow = link(convList, makeNode('div', { 'data-testid': 'section-header' }));
+  const pinHdr = link(pinWrapRow, makeNode('div', { 'data-testid': 'pinned-section-header' }));
   const pinSpan = link(pinHdr, makeNode('span', {}, '置顶'));
   const pinnedRow = link(convList, makeNode('div', { 'data-sidebar-row-id': 'p1__pinned', 'data-sidebar-section-id': 'pinned' }));
   const projHdr = link(convList, makeNode('div', { 'data-testid': 'section-header', 'data-section-id': 'main-section-header' }));
