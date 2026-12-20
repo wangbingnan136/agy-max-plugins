@@ -1489,10 +1489,11 @@
           + `${headerScope} [data-agy-proj-indent="1"].pl-5{padding-left:45px!important;box-sizing:border-box!important}`
           + `${headerScope} [data-agy-pinned-indent="1"]:not(.pl-5){padding-left:25px!important;box-sizing:border-box!important}`
           + `${headerScope} [data-agy-pinned-indent="1"].pl-5{padding-left:45px!important;box-sizing:border-box!important}`
-          + `${headerScope} [data-agy-pinned-indent="btw"]:not([data-agy-btw-folder-child="1"]):not(.pl-5){padding-left:7px!important;box-sizing:border-box!important}`
-          + `${headerScope} [data-agy-pinned-indent="btw"]:not([data-agy-btw-folder-child="1"]).pl-5{padding-left:27px!important;box-sizing:border-box!important}`
-          + `${headerScope} [data-agy-pinned-indent="btw"][data-agy-btw-folder-child="1"]:not(.pl-5){padding-left:25px!important;box-sizing:border-box!important}`
-          + `${headerScope} [data-agy-pinned-indent="btw"][data-agy-btw-folder-child="1"].pl-5{padding-left:45px!important;box-sizing:border-box!important}`
+          // Race-free CSS :has(): when chat-flow /btw (+18px) is active on a Pinned row, add only the remaining +7px so total shift stays +25px regardless of script load order.
+          + `${headerScope} [data-agy-pinned-indent="1"]:not([data-agy-btw-folder-child="1"]):is([data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]),[data-agy-btw-child="1"]:not([data-agy-btw-project-row="1"]),[data-agy-btw-gutter="1"]):not(.pl-5),`
+          + `${headerScope} [data-agy-pinned-indent="1"]:not([data-agy-btw-folder-child="1"]):has([data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]),[data-agy-btw-child="1"]:not([data-agy-btw-project-row="1"]),[data-agy-btw-gutter="1"]):not(.pl-5){padding-left:7px!important;box-sizing:border-box!important}`
+          + `${headerScope} [data-agy-pinned-indent="1"]:not([data-agy-btw-folder-child="1"]):is([data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]),[data-agy-btw-child="1"]:not([data-agy-btw-project-row="1"]),[data-agy-btw-gutter="1"]).pl-5,`
+          + `${headerScope} [data-agy-pinned-indent="1"]:not([data-agy-btw-folder-child="1"]):has([data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]),[data-agy-btw-child="1"]:not([data-agy-btw-project-row="1"]),[data-agy-btw-gutter="1"]).pl-5{padding-left:27px!important;box-sizing:border-box!important}`
           + `${headerScope} .agy-priority-head{height:36px!important;min-height:36px!important;padding:0 4px 0 2px!important;box-sizing:border-box!important;font-family:inherit!important;font-size:14px!important;font-weight:400!important;line-height:20px!important;letter-spacing:0!important;color:${secFg}!important}`
           + `${headerScope} .agy-priority-toggle{padding:0!important;margin:0!important;gap:6px!important}`
           + `${headerScope} .agy-priority-count{background:${secCountBg}!important;color:var(--muted-foreground)!important;padding:1px 6px!important;border-radius:999px!important;font-size:11.5px!important;font-weight:500!important}`
@@ -2046,7 +2047,6 @@
           const fid = String(rw.getAttribute?.('data-sidebar-row-folder-id') || '');
           return sid === 'pinned' || rid.endsWith('__pinned') || Boolean(fid);
         });
-        const pinnedRows = [];
         let section = !hasAnyHeader ? (hasPinnedRow ? 'pinned' : 'projects') : (!hasPinHdr && hasSecHdr ? 'pinned' : '');
         for (const vRow of vRows) {
           const secEl = vRow.getAttribute?.('data-testid') === 'pinned-section-header' || vRow.getAttribute?.('data-testid') === 'section-header'
@@ -2059,17 +2059,7 @@
             continue;
           }
           if (section === 'projects') mark(vRow, 'data-agy-proj-indent', '1');
-          else if (section === 'pinned') pinnedRows.push(vRow);
-        }
-        if (pinnedRows.length > 0) {
-          const hasPinnedBtw = pinnedRows.some(r =>
-            r.getAttribute?.('data-agy-btw-gutter') === '1'
-            || r.getAttribute?.('data-agy-btw-folder-child') === '1'
-            || r.getAttribute?.('data-agy-btw-parent') === '1'
-            || Boolean(r.querySelector?.('[data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]),[data-agy-btw-gutter="1"],[data-agy-btw-fold-btn="1"]'))
-          );
-          const pinMode = hasPinnedBtw ? 'btw' : '1';
-          for (const vRow of pinnedRows) mark(vRow, 'data-agy-pinned-indent', pinMode);
+          else if (section === 'pinned') mark(vRow, 'data-agy-pinned-indent', '1');
         }
       }
       // Collapse the empty divider/padding seam strictly between the nav container (below Servers) and conversation-list-sidebar.

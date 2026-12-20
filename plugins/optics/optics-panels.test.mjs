@@ -311,7 +311,7 @@ test('prism-optics emits Scheme A light/dark 3-pane inset CSS, unified sidebar h
     assert.ok(css.includes('[data-testid="pinned-section-header"]{margin:0!important;height:36px!important;min-height:36px!important;padding:0 10px 0 8px!important;border-top:0!important'), 'pinned header matches 36px native nav rhythm and x=8 icon column');
     assert.ok(css.includes('[data-testid="section-header"]{margin:0!important;height:36px!important;min-height:36px!important;padding:0 10px 0 2px!important;border-top:0!important'), 'projects header matches 36px native nav rhythm and x=8 icon column');
     assert.ok(css.includes('.agy-priority-head-label::before') && css.includes('.agy-ssh-sec-title>span:first-child::before') && css.includes('[data-agy-sec-icon="pinned"]::before') && css.includes('[data-agy-sec-icon="projects"]::before'), 'all 4 sidebar section headers render matching 16px leading icons');
-    assert.ok(css.includes('.agy-priority-list{padding-left:18px!important') && css.includes('[data-agy-proj-indent="1"]:not(.pl-5){padding-left:25px!important') && css.includes('[data-agy-pinned-indent="btw"]:not([data-agy-btw-folder-child="1"]):not(.pl-5){padding-left:7px!important'), 'Priority items, Pinned items, and Projects rows align under header first character');
+    assert.ok(css.includes('.agy-priority-list{padding-left:18px!important') && css.includes('[data-agy-proj-indent="1"]:not(.pl-5){padding-left:25px!important') && css.includes('[data-agy-pinned-indent="1"]:not([data-agy-btw-folder-child="1"]):has([data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]),[data-agy-btw-child="1"]:not([data-agy-btw-project-row="1"]),[data-agy-btw-gutter="1"]):not(.pl-5){padding-left:7px!important'), 'Priority items, Pinned items, and Projects rows align under header first character without script load-order race');
     inst.sync({ enabled: true, themePalette: 'obsidian', ambientIntensity: 70 });
     assert.equal(doc.documentElement.getAttribute('data-agy-optics-family'), 'classic');
     const obsidianCss = styles.at(-1).textContent;
@@ -388,9 +388,6 @@ test('prism-optics emits Scheme A light/dark 3-pane inset CSS, unified sidebar h
   assert.equal(projHdr.getAttribute('data-agy-proj-indent'), null);
   assert.equal(projFolderRow.getAttribute('data-agy-proj-indent'), '1');
   assert.equal(projChatRow.getAttribute('data-agy-proj-indent'), '1');
-  pinnedRow.setAttribute('data-agy-btw-gutter', '1');
-  domInst.sync({ enabled: true, themePalette: 'snowfall' });
-  assert.equal(pinnedRow.getAttribute('data-agy-pinned-indent'), 'btw');
   assert.equal(navHost.getAttribute('data-agy-uniform-nav-host'), '1');
   assert.equal(listHost.getAttribute('data-agy-uniform-list-host'), '1');
   assert.equal(convList.getAttribute('data-agy-uniform-list-host'), '1');
