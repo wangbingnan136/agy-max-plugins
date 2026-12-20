@@ -338,7 +338,46 @@
               h(SubagentStatsBody, { stats })))));
     }
 
-    function ContextDetails({ data, isSubagent = false }) {
+    // Typed text waits in a ref and is saved on Enter, on blur, or when the popover closes and unmounts the row.
+    function ContextCapRow({ modelKey, serverCap }) {
+      const typed = R.useRef(null);
+      const saved = options.contextWindowOverrides?.[modelKey];
+      const shown = saved ? String(Number((saved / 1000).toFixed(1))) : '';
+      // Bare numbers are k tokens, "1m" is a million, empty clears the cap. Returns false on bad input.
+      const commit = () => {
+        const s = String(typed.current ?? '').trim().toLowerCase();
+        typed.current = null;
+        const map = options.contextWindowOverrides || {};
+        const m = s.match(/^(\d+(?:\.\d+)?)\s*([km]?)$/);
+        const cap = m ? Math.round(Number(m[1]) * (m[2] === 'm' ? 1e6 : 1e3)) : 0;
+        if (s && !(cap >= 1000 && cap <= 1e7)) return false;
+        if ((s ? cap : undefined) === map[modelKey]) return true;
+        const next = { ...map };
+        if (s) next[modelKey] = cap; else delete next[modelKey];
+        void Promise.resolve(changeSettings?.({ contextWindowOverrides: next })).then(ok => {
+          if (ok === false) notify({ title: uiText('窗口上限没保存上', 'Window cap not saved'), message: uiText('后台拒绝了这个设置。刚更新过插件的话，完全退出并重开 Antigravity 再试。', 'The host rejected this setting. If the plugin was just updated, quit and reopen Antigravity, then try again.'), tag: 'agy-context-cap-save' });
+        });
+        return true;
+      };
+      R.useEffect(() => () => { if (typed.current != null) commit(); }, []);
+      return h('div', {
+        className: 'flex items-center gap-2.5 mt-1.5 pt-1.5 border-t border-border text-compact tabular-nums', 'data-testid': 'agy-context-cap-row',
+        title: uiText('为当前模型自定义上下文窗口上限，只改变这里的百分比显示；留空恢复服务端回报值。', 'Set this model\'s context window cap. Only changes the percentage shown here; leave empty to use the server value.')
+      },
+        h('span', { className: 'flex-1 min-w-0 truncate text-secondary-foreground' }, uiText('窗口上限（自定义）', 'Window cap (custom)')),
+        h('input', {
+          type: 'text', inputMode: 'decimal', defaultValue: shown,
+          placeholder: serverCap ? String(Math.round(serverCap / 1000)) : uiText('自动', 'auto'),
+          'aria-label': uiText('上下文窗口上限（k Tokens）', 'Context window cap (k tokens)'), 'data-testid': 'agy-context-cap-input',
+          className: 'w-16 rounded-md border border-border bg-transparent px-1.5 py-0.5 text-right text-compact text-foreground',
+          onChange: e => { typed.current = e.currentTarget.value; },
+          onBlur: e => { if (typed.current != null && !commit()) e.currentTarget.value = shown; },
+          onKeyDown: e => { if (e.key === 'Enter') e.currentTarget.blur(); }
+        }),
+        h('span', { className: 'text-muted-foreground' }, 'k'));
+    }
+
+    function ContextDetails({ data, isSubagent = false, modelKey = '' }) {
       useRevision();
       const [subExpanded, setSubExpanded] = R.useState(false);
       const [btwExpanded, setBtwExpanded] = R.useState(false);
@@ -460,6 +499,7 @@
               h('span', { className: 'flex-1 min-w-0 truncate text-secondary-foreground' }, contextCategoryName(c.label, en)),
               h('span', { className: 'text-muted-foreground text-right whitespace-nowrap' }, tokens(c.tokens)),
               h('span', { className: 'text-foreground font-medium text-right whitespace-nowrap', style: { minWidth: '3.4em' } }, c.percent == null ? '-' : `${Number(c.percent).toFixed(1)}%`)))),
+          modelKey && !isSubagent && h(ContextCapRow, { key: modelKey, modelKey, serverCap: cw.serverMaxTokens !== undefined ? cw.serverMaxTokens : cw.maxTokens }),
           (stepTotalIn > 0 || cw.compacted) && h('div', { className: 'flex flex-col gap-0.5 mt-2 pt-2 border-t border-border', 'data-testid': 'agy-step-cache-breakdown' },
             stepTotalIn > 0
               ? h(R.Fragment, null,
@@ -2047,6 +2087,20 @@
       categories.push({ key: 'free', label: '剩余空间', tokens: freeTokens, percent: pct(freeTokens), tone: 'free' });
       return { usedTokens, maxTokens, reportedMaxTokens: maxTokens, estimatedUsedTokens: usedTokens, usedPercent: pct(usedTokens), freePercent: pct(freeTokens), categories, source: 'client-estimate', compactions: 0 };
     }
+    // One cap per model: drop a trailing reasoning-effort word so "X 极高" and "X (High)" share it.
+    function contextModelKey(label) {
+      return String(label || '').trim().replace(/[\s(（]*(?:extra[\s-]*high|xhigh|high|medium|low|minimal|max|thinking|极高|極高|最高|高|中|低|最低)[)）]?$/i, '').trim().toLowerCase();
+    }
+    function withContextCap(data, modelLabel) {
+      const cw = data?.contextWindow;
+      const cap = options.contextWindowOverrides?.[contextModelKey(modelLabel)];
+      if (!cw || !Number.isInteger(cap) || cap <= 0) return data;
+      const pct = n => Number((n / cap * 100).toFixed(1));
+      const used = Math.max(0, Number(cw.usedTokens) || 0), free = Math.max(0, cap - used);
+      const categories = (cw.categories || []).filter(c => c.key !== 'free').map(c => ({ ...c, percent: pct(c.tokens || 0) }));
+      categories.push({ key: 'free', label: '剩余空间', tokens: free, percent: pct(free), tone: 'free' });
+      return { ...data, contextWindow: { ...cw, serverMaxTokens: cw.maxTokens, maxTokens: cap, usedPercent: pct(used), freePercent: pct(free), categories } };
+    }
     function updateStall(cid, ex) {
       const track = globalThis.__agyDashboard?.trackStall;
       if (!cid || !track) return;
@@ -2522,9 +2576,9 @@
       const turnZeroCw = (!hasConversation && cid && options.contextRing)
         ? buildTurnZeroContextWindow(adapter.liveContextUsage?.(cid))
         : null;
-      const effectiveData = (!hasConversation && turnZeroCw)
+      const effectiveData = withContextCap((!hasConversation && turnZeroCw)
         ? { conversationId: cid, contextWindow: turnZeroCw, telemetry: {}, requests: [] }
-        : data;
+        : data, modelLabel);
       // The inline quota indicator replaces the under-strip one for this composer.
       const inlineAnchor = (modelEl && source && options.composerQuota) ? findInlineQuotaAnchor(modelEl, source) : null;
       const inlineMounted = Boolean(inlineQuotaMounted || inlineAnchor);
@@ -2615,7 +2669,7 @@
                 disabled: cw.compacted || !canCompactIdleConversation(cid, source),
                 onClick: () => { if (!cw.compacted) compactIdleConversation(cid, source, emit); }
               }, uiText('立即压缩', 'Compact now'))),
-            options.contextStyle === 'vial' && vialApi() && h(ContextVial, { data: effectiveData, source }), h(ContextDetails, { data: effectiveData }))),
+            options.contextStyle === 'vial' && vialApi() && h(ContextVial, { data: effectiveData, source }), h(ContextDetails, { data: effectiveData, modelKey: contextModelKey(modelLabel) }))),
         hasConversation && h(ComposerCachePill, {
           visible: showCachePill,
           data,

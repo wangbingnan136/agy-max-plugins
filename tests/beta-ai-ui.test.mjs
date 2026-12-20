@@ -300,7 +300,7 @@ test('Settings & Page persist tab memory in localStorage, drop the retired AI As
     MutationObserver: class { observe() {} disconnect() {} },
     AbortController, URL, URLSearchParams, queueMicrotask, console,
     setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {},
-    React: { createElement: h, Fragment: R.Fragment, useState: v => [typeof v === 'function' ? v() : v, () => {}], useEffect() {}, useId: () => 'id-1', useSyncExternalStore: (_s, g) => g() },
+    React: { createElement: h, Fragment: R.Fragment, useState: v => [typeof v === 'function' ? v() : v, () => {}], useEffect() {}, useRef: v => ({ current: v }), useId: () => 'id-1', useSyncExternalStore: (_s, g) => g() },
     __agyDashboard: {
       cacheObservation: () => ({
         model: 'Gemini 4 Carbon',
@@ -763,7 +763,7 @@ test('Inline Codex-style quota ring mounts beside model-selector-trigger with pu
     MutationObserver: class { observe() {} disconnect() {} },
     AbortController, URL, URLSearchParams, queueMicrotask, console,
     setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {},
-    React: { createElement: h, Fragment: R.Fragment, useState: v => [typeof v === 'function' ? v() : v, () => {}], useEffect() {}, useId: () => 'q1', useSyncExternalStore: (_s, g) => g() },
+    React: { createElement: h, Fragment: R.Fragment, useState: v => [typeof v === 'function' ? v() : v, () => {}], useEffect() {}, useRef: v => ({ current: v }), useId: () => 'q1', useSyncExternalStore: (_s, g) => g() },
     __agyDashboard: { cacheObservation: () => null },
     ReactDOM: {
       createRoot(mount) {

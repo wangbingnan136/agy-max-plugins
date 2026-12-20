@@ -52,6 +52,7 @@
   "settingsKeys": [
     "overviewRange",
     "contextRing",
+    "contextWindowOverrides",
     "speedStats",
     "tokenUnit",
     "currency",

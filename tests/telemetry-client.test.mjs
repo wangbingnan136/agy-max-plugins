@@ -274,6 +274,54 @@ test('ContextDetails separates subagents and /btw side chats into collapsible Pl
   h.context.__agyPowertools.dispose();
 });
 
+test('custom per-model context window cap replaces the server cap in the ring and popover', async () => {
+  const h = harness();
+  h.model.textContent = 'Gemini 4 Carbon (High)';
+  const settings = { ...h.context.__agyInitialSettings, contextWindowOverrides: { 'gemini 4 carbon': 400000 } };
+  h.context.__agyNativeDefaults = settings;
+  h.context.__agyInitialSettings = settings;
+  const saved = [];
+  const host = h.context.__agyPowertoolsHost;
+  h.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    if (req.method === 'settings.get') return queueMicrotask(() => h.context.__agyPowertoolsReceive?.(req.id, { ...settings }));
+    if (req.method !== 'settings.set') return host(raw);
+    saved.push(req.payload?.settings);
+    queueMicrotask(() => h.context.__agyPowertoolsReceive?.(req.id, { ...settings, ...req.payload?.settings }));
+  };
+  vm.runInContext(busSource, h.context);
+  vm.runInContext(telemetryClientSource, h.context);
+  vm.runInContext(nativeUiSource, h.context);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const effects = [];
+  h.context.React.useEffect = fn => effects.push(fn);
+
+  const text = node => node == null || typeof node === 'boolean' ? '' : typeof node !== 'object' ? String(node) : Array.isArray(node) ? node.map(text).join(' ') : text(node.children);
+  const strip = latestStrip(h.rendered);
+  // Server says 84k / 200k = 42%; the 400k cap for this model (any effort) makes it 21%.
+  assert.match(text(find(strip, 'agy-context-ring-trigger')), /21%/);
+  assert.match(text(find(strip, 'agy-context-breakdown')), /400\.0k/);
+  const input = find(strip, 'agy-context-cap-input');
+  assert.equal(input.props.defaultValue, '400');
+  assert.equal(input.props.placeholder, '200');
+
+  const type = value => { const target = { value }; input.props.onChange({ currentTarget: target }); return target; };
+  const blur = value => { const target = type(value); input.props.onBlur({ currentTarget: target }); return target.value; };
+  // Typing and then closing the popover (unmount, no blur) still saves.
+  type('780');
+  effects.map(fn => fn()).forEach(cleanup => typeof cleanup === 'function' && cleanup());
+  assert.equal(blur('abc'), '400', 'bad input snaps back');
+  blur('1m');
+  blur('');
+  assert.deepEqual(JSON.parse(JSON.stringify(saved)), [
+    { contextWindowOverrides: { 'gemini 4 carbon': 780000 } },
+    { contextWindowOverrides: { 'gemini 4 carbon': 1000000 } },
+    { contextWindowOverrides: {} }
+  ]);
+
+  h.context.__agyPowertools.dispose();
+});
+
 async function verifyPassiveQuotaSync(legacyCore) {
   const h = harness();
   let quotaCalls = 0;

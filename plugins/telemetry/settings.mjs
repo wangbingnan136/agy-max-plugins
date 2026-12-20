@@ -1,6 +1,8 @@
 export const TELEMETRY_DEFAULTS = Object.freeze({
   overviewRange: 'weeklyQuota',
   contextRing: true,
+  // Model key -> context window cap in tokens, overriding the server-reported cap for display.
+  contextWindowOverrides: Object.freeze({}),
   speedStats: true,
   composerIndicatorTone: 'semantic',
   composerIndicatorCompact: false,
@@ -57,8 +59,13 @@ export const PLUGIN_SETTINGS = Object.freeze({
     if (key === 'cacheKeepAliveMaxSessions') return Number.isInteger(value) && value >= 1 && value <= 20;
     if (key === 'cacheHotCompactMinTokens') return value === 0 || (Number.isInteger(value) && value >= 50000 && value <= 1000000);
     if (key === 'cacheHotCompactMaxSessions') return Number.isSafeInteger(value) && value >= 0;
+    if (key === 'contextWindowOverrides') {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+      const entries = Object.entries(value);
+      return entries.length <= 128 && entries.every(([model, cap]) => model && model.length <= 120 && model !== '__proto__' && Number.isInteger(cap) && cap >= 1000 && cap <= 10000000);
+    }
     return typeof value === typeof TELEMETRY_DEFAULTS[key] && (typeof value !== 'number' || Number.isFinite(value));
   },
   // Keys that travel with a settings export and to SSH windows.
-  portable: ['overviewRange', 'contextRing', 'speedStats', 'tokenUnit', 'currency', 'composerIndicatorTone', 'composerIndicatorCompact', 'composerQuota', 'composerQuotaWindow', 'composerCachePill', 'cacheKeepAlive', 'cacheKeepAliveMinQuotaPercent', 'imageCompact', 'imageCompactMaxEdge', 'imageCompactDedupRead', 'payloadWarnMb', 'autoCompactTokens', 'progress', 'overviewQuota', 'subagentTelemetry', 'timing', 'toolDetails', 'stallHintMinutes', 'lowQuotaAlertPercent', 'errorExplain']
+  portable: ['overviewRange', 'contextRing', 'contextWindowOverrides', 'speedStats', 'tokenUnit', 'currency', 'composerIndicatorTone', 'composerIndicatorCompact', 'composerQuota', 'composerQuotaWindow', 'composerCachePill', 'cacheKeepAlive', 'cacheKeepAliveMinQuotaPercent', 'imageCompact', 'imageCompactMaxEdge', 'imageCompactDedupRead', 'payloadWarnMb', 'autoCompactTokens', 'progress', 'overviewQuota', 'subagentTelemetry', 'timing', 'toolDetails', 'stallHintMinutes', 'lowQuotaAlertPercent', 'errorExplain']
 });
