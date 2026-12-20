@@ -392,6 +392,9 @@ function handleLine(line) {
             inputTokens: r.inputTokens,
             cacheReadTokens: r.cacheReadTokens,
             outputTokens: r.outputTokens,
+            ...(r.imageOutputTokens > 0 ? { imageOutputTokens: r.imageOutputTokens } : {}),
+            ...(r.imageCount > 0 ? { imageCount: r.imageCount } : {}),
+            ...((r.imageResolution ?? r.resolution ?? r.imageSize) ? { imageResolution: r.imageResolution ?? r.resolution ?? r.imageSize } : {}),
             ...(r.accountEmail ? { accountEmail: r.accountEmail } : {})
           });
         }

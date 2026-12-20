@@ -974,7 +974,7 @@ test('remote quotaRequests returns only compact requests inside the window and s
     requests: [
       { id: 'old', model: 'gemini-4-argon', role: 'planner', timestampMs: base - 10_000, durationMs: 2000, inputTokens: 100, cacheReadTokens: 1000, outputTokens: 50, tps: 12, error: 'x', retryErrors: ['y'], conversationId: 'c-old' },
       { id: 'boundary', model: 'gemini-4-argon', timestampMs: base - 1000, durationMs: 1000, inputTokens: 200, cacheReadTokens: 0, outputTokens: 20 },
-      { id: 'new', model: 'gemini-4-hydrogen', role: 'execution', timestampMs: base + 1000, durationMs: 500, inputTokens: 300, cacheReadTokens: 4000, outputTokens: 30, accountEmail: 'a@example.com' },
+      { id: 'new', model: 'gemini-4-hydrogen', role: 'execution', timestampMs: base + 1000, durationMs: 500, inputTokens: 300, cacheReadTokens: 4000, outputTokens: 30, imageOutputTokens: 1200, imageCount: 1, imageResolution: '1k', accountEmail: 'a@example.com' },
       { id: 'no-ts', model: 'gemini-4-argon', timestampMs: null, inputTokens: 1 }
     ],
     totalRequests: 4,
@@ -998,7 +998,7 @@ test('remote quotaRequests returns only compact requests inside the window and s
     assert.equal(res.updatedAtMs, base);
     assert.deepEqual(res.requests, [
       { id: 'boundary', model: 'gemini-4-argon', timestampMs: base - 1000, durationMs: 1000, inputTokens: 200, cacheReadTokens: 0, outputTokens: 20 },
-      { id: 'new', model: 'gemini-4-hydrogen', role: 'execution', timestampMs: base + 1000, durationMs: 500, inputTokens: 300, cacheReadTokens: 4000, outputTokens: 30, accountEmail: 'a@example.com' }
+      { id: 'new', model: 'gemini-4-hydrogen', role: 'execution', timestampMs: base + 1000, durationMs: 500, inputTokens: 300, cacheReadTokens: 4000, outputTokens: 30, imageOutputTokens: 1200, imageCount: 1, imageResolution: '1k', accountEmail: 'a@example.com' }
     ]);
 
     const unchanged = await bridge.quotaRequests('homelab', { sinceMs: base, ifStamp: 'qs1' });

@@ -164,7 +164,9 @@ export function createSkillSync({
       report('connecting', 0);
       const quoted = chosen.map(name => `'${name}'`).join(' ');
       const stagePath = `d="$HOME/.gemini/config/skills"; stage="$d/.agy-sync-${randomUUID()}"`;
-      const remoteCommand = `${stagePath}; umask 077; mkdir -p "$d" && mkdir "$stage" && mkdir "$stage/new" && printf 'READY\\n' && exec tar -xf - -C "$stage/new"`;
+      // tar may exit at its end marker before the writer flushes the final padding.
+      // Read through EOF on success so SSH cannot close a still-active input pipe.
+      const remoteCommand = `${stagePath}; umask 077; mkdir -p "$d" && mkdir "$stage" && mkdir "$stage/new" && printf 'READY\\n' && tar -xf - -C "$stage/new" && cat >/dev/null`;
       const exited = (child, label) => new Promise((resolve, reject) => {
         let stderr = '';
         child.stderr?.setEncoding?.('utf8');
