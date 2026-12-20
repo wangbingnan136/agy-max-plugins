@@ -218,13 +218,24 @@
 
     const themeCatalog = () => [
       ['native', translate('原生跟随', 'Native', 'ネイティブ', '原生跟隨'), translate('恢复客户端系统默认外观', 'Follow client default appearance', 'クライアント標準の外観', '恢復用戶端系統預設外觀')],
-      ['aurora', translate('极光琉璃', 'Aurora Glass', 'オーロラガラス', '極光琉璃'), translate('北极冷翠光幕与冰川暗夜', 'Nordic emerald curtains over dark fjords', '極夜の氷河とエメラルド極光', '北極冷翠光幕與冰川暗夜')],
-      ['vesper', translate('黑金暮影', 'Vesper Gold', 'ヴェスパー金黒', '黑金暮影'), translate('拉丝黑曜碳纤与香槟流金', 'Brushed onyx carbon and champagne gold', '黒曜カーボンとシャンパンゴールド', '拉絲黑曜碳纖與香檳流金')],
-      ['kanagawa', translate('神奈川浪', 'Kanagawa Wave', '神奈川沖浪裏', '神奈川浪'), translate('浮世绘群青暗海与樱珊瑚', 'Ukiyo-e indigo sea and sakura coral', '浮世絵の群青と桜コーラル', '浮世繪群青暗海與櫻珊瑚')],
-      ['everforest', translate('苍松雾林', 'Everforest Mist', 'エバーフォレスト', '蒼松霧林'), translate('山岚松针柔绿与护眼宣纸', 'Misty pine sage and warm washi paper', '朝霧の松林と目に優しい和紙', '山嵐松針柔綠與護眼宣紙')]
+      ['obsidian', translate('黑曜冷晶', 'Obsidian Prism', 'オブシディアン', '黑曜冷晶'), translate('深空黑曜与白昼冷晶双模经典', 'Deep obsidian dark and cool crystal daylight', '深空オブシディアンと白昼クリスタル', '深空黑曜與白晝冷晶雙模經典')],
+      ['warm', translate('暖炭画册', 'Warm Alabaster', 'ウォーム画集', '暖炭畫冊'), translate('低蓝光暖炭玄岩与暖白宣纸', 'Low-blue warm charcoal and alabaster paper', '低ブルーライト暖炭と暖白紙', '低藍光暖炭玄岩與暖白宣紙')],
+      ['terracotta', translate('素烧陶土', 'Borealis Terracotta', 'テラコッタ陶', '素燒陶土'), translate('暖陶米瓷与暗釉暖红陶瓷画室', 'Warm bisque terracotta ceramic studio', '素焼きテラコッタの陶器スタジオ', '暖陶米瓷與暗釉暖紅陶瓷畫室')],
+      ['porcelain', translate('素白青瓷', 'Borealis Porcelain', '白磁セラドン', '素白青瓷'), translate('淡雾青瓷与墨玉温润低疲劳配色', 'Calm celadon porcelain and jade slate', '淡霧の青磁と墨玉の穏やかな配色', '淡霧青瓷與墨玉溫潤低疲勞配色')],
+      ['lilac', translate('丁香薄荷', 'Borealis Lilac Mint', 'ライラックミント', '丁香薄荷'), translate('浅紫丁香与薄荷清翠双色碰撞', 'Soft lilac ceramic paired with fresh mint', '淡いライラックと爽やかなミント', '淺紫丁香與薄荷清翠雙色碰撞')],
+      ['deepnight', translate('深海静夜', 'Borealis Deep Night', 'ディープナイト', '深海靜夜'), translate('晴海微蓝与深海石墨澄净视野', 'Crisp marine daylight and deep graphite night', '澄んだ海色と深海グラファイト', '晴海微藍與深海石墨澄淨視野')]
     ];
 
-    function renderThemeSceneSvg(key) {
+    const STAGE_COVERS = {
+      obsidian: { light: ['#F1F5FB', '#E2ECF8', '#2563EB', '#7C3AED'], dark: ['#0B0D13', '#151B28', '#669DF6', '#9B72CB'] },
+      warm: { light: ['#F5F1E8', '#E9E1D3', '#C25934', '#D97706'], dark: ['#121110', '#1E1B18', '#D97757', '#F0A37E'] },
+      terracotta: { light: ['#F5EAE0', '#EBD5C2', '#C25E28', '#E6915C'], dark: ['#1A1412', '#281E1A', '#E6915C', '#F5B88F'] },
+      porcelain: { light: ['#EAF4F0', '#D7EBE4', '#1D836B', '#5EC4A6'], dark: ['#101816', '#1B2824', '#5EC4A6', '#9BE2CD'] },
+      lilac: { light: ['#F1ECF9', '#E3DAF5', '#7350C4', '#1DA9A0'], dark: ['#161220', '#241D33', '#A98EF5', '#4ECDC4'] },
+      deepnight: { light: ['#EAF1F8', '#D8E6F4', '#2B76A8', '#4FC3E8'], dark: ['#0E141E', '#192334', '#4FC3E8', '#9EE0F8'] }
+    };
+
+    function renderThemeSceneSvg(key, darkMode = true) {
       const svgProps = { className: 'pt-theme-art', viewBox: '0 0 220 96', preserveAspectRatio: 'xMidYMid slice', 'aria-hidden': true };
       if (key === 'native') {
         return h('svg', svgProps,
@@ -236,39 +247,17 @@
           h('rect', { width: 220, height: 96, fill: 'url(#pt-tg-native)' }),
           h('circle', { cx: 48, cy: 24, r: 28, fill: '#3B82F6', opacity: 0.22 }));
       }
-      if (key === 'aurora') {
+      const cover = STAGE_COVERS[key];
+      if (cover) {
+        const [bg0, bg1, orb1, orb2] = darkMode ? cover.dark : cover.light;
+        const gradId = `pt-tg-${key}-${darkMode ? 'd' : 'l'}`;
         return h('svg', svgProps,
-          h('defs', null, h('linearGradient', { id: 'pt-tg-aurora', x1: '0', y1: '0', x2: '1', y2: '0' },
-            h('stop', { offset: '0%', stopColor: '#2DD4BF', stopOpacity: 0.78 }),
-            h('stop', { offset: '50%', stopColor: '#38BDF8', stopOpacity: 0.55 }),
-            h('stop', { offset: '100%', stopColor: '#818CF8', stopOpacity: 0.78 }))),
-          h('rect', { width: 220, height: 96, fill: '#060D18' }),
-          h('path', { d: 'M-10 42 C40 6, 95 56, 150 18 C182 -2, 205 24, 230 12 L230 58 C185 42, 135 68, 80 42 Z', fill: 'url(#pt-tg-aurora)' }),
-          h('polygon', { points: '0,96 28,58 58,82 94,48 136,84 174,56 220,96', fill: '#050911' }));
-      }
-      if (key === 'vesper') {
-        return h('svg', svgProps,
-          h('defs', null, h('radialGradient', { id: 'pt-tg-vesper', cx: '32%', cy: '22%', r: '75%' },
-            h('stop', { offset: '0%', stopColor: '#EEB678', stopOpacity: 0.58 }),
-            h('stop', { offset: '50%', stopColor: '#784717', stopOpacity: 0.22 }),
-            h('stop', { offset: '100%', stopColor: '#0A0A0A' }))),
-          h('rect', { width: 220, height: 96, fill: 'url(#pt-tg-vesper)' }),
-          h('circle', { cx: 66, cy: 28, r: 24, fill: 'none', stroke: '#EEB678', strokeWidth: 1.2, opacity: 0.68 }));
-      }
-      if (key === 'kanagawa') {
-        return h('svg', svgProps,
-          h('rect', { width: 220, height: 96, fill: '#16161D' }),
-          h('circle', { cx: 56, cy: 25, r: 14, fill: '#DCD7BA', opacity: 0.88 }),
-          h('polygon', { points: '88,72 132,30 176,72', fill: '#2A2A37' }),
-          h('polygon', { points: '120,41 132,30 144,41', fill: '#DCD7BA', opacity: 0.85 }),
-          h('path', { d: 'M0 62 Q42 44 84 62 T168 60 T220 56 L220 96 L0 96 Z', fill: '#2D4F67' }));
-      }
-      if (key === 'everforest') {
-        return h('svg', svgProps,
-          h('rect', { width: 220, height: 96, fill: '#354247' }),
-          h('circle', { cx: 156, cy: 22, r: 15, fill: '#D3C6AA', opacity: 0.38 }),
-          h('polygon', { points: '0,72 38,38 78,66 122,34 168,64 220,40 220,96 0,96', fill: '#2E383C' }),
-          h('polygon', { points: '0,82 48,54 96,76 146,50 192,74 220,58 220,96 0,96', fill: '#1E2326' }));
+          h('defs', null, h('linearGradient', { id: gradId, x1: '0', y1: '0', x2: '1', y2: '1' },
+            h('stop', { offset: '0%', stopColor: bg0 }),
+            h('stop', { offset: '100%', stopColor: bg1 }))),
+          h('rect', { width: 220, height: 96, fill: `url(#${gradId})` }),
+          h('circle', { cx: 52, cy: 18, r: 46, fill: orb1, opacity: darkMode ? 0.24 : 0.18 }),
+          h('circle', { cx: 178, cy: 22, r: 38, fill: orb2, opacity: darkMode ? 0.18 : 0.14 }));
       }
       return h('svg', svgProps,
         h('defs', null, h('linearGradient', { id: 'pt-tg-custom', x1: '0', y1: '0', x2: '1', y2: '1' },
@@ -312,10 +301,14 @@
       }, []);
 
       const applyThemeKey = key => {
+        const lightPresetPatch = key === 'obsidian'
+          ? { lightThemePreset: 'crystal' }
+          : (key === 'warm' ? { lightThemePreset: 'alabaster' } : {});
         void env?.change?.({
           ...PRESETS.native,
           userBubbleTint: false,
           themePalette: key,
+          ...lightPresetPatch,
           composerRestyle: key !== 'native'
         });
       };
@@ -376,15 +369,33 @@
       const wpPosY = Math.min(100, Math.max(0, Number(opts.wallpaperPosY ?? 50)));
       const effectiveContain = wpFit !== 'cover';
 
+      const hostIsDark = typeof document === 'undefined'
+        ? true
+        : (Boolean(document.documentElement?.classList?.contains?.('dark'))
+          || (!document.documentElement?.classList?.contains?.('light')
+            && !document.documentElement?.classList?.contains?.('theme-light')
+            && !document.body?.classList?.contains?.('light')
+            && !document.body?.classList?.contains?.('theme-light')));
+
       const cards = [
         ...themeCatalog().map(([key, name, sub]) => {
           const pal = swatches[key] || {};
           const [lightBg, darkBg] = pal['--background'] || ['#F8FAFC', '#13161C'];
-          const [, darkSb] = pal['--sidebar'] || ['#F1F5F9', '#0D1015'];
-          const [, darkCard] = pal['--card'] || ['#FFFFFF', '#1B1F27'];
-          const [, darkFg] = pal['--foreground'] || ['#0F172A', '#F1F5F9'];
-          const [, darkAccent] = pal['--primary'] || ['#2563EB', '#3B82F6'];
-          const [, darkAura] = atmospheres[key] || [darkAccent, darkAccent];
+          const [lightSb, darkSb] = pal['--sidebar'] || ['#F1F5F9', '#0D1015'];
+          const [lightCard, darkCard] = pal['--card'] || ['#FFFFFF', '#1B1F27'];
+          const [lightFg, darkFg] = pal['--foreground'] || ['#0F172A', '#F1F5F9'];
+          const [lightAccent, darkAccent] = pal['--primary'] || ['#2563EB', '#3B82F6'];
+          const [lightAura, darkAura] = atmospheres[key] || [lightAccent, darkAccent];
+          const useLightMini = !hostIsDark;
+          const miniBg = useLightMini ? lightBg : darkBg;
+          const miniSb = useLightMini ? lightSb : darkSb;
+          const miniCard = useLightMini ? lightCard : darkCard;
+          const miniFg = useLightMini ? lightFg : darkFg;
+          const miniAccent = useLightMini ? lightAccent : darkAccent;
+          const miniMain = `color-mix(in srgb,${miniBg} 90%,transparent)`;
+          const dot1 = useLightMini ? lightSb : darkBg;
+          const dot2 = useLightMini ? lightAccent : darkAccent;
+          const dot3 = useLightMini ? lightAura : darkAura;
           const isAct = current === key;
           return h('button', {
             key,
@@ -395,16 +406,16 @@
             onClick: () => applyThemeKey(key)
           },
           h('span', { className: 'pt-theme-stage', 'aria-hidden': true },
-            renderThemeSceneSvg(key),
+            renderThemeSceneSvg(key, !useLightMini),
             h('span', { className: 'pt-theme-mode-pill' },
               h('span', { className: 'pt-theme-mode-dot', style: { background: lightBg } }),
               h('span', { className: 'pt-theme-mode-dot', style: { background: darkBg } })),
-            h('span', { className: 'pt-theme-mini-win', style: { '--mc-accent': darkAccent, '--mc-card': darkCard, '--mc-fg': darkFg } },
-              h('span', { className: 'pt-theme-mini-sb', style: { background: darkSb, color: darkFg } },
+            h('span', { className: 'pt-theme-mini-win', style: { '--mc-accent': miniAccent, '--mc-card': miniCard, '--mc-fg': miniFg } },
+              h('span', { className: 'pt-theme-mini-sb', style: { background: miniSb, color: miniFg } },
                 h('span', { className: 'pt-theme-mini-dots' }, h('i'), h('i'), h('i')),
                 h('span', { className: 'pt-theme-mini-sbar', 'data-sel': 'true' }),
                 h('span', { className: 'pt-theme-mini-sbar' })),
-              h('span', { className: 'pt-theme-mini-main', style: { background: `color-mix(in srgb,${darkBg} 78%,transparent)` } },
+              h('span', { className: 'pt-theme-mini-main', style: { background: miniMain } },
                 h('span', { className: 'pt-theme-mini-bubble' }),
                 h('span', { className: 'pt-theme-mini-lines' }, h('i'), h('i')),
                 h('span', { className: 'pt-theme-mini-comp' }, h('i', { className: 'pt-theme-mini-send' }))))),
@@ -414,9 +425,9 @@
               isAct
                 ? h('span', { className: 'pt-theme-check', 'aria-hidden': true }, '✓')
                 : h('span', { className: 'pt-theme-dots', 'aria-hidden': true },
-                    h('i', { style: { background: darkBg } }),
-                    h('i', { style: { background: darkAccent } }),
-                    h('i', { style: { background: darkAura } }))),
+                    h('i', { style: { background: dot1 } }),
+                    h('i', { style: { background: dot2 } }),
+                    h('i', { style: { background: dot3 } }))),
             h('span', { className: 'pt-theme-sub' }, sub)));
         }),
         (() => {

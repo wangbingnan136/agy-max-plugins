@@ -40,6 +40,11 @@
     if(!looseRows.length||!folderBlocks.length)return items;
     return [...items.slice(0,startIdx+1),...looseRows,...folderBlocks,...items.slice(endIdx)];
   }
+  function dropEmptyPinnedSpacer(items){
+    if(!Array.isArray(items)||items.length<2)return items;
+    const dropIdx=items.findIndex((it,i)=>it?.type==='spacer'&&it.id==='spacer-section-pinned'&&items[i-1]?.type==='section-header'&&items[i-1].id==='section-pinned');
+    return dropIdx<0?items:[...items.slice(0,dropIdx),...items.slice(dropIdx+1)];
+  }
   // Antigravity's redesigned sidebar drops projects with no conversations, so a new project stays hidden until its first chat.
   const keptEmptyGroups=new WeakMap();
   function keepEmptyProjectGroups(args){
@@ -385,7 +390,7 @@
       }
       forceOpened=outOpen;
     }
-    return forceOpened;
+    return dropEmptyPinnedSpacer(forceOpened);
   },{order:10,id:'workspace-nav.sidebar-items',enabled:()=>sidebarProjectLimit!==0||sidebarProjectPinEnabled||sidebarDrawersEnabled||sidebarCollapsedProjects.size>0||sidebarExpandedProjects.size>0||sidebarForceExpandAll});
   const offSidebarCollapse = kit.onSidebarItems((items,args)=>{
     if(!kit.isEnabled()||!args?.archivedOnly&&sidebarCollapsedProjects.size===0||!Array.isArray(items))return items;

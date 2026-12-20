@@ -853,6 +853,22 @@ test('sidebar bell switches to most recent running session, toggles Priority vie
   max20Btn.props.onClick();
   assert.equal(renderFocus().children[1].children[0].length, 12);
 
+  // Clicking Priority header collapses/expands the list, closes its options menu, and persists to localStorage
+  const collapseBtn = renderFocus().children[0].children[0];
+  assert.equal(collapseBtn.props['data-testid'], 'agy-priority-collapse-btn');
+  assert.equal(collapseBtn.props['aria-expanded'], 'true');
+  collapseBtn.props.onClick({ preventDefault() {}, stopPropagation() {} });
+  const collapsedPanel = renderFocus();
+  assert.equal(collapsedPanel.props['data-collapsed'], 'true');
+  assert.equal(collapsedPanel.children[0].children[0].props['aria-expanded'], 'false');
+  assert.equal(collapsedPanel.children[0].children[2], false);
+  assert.equal(collapsedPanel.children[1], false);
+  collapsedPanel.children[0].children[0].props.onClick({ preventDefault() {}, stopPropagation() {} });
+  const expandedPanel = renderFocus();
+  assert.equal(expandedPanel.props['data-collapsed'], 'false');
+  assert.equal(expandedPanel.children[0].children[0].props['aria-expanded'], 'true');
+  assert.equal(expandedPanel.children[1].props['data-testid'], 'agy-priority-list');
+
   // Cmd+Opt+F triggers Session Search unless inside .xterm terminal
   const keyHandlers = p.callbacks.get('keydown') || [];
   let prevented = false;

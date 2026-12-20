@@ -23,7 +23,7 @@ test('legacy theme choices survive upgrades, settings imports and module snapsho
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const file = join(directory, 'settings.json');
   const store = createSettingsStore(directory);
-  for (const [legacy, current] of Object.entries({ obsidian: 'kanagawa', warm: 'vesper', codex: 'vesper', claude: 'vesper' })) {
+  for (const [legacy, current] of Object.entries({ codex: 'warm', claude: 'warm', vesper: 'warm', aurora: 'obsidian', kanagawa: 'deepnight', everforest: 'porcelain', snowfall: 'obsidian', frostmist: 'porcelain', alpinesnow: 'deepnight', winternight: 'deepnight' })) {
     writeFileSync(file, JSON.stringify({ themePalette: legacy }));
     assert.equal(store.get().themePalette, current);
     assert.equal(importSanitizedSettings({ themePalette: legacy }).themePalette, current);
@@ -272,7 +272,7 @@ test('new settings keys validate enums and booleans and reject invalid inputs', 
 
     // Valid enums and discrete numeric options
     const validEnumSamples = {
-      themePalette: ['native', 'aurora', 'vesper', 'kanagawa', 'everforest', 'custom'],
+      themePalette: ['native', 'obsidian', 'warm', 'terracotta', 'porcelain', 'lilac', 'deepnight', 'custom'],
       wallpaperSwatch: [0, 1, 2],
       wallpaperFit: ['auto', 'contain', 'cover'],
       lightThemePreset: ['crystal', 'alabaster'],
@@ -352,7 +352,7 @@ test('new settings keys validate enums and booleans and reject invalid inputs', 
 test('exportSanitizedSettings and importSanitizedSettings strip secrets cleanly', () => {
   const current = {
     ...DEFAULT_SETTINGS,
-    themePalette: 'aurora'
+    themePalette: 'obsidian'
   };
   const bundle = exportSanitizedSettings(current, {
     apiKey: 'sk-top-secret',

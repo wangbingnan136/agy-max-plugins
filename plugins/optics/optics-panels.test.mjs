@@ -81,8 +81,8 @@ function createHarness(initialOptions = {}) {
     __agyToZhTw: s => s,
     __agyOpticsScenePresets: Object.freeze({
       native: Object.freeze({ themePalette: 'native', motionLevel: 'off' }),
-      ultra: Object.freeze({ themePalette: 'aurora', motionLevel: 'ultra', contextStyle: 'vial' }),
-      focus: Object.freeze({ themePalette: 'everforest', motionLevel: 'subtle' }),
+      ultra: Object.freeze({ themePalette: 'obsidian', motionLevel: 'ultra', contextStyle: 'vial' }),
+      focus: Object.freeze({ themePalette: 'warm', motionLevel: 'subtle' }),
       eco: Object.freeze({ motionLevel: 'off', ambientIntensity: 0 })
     }),
     __agyModuleBus: {
@@ -133,9 +133,23 @@ test('optics plugin registers the settings drawer and renders theme and optics c
   const settings = harness.registrations.settings.spec;
   assert.equal(settings.groups[0].id, 'main');
   const tree = harness.render(() => settings.groups[0].render({}, harness.settingsCtx));
-  for (const key of ['native', 'aurora', 'vesper', 'kanagawa', 'everforest', 'custom']) {
+  for (const key of ['native', 'obsidian', 'warm', 'terracotta', 'porcelain', 'lilac', 'deepnight', 'custom']) {
     assert.ok(harness.findByTestId(tree, `agy-theme-${key}`), `Missing theme card ${key}`);
   }
+  for (const removed of ['aurora', 'kanagawa', 'everforest', 'vesper', 'snowfall', 'frostmist', 'alpinesnow', 'winternight']) {
+    assert.equal(harness.findByTestId(tree, `agy-theme-${removed}`), null, `Removed theme card ${removed} must not render`);
+  }
+  harness.findByTestId(tree, 'agy-theme-obsidian').props.onClick();
+  assert.equal(harness.getOptions().themePalette, 'obsidian');
+  assert.equal(harness.getOptions().lightThemePreset, 'crystal');
+  assert.equal(harness.getOptions().composerRestyle, true);
+  harness.findByTestId(tree, 'agy-theme-warm').props.onClick();
+  assert.equal(harness.getOptions().themePalette, 'warm');
+  assert.equal(harness.getOptions().lightThemePreset, 'alabaster');
+  assert.equal(harness.getOptions().composerRestyle, true);
+  harness.findByTestId(tree, 'agy-theme-terracotta').props.onClick();
+  assert.equal(harness.getOptions().themePalette, 'terracotta');
+  assert.equal(harness.getOptions().composerRestyle, true);
   assert.ok(harness.findByTestId(tree, 'agy-custom-wallpaper-panel'));
 
   const panels = harness.makePanels();
@@ -227,12 +241,12 @@ test('real scene presets ship frozen with prism-optics.js and apply through the 
     const store = createSettingsStore(dir);
     store.set({ language: 'ja', multiAccount: true });
     const ultra = store.set({ ...presets.ultra });
-    assert.equal(ultra.themePalette, 'aurora');
+    assert.equal(ultra.themePalette, 'obsidian');
     assert.equal(ultra.motionLevel, 'ultra');
     assert.equal(ultra.contextStyle, 'vial');
     assert.equal(ultra.mascotMode, 'pack');
     const focus = store.set({ ...presets.focus });
-    assert.equal(focus.themePalette, 'everforest');
+    assert.equal(focus.themePalette, 'warm');
     assert.equal(focus.codeBlockFold, true);
     assert.equal(focus.inlineStepDiff, true);
     const native = store.set({ ...presets.native });
@@ -240,8 +254,154 @@ test('real scene presets ship frozen with prism-optics.js and apply through the 
     assert.equal(native.motionLevel, 'off');
     assert.equal(native.language, 'ja');
     assert.equal(native.multiAccount, true);
+    for (const key of ['obsidian', 'warm', 'terracotta', 'porcelain', 'lilac', 'deepnight']) {
+      assert.equal(store.set({ themePalette: key }).themePalette, key);
+      assert.ok(ctx.__agyOpticsHelpers.themeSwatches[key], `themeSwatches metadata for ${key}`);
+    }
+    assert.equal(ctx.__agyOpticsHelpers.themeSwatches.obsidian['--background'][0], '#F4F7FB');
+    assert.equal(ctx.__agyOpticsHelpers.themeSwatches.obsidian['--background'][1], '#0E0E11');
+    assert.equal(ctx.__agyOpticsHelpers.themeSwatches.terracotta['--background'][1], '#1C1816');
+    assert.equal(ctx.__agyOpticsHelpers.themeSwatches.lilac['--primary'][1], '#A98EF5');
   } finally {
     for (const off of unregister) off();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('prism-optics emits Scheme A light/dark 3-pane inset CSS, unified sidebar headers, and Obsidian Prism / Borealis polish', () => {
+  const prismSource = readFileSync(new URL('./prism-optics.js', import.meta.url), 'utf8');
+  const makeEnv = isDark => {
+    const styles = [];
+    const attrs = new Map();
+    const doc = {
+      documentElement: {
+        className: isDark ? 'dark' : 'light',
+        classList: { contains: cls => cls === (isDark ? 'dark' : 'light') },
+        style: { setProperty() {}, removeProperty() {}, getPropertyValue: () => '' },
+        setAttribute(k, v) { attrs.set(k, v); },
+        getAttribute(k) { return attrs.get(k) ?? null; },
+        removeAttribute(k) { attrs.delete(k); }
+      },
+      body: { className: '', classList: { contains: () => false }, appendChild() {}, prepend() {} },
+      head: { appendChild(el) { styles.push(el); }, append(el) { styles.push(el); } },
+      createElement(tag) { return { tagName: tag.toUpperCase(), dataset: {}, style: {}, textContent: '', setAttribute() {}, getAttribute() { return null; }, appendChild() {}, remove() {} }; },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      addEventListener() {},
+      removeEventListener() {}
+    };
+    const ctx = vm.createContext({
+      document: doc,
+      window: { addEventListener() {}, removeEventListener() {} },
+      setTimeout,
+      clearTimeout
+    });
+    vm.runInContext(prismSource, ctx);
+    return { ctx, doc, styles };
+  };
+
+  for (const [isDark, expectedShell, expectedCanvas] of [[false, '#E9EDF3', '#FFFFFF'], [true, '#0C0E13', '#151821']]) {
+    const { ctx, doc, styles } = makeEnv(isDark);
+    const inst = ctx.__agyCreateOptics({ document: doc, window: {}, options: () => ({ enabled: true, themePalette: 'native' }) });
+    const css = styles.map(s => s.textContent).join('\n');
+    assert.ok(css.includes(`--shell-canvas:${expectedShell}`), `native ${isDark ? 'dark' : 'light'} shell tone`);
+    assert.ok(css.includes(`[data-testid="conversation-view"]{background-color:${expectedCanvas}`), `native ${isDark ? 'dark' : 'light'} floating sheet`);
+    assert.ok(css.includes('.agy-priority-head') && css.includes('.agy-ssh-sec-head') && css.includes('[data-testid="pinned-section-header"]'), 'unified 4-section sidebar header rules');
+    assert.ok(css.includes('font-size:14px!important;font-weight:400!important'), 'sidebar headers match native nav 14px/400 typography');
+    assert.ok(css.includes('[data-testid="pinned-section-header"]{margin:0!important;height:36px!important;min-height:36px!important;padding:0 10px 0 8px!important;border-top:0!important'), 'pinned header matches 36px native nav rhythm and x=8 icon column');
+    assert.ok(css.includes('[data-testid="section-header"]{margin:0!important;height:36px!important;min-height:36px!important;padding:0 10px 0 2px!important;border-top:0!important'), 'projects header matches 36px native nav rhythm and x=8 icon column');
+    assert.ok(css.includes('.agy-priority-head-label::before') && css.includes('.agy-ssh-sec-title>span:first-child::before') && css.includes('[data-agy-sec-icon="pinned"]::before') && css.includes('[data-agy-sec-icon="projects"]::before'), 'all 4 sidebar section headers render matching 16px leading icons');
+    assert.ok(css.includes('.agy-priority-list{padding-left:18px!important') && css.includes('[data-agy-proj-indent="1"]:not(.pl-5){padding-left:25px!important') && css.includes('[data-agy-pinned-indent="btw"]:not([data-agy-btw-folder-child="1"]):not(.pl-5){padding-left:7px!important'), 'Priority items, Pinned items, and Projects rows align under header first character');
+    inst.sync({ enabled: true, themePalette: 'obsidian', ambientIntensity: 70 });
+    assert.equal(doc.documentElement.getAttribute('data-agy-optics-family'), 'classic');
+    const obsidianCss = styles.at(-1).textContent;
+    assert.ok(obsidianCss.includes('--onyx-frame:var(--sidebar)'), 'bridges Antigravity native surface tokens');
+    assert.ok(obsidianCss.includes('--syntax-keyword:'), 'injects calibrated code syntax palette');
+    inst.sync({ enabled: true, themePalette: 'terracotta', ambientIntensity: 70 });
+    assert.equal(doc.documentElement.getAttribute('data-agy-optics-family'), 'ceramic');
+    const ceramicCss = styles.at(-1).textContent;
+    assert.ok(ceramicCss.includes('border:1px solid transparent!important;border-radius:14px!important'), 'Borealis ceramic themes use matte borderless inset sheets');
+    assert.equal(ceramicCss.includes('background-image:radial-gradient(88% 36%'), false, 'Borealis ceramic themes stay calm without canvas radial wash');
+    inst.dispose();
+  }
+
+  // Verify uniform header DOM tagging (Pinned/Projects leaf icons + nav/list seam collapse + clean dispose)
+  const makeNode = (tag, initAttrs = {}, text = '') => {
+    const map = new Map(Object.entries(initAttrs));
+    const node = {
+      tagName: tag.toUpperCase(),
+      textContent: text,
+      isConnected: true,
+      parentElement: null,
+      children: [],
+      setAttribute(k, v) { map.set(k, String(v)); },
+      getAttribute(k) { return map.has(k) ? map.get(k) : null; },
+      hasAttribute(k) { return map.has(k); },
+      removeAttribute(k) { map.delete(k); },
+      matches(sel) {
+        const tid = map.get('data-testid');
+        return Boolean(tid && sel.includes(`[data-testid="${tid}"]`));
+      },
+      closest() { return null; },
+      querySelector(sel) {
+        if (sel.includes('h2')) return this.children.find(c => c.tagName === 'H2') || null;
+        if (sel === 'svg') return this.children.find(c => c.tagName === 'SVG') || null;
+        if (sel.includes('pinned-section-header')) return this.children.find(c => ['pinned-section-header', 'section-header'].includes(c.getAttribute('data-testid'))) || null;
+        if (sel === '[data-sidebar-row-id]') return this.children.find(c => c.hasAttribute('data-sidebar-row-id')) || null;
+        return null;
+      },
+      querySelectorAll(sel) {
+        if (sel === 'span') return this.children.filter(c => c.tagName === 'SPAN');
+        if (sel === 'button') return this.children.filter(c => c.tagName === 'BUTTON');
+        return [];
+      }
+    };
+    return node;
+  };
+  const link = (parent, child) => { child.parentElement = parent; parent.children.push(child); return child; };
+  const aside = makeNode('aside');
+  const navHost = link(aside, makeNode('div'));
+  const navItems = link(navHost, makeNode('div', { 'data-testid': 'sidebar-navigation-items' }));
+  const emptyDivider = link(aside, makeNode('div', {}, ''));
+  const listHost = link(aside, makeNode('div'));
+  const convList = link(listHost, makeNode('div', { 'data-testid': 'conversation-list-sidebar' }));
+  const pinHdr = link(convList, makeNode('div', { 'data-testid': 'pinned-section-header' }));
+  const pinSpan = link(pinHdr, makeNode('span', {}, '置顶'));
+  const pinnedRow = link(convList, makeNode('div', { 'data-sidebar-row-id': 'p1__pinned', 'data-sidebar-section-id': 'pinned' }));
+  const projHdr = link(convList, makeNode('div', { 'data-testid': 'section-header', 'data-section-id': 'main-section-header' }));
+  const projBtn = link(projHdr, makeNode('button', {}, '项目'));
+  link(projBtn, makeNode('svg'));
+  const projFolderRow = link(convList, makeNode('div', { style: 'transform: translateY(72px)' }));
+  const projChatRow = link(convList, makeNode('div', { 'data-sidebar-row-id': 'c1', 'data-sidebar-section-id': 'proj-1', style: 'transform: translateY(108px)' }));
+  const statusHdr = link(convList, makeNode('div', { 'data-testid': 'section-header', 'data-section-id': 'status-running', 'data-title': 'Running', style: 'transform: translateY(144px)' }));
+  const statusSpan = link(statusHdr, makeNode('span', {}, 'Running'));
+  const { ctx, doc } = makeEnv(false);
+  doc.querySelector = sel => sel === '[data-testid="sidebar-navigation-items"]' ? navItems : sel === '[data-testid="conversation-list-sidebar"]' ? convList : null;
+  doc.querySelectorAll = sel => sel.includes('pinned-section-header') ? [pinHdr, projHdr, statusHdr] : [];
+  const domInst = ctx.__agyCreateOptics({ document: doc, window: {}, options: () => ({ enabled: true, themePalette: 'obsidian' }) });
+  assert.equal(pinSpan.getAttribute('data-agy-sec-icon'), 'pinned');
+  assert.equal(projBtn.getAttribute('data-agy-sec-icon'), 'projects');
+  assert.equal(projBtn.getAttribute('data-agy-sec-icon-btn'), '1');
+  assert.equal(statusSpan.getAttribute('data-agy-sec-icon'), null);
+  assert.equal(pinnedRow.getAttribute('data-agy-proj-indent'), null);
+  assert.equal(pinnedRow.getAttribute('data-agy-pinned-indent'), '1');
+  assert.equal(projHdr.getAttribute('data-agy-proj-indent'), null);
+  assert.equal(projFolderRow.getAttribute('data-agy-proj-indent'), '1');
+  assert.equal(projChatRow.getAttribute('data-agy-proj-indent'), '1');
+  pinnedRow.setAttribute('data-agy-btw-gutter', '1');
+  domInst.sync({ enabled: true, themePalette: 'snowfall' });
+  assert.equal(pinnedRow.getAttribute('data-agy-pinned-indent'), 'btw');
+  assert.equal(navHost.getAttribute('data-agy-uniform-nav-host'), '1');
+  assert.equal(listHost.getAttribute('data-agy-uniform-list-host'), '1');
+  assert.equal(convList.getAttribute('data-agy-uniform-list-host'), '1');
+  assert.equal(emptyDivider.getAttribute('data-agy-uniform-sep'), '1');
+  domInst.dispose();
+  assert.equal(pinSpan.getAttribute('data-agy-sec-icon'), null);
+  assert.equal(projBtn.getAttribute('data-agy-sec-icon'), null);
+  assert.equal(projBtn.getAttribute('data-agy-sec-icon-btn'), null);
+  assert.equal(pinnedRow.getAttribute('data-agy-pinned-indent'), null);
+  assert.equal(projFolderRow.getAttribute('data-agy-proj-indent'), null);
+  assert.equal(projChatRow.getAttribute('data-agy-proj-indent'), null);
+  assert.equal(navHost.getAttribute('data-agy-uniform-nav-host'), null);
+  assert.equal(emptyDivider.getAttribute('data-agy-uniform-sep'), null);
 });

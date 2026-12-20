@@ -1,6 +1,6 @@
 {
   "id": "optics",
-  "version": "3.0.2",
+  "version": "3.0.3",
   "coreApi": 4,
   "order": 50,
   "defaultInstalled": false,
@@ -11,9 +11,9 @@
     "en": "Themes"
   },
   "description": {
-    "zh-CN": "4 款精选深浅双模高定主题与自定义高清壁纸引擎，支持智能图片取色并一键换装全局毛玻璃外观。",
-    "zh-TW": "4 款精選深淺雙模高定主題與自訂高清壁紙引擎，支援智慧圖片取色並一鍵換裝全域毛玻璃外觀。",
-    "en": "Curated light/dark adaptive themes and custom HD wallpaper engine with automatic palette extraction."
+    "zh-CN": "6 套精选 Obsidian Prism 与 Borealis 深浅双模主题与自定义高清壁纸引擎，支持智能图片取色并一键换装全局外观。",
+    "zh-TW": "6 套精選 Obsidian Prism 與 Borealis 深淺雙模主題與自訂高清壁紙引擎，支援智慧圖片取色並一鍵換裝全域外觀。",
+    "en": "6 curated Obsidian Prism & Borealis adaptive light/dark themes plus custom HD wallpaper engine with automatic palette extraction."
   },
   "serverEntry": "./service.mjs",
   "settingsSchema": "./settings.mjs",
