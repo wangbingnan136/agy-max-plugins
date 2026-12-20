@@ -694,3 +694,19 @@ test('model matrix reads the enabled short-window bucket, separates Helium from 
   assert.ok(!output.includes('<strong>27%</strong>'));
   ctrl.dispose();
 });
+
+test('model search highlights external and orchestrator choices as well as element cells', () => {
+  const h = createClientHarness();
+  const ctrl = h.ctx.__agyPeriodicModels;
+  ctrl.open(h.triggerEl);
+  const host = h.elementsById.get('agy-periodic-models-host');
+  const pills = ['claude opus 5.5','orchestrator (carbon)'].map(name => ({ dataset: {}, getAttribute: () => name }));
+  host.querySelectorAll = sel => sel === '.agy-pm-fpill' ? pills : [];
+  for (const value of ['Opus','Carbon','']) {
+    for (const fn of host.listeners.get('input')) {
+      fn({ target: { getAttribute: key => key === 'data-pm-search' ? 'true' : null, value } });
+    }
+    assert.deepEqual(pills.map(p => p.dataset.dim), [String(value === 'Carbon'),String(value === 'Opus')]);
+  }
+  ctrl.dispose();
+});

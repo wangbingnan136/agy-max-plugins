@@ -42,7 +42,7 @@
 
 .agy-pm-cell{position:relative;border-radius:9px;border:1px solid var(--pm-cell-border);background:var(--pm-cell);padding:5px 6px;display:flex;flex-direction:column;justify-content:space-between;text-align:left;color:var(--pm-sub);user-select:none;transition:opacity 160ms ease,transform 150ms cubic-bezier(.22,1,.36,1),border-color 150ms ease,box-shadow 170ms ease,background-color 150ms ease}
 .agy-pm-cell[data-col-lit="true"]{background:var(--pm-cell-hover)}
-.agy-pm-cell[data-dim="true"]{opacity:.20}
+.agy-pm-cell[data-dim="true"],.agy-pm-fpill[data-dim="true"]{opacity:.20}
 .agy-pm-num{font-size:9px;font-family:ui-monospace,"SF Mono",Menlo,monospace;color:var(--pm-faint);line-height:1}
 .agy-pm-sym{font-size:16px;font-weight:680;letter-spacing:-.025em;line-height:1.05;text-align:center}
 .agy-pm-zh{font-size:8.5px;color:var(--pm-faint);text-align:center;line-height:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -730,6 +730,10 @@
         const matchQ = !q || hay.includes(q);
         cell.dataset.dim = String(!matchQ || (spotlightOnly && !isModel));
       }
+      for (const pill of host.querySelectorAll?.('.agy-pm-fpill') || []) {
+        const name = pill.getAttribute('data-hay') || '';
+        pill.dataset.dim = String(Boolean(q) && !name.includes(q));
+      }
       const spotBtn = host.querySelector?.('[data-pm-act="spotlight"]');
       if (spotBtn) spotBtn.dataset.active = String(spotlightOnly);
     }
@@ -943,14 +947,14 @@
       const searchCaret = hadSearch ? document.activeElement.selectionStart : null;
 
       const modal = ensureModalShell(host);
-      modal.setAttribute('aria-label', uiText('元素周期模型指挥台', 'Periodic Model Matrix'));
+      modal.setAttribute('aria-label', uiText('元素周期模型台', 'Periodic Model Matrix'));
       if (typeof modal.style?.setProperty === 'function') modal.style.setProperty('--pm-accent', accent);
       else if (modal.style) modal.style['--pm-accent'] = accent;
       modal.innerHTML = `<header class="agy-pm-head">
           <div class="agy-pm-head-left">
             <div class="agy-pm-kbd">⌥M</div>
             <div>
-              <div class="agy-pm-title">${escapeHtml(uiText('元素周期模型指挥台', 'Periodic Model Matrix'))}</div>
+              <div class="agy-pm-title">${escapeHtml(uiText('元素周期模型台', 'Periodic Model Matrix'))}</div>
               <div class="agy-pm-sub">${escapeHtml(uiText('Google 元素模型自动落位 + 分模型独立自动压缩阈值', 'Auto-mapped IUPAC element matrix with per-model auto-compact thresholds'))}</div>
             </div>
           </div>
@@ -1008,18 +1012,18 @@
           <div class="agy-pm-fgroup">
             ${catalog.compounds.map(m => {
               const tTok = H.resolveModelAutoCompactThreshold(m.label, effOpts);
-              return `<button type="button" class="agy-pm-fpill" data-selected="${m.familyKey === selectedItem.familyKey}" data-pm-select="${escapeHtml(m.familyKey)}" style="--el-c:var(--pm-orch)"><span>✦</span><span>${escapeHtml(m.shortLabel)}</span><span class="agy-pm-fpill-k">${escapeHtml(tTok > 0 ? `${H.formatAutoCompactK(tTok)}K` : uiText('关', 'Off'))}</span></button>`;
+              return `<button type="button" class="agy-pm-fpill" data-hay="${escapeHtml((m.label + ' ' + m.shortLabel).toLowerCase())}" data-selected="${m.familyKey === selectedItem.familyKey}" data-pm-select="${escapeHtml(m.familyKey)}" style="--el-c:var(--pm-orch)"><span>✦</span><span>${escapeHtml(m.shortLabel)}</span><span class="agy-pm-fpill-k">${escapeHtml(tTok > 0 ? `${H.formatAutoCompactK(tTok)}K` : uiText('关', 'Off'))}</span></button>`;
             }).join('')}
           </div>
           <div class="agy-pm-fgroup">
             ${[...additionalModels, ...catalog.externals].map(m => {
               const tTok = H.resolveModelAutoCompactThreshold(m.label, effOpts);
-              return `<button type="button" class="agy-pm-fpill" data-selected="${m.familyKey === selectedItem.familyKey}" data-pm-select="${escapeHtml(m.familyKey)}" style="--el-c:var(--pm-claude)"><span>${escapeHtml(m.label)}</span><span class="agy-pm-fpill-k">${escapeHtml(tTok > 0 ? `${H.formatAutoCompactK(tTok)}K` : uiText('关', 'Off'))}</span></button>`;
+              return `<button type="button" class="agy-pm-fpill" data-hay="${escapeHtml((m.label + ' ' + m.shortLabel).toLowerCase())}" data-selected="${m.familyKey === selectedItem.familyKey}" data-pm-select="${escapeHtml(m.familyKey)}" style="--el-c:var(--pm-claude)"><span>${escapeHtml(m.label)}</span><span class="agy-pm-fpill-k">${escapeHtml(tTok > 0 ? `${H.formatAutoCompactK(tTok)}K` : uiText('关', 'Off'))}</span></button>`;
             }).join('')}
           </div>
         </div>
         <footer class="agy-pm-dock">
-          <input class="agy-pm-search" data-pm-search="true" type="search" placeholder="${escapeHtml(uiText('搜元素或模型 (Ne / 碳 / Opus)...', 'Filter elements or models...'))}" value="${escapeHtml(searchQuery)}" />
+          <input class="agy-pm-search" data-pm-search="true" type="search" aria-label="${escapeHtml(uiText('搜索元素或模型', 'Find element or model'))}" placeholder="${escapeHtml(uiText('搜索元素或模型', 'Find element or model'))}" value="${escapeHtml(searchQuery)}" />
           <div class="agy-pm-efforts" role="radiogroup" aria-label="${escapeHtml(uiText('推理强度', 'Reasoning effort'))}">
             ${H.PERIODIC_EFFORT_ORDER.filter(eff => eff !== 'xlow' || selectedItem.efforts.has(eff)).map(eff => {
               const ok = selectedItem.orderedEfforts.includes(eff);
@@ -1033,6 +1037,7 @@
           </div>
         </footer>`;
 
+      if (searchQuery) patchFilterUi(host);
       if (hadSearch) {
         const sb = host.querySelector('[data-pm-search]');
         if (sb) {
