@@ -285,8 +285,15 @@ test('custom per-model context window cap replaces the server cap in the ring an
   h.context.__agyPowertoolsHost = raw => {
     const req = JSON.parse(raw);
     if (req.method === 'settings.get') return queueMicrotask(() => h.context.__agyPowertoolsReceive?.(req.id, { ...settings }));
+    if (req.method === 'telemetry.contextCap') {
+      const { modelKey, tokens } = req.payload;
+      if (tokens == null) delete settings.contextWindowOverrides[modelKey];
+      else settings.contextWindowOverrides[modelKey] = tokens;
+      saved.push({ contextWindowOverrides: { ...settings.contextWindowOverrides } });
+      return queueMicrotask(() => h.context.__agyPowertoolsReceive?.(req.id, { ok: true }));
+    }
     if (req.method !== 'settings.set') return host(raw);
-    saved.push(req.payload?.settings);
+    assert.deepEqual(req.payload.settings, {});
     queueMicrotask(() => h.context.__agyPowertoolsReceive?.(req.id, { ...settings, ...req.payload?.settings }));
   };
   vm.runInContext(busSource, h.context);
@@ -313,6 +320,7 @@ test('custom per-model context window cap replaces the server cap in the ring an
   assert.equal(blur('abc'), '400', 'bad input snaps back');
   blur('1m');
   blur('');
+  await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(JSON.parse(JSON.stringify(saved)), [
     { contextWindowOverrides: { 'gemini 4 carbon': 780000 } },
     { contextWindowOverrides: { 'gemini 4 carbon': 1000000 } },
@@ -760,4 +768,32 @@ test('turn timing labels official simplified/traditional wording, prefers the no
   unknown.sync();
   assert.equal(span.textContent, '随便文本 12 秒');
   unknown.dispose();
+});
+
+test('context caps remove only complete effort labels, including localized and Extra Low variants', async () => {
+  for (const [label, key] of [
+    ['MiniMax', 'minimax'], ['Mini', 'mini'], ['Gemini 3.5 Flash (Extra Low)', 'gemini 3.5 flash'],
+    ['Gemini 3.5 Flash (High)', 'gemini 3.5 flash'], ['GPT-6.3 Astra · OpenAI 极高', 'gpt-6.3 astra · openai'],
+    ['GPT-6.3 Astra · OpenAI（高）', 'gpt-6.3 astra · openai']
+  ]) {
+    const h = harness();
+    h.model.textContent = label;
+    const host = h.context.__agyPowertoolsHost;
+    const writes = [];
+    h.context.__agyPowertoolsHost = raw => {
+      const req = JSON.parse(raw);
+      if (req.method !== 'telemetry.contextCap') return host(raw);
+      writes.push(req.payload);
+      queueMicrotask(() => h.context.__agyPowertoolsReceive(req.id, { ok: true }));
+    };
+    for (const src of [busSource, telemetryClientSource, nativeUiSource]) vm.runInContext(src, h.context);
+    await new Promise(resolve => setTimeout(resolve, 15));
+    const input = find(latestStrip(h.rendered), 'agy-context-cap-input');
+    const currentTarget = { value: '780' };
+    input.props.onChange({ currentTarget });
+    input.props.onBlur({ currentTarget });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(writes, [{ modelKey: key, tokens: 780000 }], label);
+    h.context.__agyPowertools.dispose();
+  }
 });

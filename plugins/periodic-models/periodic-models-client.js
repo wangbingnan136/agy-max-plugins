@@ -6,8 +6,8 @@
 
   const STYLE_ID = 'agy-periodic-models-style';
   const HOST_ID = 'agy-periodic-models-host';
-  const EFFORT_LABELS_ZH = { low: '低', medium: '中', high: '高', xhigh: '极高' };
-  const EFFORT_LABELS_EN = { low: 'Low', medium: 'Med', high: 'High', xhigh: 'XHigh' };
+  const EFFORT_LABELS_ZH = { xlow: '极低', low: '低', medium: '中', high: '高', xhigh: '极高' };
+  const EFFORT_LABELS_EN = { xlow: 'XLow', low: 'Low', medium: 'Med', high: 'High', xhigh: 'XHigh' };
 
   const CSS_TEXT = `
 #${HOST_ID}{position:fixed;inset:0;z-index:9420;display:flex;align-items:center;justify-content:center;padding:24px;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","PingFang SC","Hiragino Sans GB",sans-serif;-webkit-font-smoothing:antialiased;background:rgba(10,11,15,.44);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
@@ -189,10 +189,9 @@
   function commitModelSelection(ctx, targetOption, { isOrchPlanner = false, orchOption = null } = {}) {
     if (!ctx || !targetOption) return false;
     try {
-      if (isOrchPlanner && orchOption && targetOption !== orchOption) {
-        commitModelSelection(ctx, orchOption, { isOrchPlanner: false });
-      }
-      if (isOrchPlanner && typeof ctx.orchPick?.select === 'function') {
+      if (isOrchPlanner) {
+        if (!orchOption || targetOption.value == null || typeof ctx.orchPick?.select !== 'function') return false;
+        if (!commitModelSelection(ctx, orchOption)) return false;
         const defVal = ctx.orchDefault?.value;
         ctx.orchPick.select(defVal != null && defVal === targetOption.value ? 0 : targetOption.value);
         try { ctx.setIsOpen?.(false); } catch {}
@@ -325,24 +324,29 @@
     const groups = accountData?.groups || accountData?.response?.groups || [];
     if (!Array.isArray(groups) || !groups.length) return null;
     const el = H.matchPeriodicElement(label);
-    const isClaude = /\bclaude\b/i.test(label);
-    let best = null;
-    for (const g of groups) {
-      const name = String(g?.name || g?.label || g?.groupId || '').toLowerCase();
-      const ids = Array.isArray(g?.modelIds) ? g.modelIds.map(x => String(x || '').toLowerCase()) : [];
-      const frac = Number(g?.remainingFraction ?? g?.quotaInfo?.remainingFraction ?? g?.fiveHour?.remainingFraction);
-      if (!Number.isFinite(frac)) continue;
-      if (el && (name.includes(el.en.toLowerCase()) || ids.some(id => id.includes(el.en.toLowerCase())))) {
-        return Math.round(Math.max(0, Math.min(1, frac)) * 100);
-      }
-      if (isClaude && (name.includes('claude') || name.includes('anthropic') || ids.some(id => id.includes('claude')))) {
-        return Math.round(Math.max(0, Math.min(1, frac)) * 100);
-      }
-      if (!isClaude && name.includes('gemini') && best == null) {
-        best = Math.round(Math.max(0, Math.min(1, frac)) * 100);
-      }
-    }
-    return best;
+    const helper = globalThis.__agyAccounts;
+    const keyFor = group => {
+      const buckets = Array.isArray(group?.buckets) ? group.buckets : [];
+      const name = [group?.displayName, group?.name, group?.label, group?.groupId, group?.key,
+        ...buckets.map(b => b?.bucketId), ...(Array.isArray(group?.modelIds) ? group.modelIds : [])].join(' ');
+      if (group?.displayName && helper?.quotaGroupMeta) return helper.quotaGroupMeta(group).key;
+      if (/carbon/i.test(name)) return 'carbon';
+      if (/argon/i.test(name)) return 'argon';
+      if (/claude|anthropic|gpt|openai/i.test(name)) return 'claude';
+      return /gemini/i.test(name) ? 'gemini' : '';
+    };
+    const key = /\bhelium\b/i.test(label) ? 'gemini'
+      : helper?.resolveModelQuotaGroup?.(label, groups)
+      || (/claude|anthropic|gpt|openai/i.test(label) ? 'claude'
+        : el && ['C', 'Ar'].includes(el.sym) && groups.some(g => keyFor(g) === el.en.toLowerCase())
+          ? el.en.toLowerCase() : el || /gemini|orchestrator/i.test(label) ? 'gemini' : '');
+    const group = key && groups.find(g => keyFor(g) === key);
+    if (!group) return null;
+    const available = (Array.isArray(group.buckets) ? group.buckets : []).filter(b => b && !b.disabled);
+    const bucket = available.find(b => b.window !== 'weekly' && !/weekly/i.test(b.bucketId || '')) || available[0];
+    const fraction = bucket?.remaining?.case === 'remainingFraction' ? bucket.remaining.value
+      : bucket?.remainingFraction ?? group.remainingFraction ?? group.quotaInfo?.remainingFraction ?? group.fiveHour?.remainingFraction;
+    return Number.isFinite(fraction) ? Math.round(Math.max(0, Math.min(1, fraction)) * 100) : null;
   }
 
   function escapeHtml(str) {
@@ -387,7 +391,7 @@
     let isOpen = false;
     let activeTrigger = null;
     let activeSelector = null;
-    let cachedAccountQuota = null;
+    let cachedAccountQuota = null, quotaEpoch = 0;
     let selectedFamilyKey = '';
     let selectedEffort = '';
     let searchQuery = '';
@@ -654,6 +658,8 @@
     }
 
     function loadQuotaSnapshot() {
+      const epoch = ++quotaEpoch;
+      cachedAccountQuota = null;
       const dashSvc = getService?.('dashboard');
       const liveAcc = dashSvc?.account?.();
       if (liveAcc) {
@@ -662,7 +668,7 @@
       }
       if (!cachedAccountQuota && typeof adapter?.retrieveUserQuotaSummary === 'function') {
         void Promise.resolve(adapter.retrieveUserQuotaSummary(false)).then(res => {
-          if (res && !disposed) {
+          if (res && !disposed && epoch === quotaEpoch && isOpen) {
             cachedAccountQuota = res;
             if (isOpen && !isDraggingSlider) renderModal();
           }
@@ -736,8 +742,7 @@
       }
     }
 
-    // Every settings write replaces the complete map. Build it after the previous write
-    // settles, keeping later edits visible even if the modal closes or a write fails.
+    // Serialize edits in this window. The host merges them with rules from other windows.
     let saving = false;
     async function saveThresholds() {
       if (saving) return;
@@ -746,9 +751,11 @@
         while (!disposed && (pendingReset || optimisticThresholds.size)) {
           const edits = new Map(optimisticThresholds);
           const reset = pendingReset;
-          const nextMap = effectiveOptionsSnapshot().modelAutoCompactMap;
           let saved = false;
-          try { saved = await changeSettings({ modelAutoCompactMap: nextMap }) !== false; } catch {}
+          try {
+            const result = await kit.request('periodicModels.thresholds', { reset: Boolean(reset), edits: Object.fromEntries(edits) });
+            if (result?.ok && !disposed) saved = await changeSettings({}) !== false;
+          } catch {}
           if (disposed) return;
           if (pendingReset !== reset) continue; // a newer Reset supersedes all of these edits
           pendingReset = null;
@@ -901,8 +908,14 @@
       const effortLabels = options.language === 'en' ? EFFORT_LABELS_EN : EFFORT_LABELS_ZH;
 
       const elementBySym = new Map();
+      const additionalModels = [];
       for (const item of catalog.elements) {
-        if (item.element?.sym) elementBySym.set(item.element.sym, item);
+        if (!item.element) continue;
+        const { sym, p, g } = item.element;
+        // A cell can fit only one model. Keep other versions and f-block
+        // models selectable in the list instead of covering a previous button.
+        if ((p >= 6 && g === 3) || elementBySym.has(sym)) additionalModels.push(item);
+        else elementBySym.set(sym, item);
       }
 
       const q = searchQuery.trim().toLowerCase();
@@ -999,7 +1012,7 @@
             }).join('')}
           </div>
           <div class="agy-pm-fgroup">
-            ${catalog.externals.map(m => {
+            ${[...additionalModels, ...catalog.externals].map(m => {
               const tTok = H.resolveModelAutoCompactThreshold(m.label, effOpts);
               return `<button type="button" class="agy-pm-fpill" data-selected="${m.familyKey === selectedItem.familyKey}" data-pm-select="${escapeHtml(m.familyKey)}" style="--el-c:var(--pm-claude)"><span>${escapeHtml(m.label)}</span><span class="agy-pm-fpill-k">${escapeHtml(tTok > 0 ? `${H.formatAutoCompactK(tTok)}K` : uiText('关', 'Off'))}</span></button>`;
             }).join('')}
@@ -1008,7 +1021,7 @@
         <footer class="agy-pm-dock">
           <input class="agy-pm-search" data-pm-search="true" type="search" placeholder="${escapeHtml(uiText('搜元素或模型 (Ne / 碳 / Opus)...', 'Filter elements or models...'))}" value="${escapeHtml(searchQuery)}" />
           <div class="agy-pm-efforts" role="radiogroup" aria-label="${escapeHtml(uiText('推理强度', 'Reasoning effort'))}">
-            ${H.PERIODIC_EFFORT_ORDER.map(eff => {
+            ${H.PERIODIC_EFFORT_ORDER.filter(eff => eff !== 'xlow' || selectedItem.efforts.has(eff)).map(eff => {
               const ok = selectedItem.orderedEfforts.includes(eff);
               const act = ok && selectedEffort === eff;
               return `<button type="button" class="agy-pm-eff" data-active="${act}" data-pm-effort="${eff}" ${ok ? '' : 'disabled'}>${escapeHtml(effortLabels[eff])}</button>`;
@@ -1264,6 +1277,7 @@
       const previous = lastRules;
       lastRules = next;
       lastOptionsSig = nextSig;
+      if (isOpen && options.periodicModelPicker === false) closeModal();
       if (options.enabled === false) {
         if (isOpen) closeModal();
         return;

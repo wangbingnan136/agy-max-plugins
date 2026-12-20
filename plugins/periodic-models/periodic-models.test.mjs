@@ -224,8 +224,14 @@ function createClientHarness({ withTelemetryCompact = true, options = {}, save }
     currentId: () => 'conv-1',
     stateForConversation: () => convState,
     isExecActive: st => Boolean(st?.running),
+    request: async (method, { edits, reset }) => {
+      assert.equal(method, 'periodicModels.thresholds');
+      const modelAutoCompactMap = { ...(reset ? {} : opts.modelAutoCompactMap), ...edits };
+      if (save && !await save({ modelAutoCompactMap })) return { ok: false };
+      opts = { ...opts, modelAutoCompactMap };
+      return { ok: true };
+    },
     changeSettings: async patch => {
-      if (save && !await save(patch)) return false;
       opts = { ...opts, ...patch };
       ctx.__agyPeriodicModels?.syncOptions();
       return true;
@@ -639,4 +645,52 @@ test('changing theme does not defer an eligible completed turn', async () => {
   h.fireHook('conversation.afterRefresh', {});
   await flush();
   assert.deepEqual(h.compactCalls, [['telemetry', 'conv-1']]);
+});
+
+test('model aliases share thresholds without losing effort choices, model versions or planner identities', () => {
+  assert.equal(normalizeModelFamilyKey('MiniMax'), 'minimax');
+  assert.equal(normalizeModelFamilyKey('Gemini Neon（极高）'), 'gemini-4-neon');
+  assert.equal(normalizeModelFamilyKey('Gemini Neon 低'), 'gemini-4-neon');
+  assert.equal(resolveModelAutoCompactThreshold('Gemini 4 Neon', { modelAutoCompactMap: { 'gemini-neon': 500000 } }), 500000);
+  assert.notEqual(normalizeModelFamilyKey('Orchestrator (Claude Opus 5.5)'), normalizeModelFamilyKey('Orchestrator (Claude Sonnet 5.5)'));
+  const catalog = buildPeriodicModelCatalog(['Gemini 3.5 Flash (Extra Low)', 'Gemini 3.5 Flash (Low)', 'Gemini 3.5 Flash (High)'].map(label => ({ label })));
+  assert.deepEqual(catalog.externals[0].orderedEfforts, ['xlow', 'low', 'high']);
+  const h = createClientHarness();
+  h.adapter.capabilities = () => ({ models: [{ label: 'Gemini 5 Neon' }, { label: 'Gemini 5 Cerium' }, { label: 'Gemini 5 Europium' }] });
+  const ctrl = h.ctx.__agyPeriodicModels;
+  ctrl.open(h.triggerEl);
+  const output = h.elementsById.get('agy-periodic-models-host').innerHTML;
+  for (const key of ['gemini-4-neon', 'gemini-5-neon', 'gemini-5-cerium', 'gemini-5-europium']) {
+    assert.ok(output.includes('data-pm-select="' + key + '"'), key);
+  }
+  h.setOptions({ periodicModelPicker: false });
+  assert.equal(ctrl.isOpen(), false);
+  ctrl.dispose();
+});
+
+test('model matrix reads the enabled short-window bucket, separates Helium from Carbon and rejects stale account replies', async () => {
+  const h = createClientHarness();
+  const selector = h.adapter.providers(h.triggerEl)[0].value;
+  selector.modelOptions.push({ label: 'Orchestrator (Helium)' });
+  h.setActiveModel('Orchestrator (Helium)');
+  const pending = [];
+  h.adapter.retrieveUserQuotaSummary = () => new Promise(resolve => pending.push(resolve));
+  const ctrl = h.ctx.__agyPeriodicModels;
+  ctrl.open(h.triggerEl);
+  ctrl.close();
+  ctrl.open(h.triggerEl);
+  const reply = fraction => ({ groups: [
+    { displayName: 'Carbon', buckets: [{ bucketId: 'carbon', remainingFraction: 0.18 }] },
+    { displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', remainingFraction: 0.42 },
+      { bucketId: 'gemini-disabled', disabled: true, remainingFraction: 0.09 },
+      { bucketId: 'gemini', remaining: { case: 'remainingFraction', value: fraction } }] }
+  ] });
+  pending[1](reply(0.73));
+  await flush();
+  pending[0](reply(0.27));
+  await flush();
+  const output = h.elementsById.get('agy-periodic-models-host').innerHTML;
+  assert.ok(output.includes('<strong>73%</strong>'));
+  assert.ok(!output.includes('<strong>27%</strong>'));
+  ctrl.dispose();
 });

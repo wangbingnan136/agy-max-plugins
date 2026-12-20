@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createProxyFetcher } from '@agy-max/core/proxy.mjs';
-import { activeTelemetryRate } from './cache.mjs';
+import { activeTelemetryRate, geminiPriceAlias } from './cache.mjs';
 export { modelKey, pricingKey } from './cache.mjs';
 const SOURCE = 'https://aistudio.google.com/docs/pricing';
 const verifiedAt = '2026-11-19';
@@ -13,7 +13,7 @@ const baseline = [
   { model: 'gemini-4-hydrogen', input: 1.5, cache: 0.075, output: 7.5 },
   { model: 'gemini-4-helix', input: 0.3, cache: 0.015, output: 2.5 },
   // Helium rate follows agy-powertools 647a873 (MIT); not re-verified online.
-  { model: 'gemini-helium', input: 1.5, cache: 0.075, output: 7.5, verifiedAt: '2026-12-19' },
+  { model: 'gemini-helium', input: 1.5, cache: 0.075, output: 7.5, source: null, verifiedAt: null, estimated: true },
   { model: 'gemini-3.8-flash-low', input: 0.3, cache: 0.03, output: 2.5 },
   { model: 'gemini-3.8-flash', input: 0.75, cache: 0.075, output: 3.75, until: '2027-01-01', next: { input: 1.5, cache: 0.15, output: 7.5 } },
   { model: 'gemini-3.7-flash-low', input: 0.3, cache: 0.03, output: 2.5 },
@@ -210,7 +210,8 @@ const PRICE_FIELDS=['input','output','cache','cacheWrite'];
 const priceOf=rate=>Object.fromEntries(PRICE_FIELDS.filter(key=>rate[key]!=null).map(key=>[key,rate[key]]));
 // The live page lists only today's price; keep a dated change we already know, so older requests keep their old price.
 export function withKnownPriceChange(live,known=baseline,today=new Date().toISOString().slice(0,10)){
-  const builtIn=known.find(rate=>rate.model===live.model);
+  const builtIn=known.find(rate=>rate.model===live.model)
+    || known.find(rate=>rate.model===geminiPriceAlias(live.model));
   if(live.until||!builtIn?.until)return live;
   return today>=builtIn.until
     ?{...live,...priceOf(builtIn),until:builtIn.until,next:priceOf(live)}
@@ -219,7 +220,17 @@ export function withKnownPriceChange(live,known=baseline,today=new Date().toISOS
 export function createPricingStore(directory, { fetcher = createProxyFetcher({ dataDir: directory }) } = {}) {
   const path=join(directory,'pricing.json');
   const defaults=[...baseline,...partnerBaseline];
-  const get=()=>{try{const data=JSON.parse(readFileSync(path,'utf8'));if(Array.isArray(data.rates))return {...data,rates:[...data.rates,...defaults.filter(r=>!data.rates.some(p=>p.model===r.model))]};}catch{}return{rates:defaults,checkedAt:verifiedAt,source:SOURCE,status:'snapshot'};};
+  const withDefaults = rates => {
+    const names = new Set(rates.map(r => r.model));
+    return [...rates, ...defaults.filter(r => !names.has(r.model) && !names.has(geminiPriceAlias(r.model)))];
+  };
+  const get = () => {
+    try {
+      const data = JSON.parse(readFileSync(path, 'utf8'));
+      if (Array.isArray(data.rates)) return { ...data, rates: withDefaults(data.rates) };
+    } catch {}
+    return { rates: defaults, checkedAt: verifiedAt, source: SOURCE, status: 'snapshot' };
+  };
   const fxPath=join(directory,'fx-rate.json'),validRate=r=>Number.isFinite(r)&&r>=3&&r<=15;
   // shortcut: one free public source plus a fixed fallback; add a second source if it proves flaky.
   async function fxRate(){
@@ -246,7 +257,7 @@ export function createPricingStore(directory, { fetcher = createProxyFetcher({ d
       }
     }catch{}
     const merged=[...rates,...(partnerRates.length?partnerRates:get().rates.filter(r=>r.model.startsWith('claude-')))];
-    const data={rates:[...merged,...defaults.filter(r=>!merged.some(p=>p.model===r.model))],checkedAt:new Date().toISOString(),source:SOURCE,status:'live'};
+    const data={rates:withDefaults(merged),checkedAt:new Date().toISOString(),source:SOURCE,status:'live'};
     mkdirSync(directory,{recursive:true});writeFileSync(path,JSON.stringify(data,null,2));return data;
   }};
 }

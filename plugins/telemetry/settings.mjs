@@ -62,7 +62,7 @@ export const PLUGIN_SETTINGS = Object.freeze({
     if (key === 'contextWindowOverrides') {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
       const entries = Object.entries(value);
-      return entries.length <= 128 && entries.every(([model, cap]) => model && model.length <= 120 && model !== '__proto__' && Number.isInteger(cap) && cap >= 1000 && cap <= 10000000);
+      return entries.length <= 128 && entries.every(([model, cap]) => model.trim() && model.length <= 120 && !['__proto__', 'prototype', 'constructor'].includes(model) && Number.isInteger(cap) && cap >= 1000 && cap <= 10000000);
     }
     return typeof value === typeof TELEMETRY_DEFAULTS[key] && (typeof value !== 'number' || Number.isFinite(value));
   },

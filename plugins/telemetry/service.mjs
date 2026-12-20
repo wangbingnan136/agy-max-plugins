@@ -455,6 +455,22 @@ export async function registerModule(bus, ctx) {
     return reply;
   });
 
+  // A window may still hold yesterday's settings. Merge only its one edit, without
+  // yielding between get and set, so another composer's map is never replayed.
+  bus.registerRpc('telemetry', 'telemetry.contextCap', ({ modelKey, tokens }) => {
+    if (typeof modelKey !== 'string' || !modelKey.trim() || modelKey.length > 120
+        || ['__proto__', 'prototype', 'constructor'].includes(modelKey)
+        || (tokens !== null && (!Number.isInteger(tokens) || tokens < 1000 || tokens > 10000000))) {
+      throw new Error('上下文窗口设置无效');
+    }
+    const next = { ...ctx.settings.get().contextWindowOverrides };
+    if (tokens === null) delete next[modelKey];
+    else next[modelKey] = tokens;
+    if (Object.keys(next).length > 128) throw new Error('最多可为 128 个模型设置窗口上限');
+    ctx.settings.set({ contextWindowOverrides: next });
+    return { ok: true };
+  });
+
   bus.registerRpc('telemetry', 'pricing.refresh', () => pricing.refresh());
   bus.registerRpc('telemetry', 'pricing.fxRate', () => pricing.fxRate());
 
@@ -465,7 +481,7 @@ export async function registerModule(bus, ctx) {
     if (sshHost) {
       const now = Date.now();
       let remoteReqs = null;
-      if (typeof ctx.remote.quotaRequests === 'function') {
+      if (typeof ctx.remote?.quotaRequests === 'function') {
         const windowed = await readRemoteQuotaRequests(sshHost, remoteQuotaSinceMs(request.groups, now)).catch(() => null);
         if (windowed && !windowed._degraded && Array.isArray(windowed.requests)) {
           remoteReqs = windowed.requests;

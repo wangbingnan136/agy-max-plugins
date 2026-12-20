@@ -360,7 +360,13 @@ export function pricingKey(request) {
   return modelKey(raw);
 }
 
-function findTelemetryRate(request, rates) {
+export function geminiPriceAlias(key) {
+  const hit = /^gemini-(4-)?(carbon|argon|neon|hydrogen|helix|helium)(?=-|$)/.exec(key);
+  if (!hit) return '';
+  return hit[1] ? key.replace('gemini-4-', 'gemini-') : key.replace('gemini-', 'gemini-4-');
+}
+
+export function findTelemetryRate(request, rates) {
   if (!request || !Array.isArray(rates) || !rates.length) return null;
   const key = pricingKey(request);
   if (!key) return null;
@@ -377,12 +383,7 @@ function findTelemetryRate(request, rates) {
     }
     return rate || null;
   };
-  let rate = findRate(key);
-  // Old display names omit the Gemini 4 version; match either spelling unless a direct rate exists.
-  if (!rate) {
-    if (/^gemini-4-[a-z]/.test(key)) rate = findRate(`gemini-${key.slice('gemini-4-'.length)}`);
-    else if (/^gemini-(?!\d)[a-z]/.test(key)) rate = findRate(`gemini-4-${key.slice('gemini-'.length)}`);
-  }
+  const rate = findRate(key) || findRate(geminiPriceAlias(key));
   return rate || null;
 }
 

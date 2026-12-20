@@ -2,7 +2,7 @@
 // Inlined before periodic-models-client.js via module.json `inlineModuleScripts` (export keywords stripped)
 // and imported directly by Node unit tests.
 
-export const PERIODIC_EFFORT_ORDER = Object.freeze(['low', 'medium', 'high', 'xhigh']);
+export const PERIODIC_EFFORT_ORDER = Object.freeze(['xlow', 'low', 'medium', 'high', 'xhigh']);
 
 // Complete IUPAC 1–118 periodic table coordinates (period, group, symbol, English, Simplified Chinese).
 // Periods 1–4 (1 H to 36 Kr) are always shown; Periods 5–7 auto-reveal if a model names a heavier element.
@@ -184,7 +184,8 @@ export function elementPaletteFor(el, theme = 'dark') {
 export function normalizePeriodicEffortKey(raw) {
   const s = String(raw || '').trim().toLowerCase();
   if (!s) return '';
-  if (s === 'xhigh' || s === 'extra high' || s === 'extra-high' || s === 'extra_high' || s === 'extra' || s === 'max' || s === '极高' || s === '極高') return 'xhigh';
+  if (/^(?:xlow|extra[ _-]?low|极低|極低|最低)$/.test(s)) return 'xlow';
+  if (s === '最高' || s === 'xhigh' || s === 'extra high' || s === 'extra-high' || s === 'extra_high' || s === 'extra' || s === 'max' || s === '极高' || s === '極高') return 'xhigh';
   if (s === 'high' || s === '高') return 'high';
   if (s === 'medium' || s === 'med' || s === '中') return 'medium';
   if (s === 'low' || s === 'minimal' || s === '低') return 'low';
@@ -198,13 +199,13 @@ export function isOrchestratorLabel(label) {
 export function parsePeriodicModelLabel(label) {
   const raw = String(label || '').trim();
   if (!raw) return { base: '', effort: '' };
-  const paren = raw.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
+  const paren = raw.match(/^(.*?)\s*[（(]([^)）]+)[)）]\s*$/);
   if (paren) {
     const eff = normalizePeriodicEffortKey(paren[2]);
     if (eff) return { base: paren[1].trim(), effort: eff };
     if (/^thinking$/i.test(paren[2].trim())) return { base: paren[1].trim(), effort: '' };
   }
-  const suffix = raw.match(/^(.*?)(?:[\s_-]+)(xhigh|extra[\s_-]?high|high|medium|low|minimal|max)$/i);
+  const suffix = raw.match(/^(.*?)(?:[\s_-]+)(xlow|xhigh|extra[\s_-]?(?:high|low)|high|medium|med|low|minimal|max|极低|極低|最低|极高|極高|最高|高|中|低)$/i);
   if (suffix) {
     const eff = normalizePeriodicEffortKey(suffix[2]);
     if (eff) return { base: suffix[1].trim(), effort: eff };
@@ -219,9 +220,15 @@ export function normalizeModelFamilyKey(label) {
   if (isOrchestratorLabel(stripped)) {
     const inner = stripped.match(/\(([^)]+)\)/);
     const planEl = inner ? matchPeriodicElement(inner[1]) : matchPeriodicElement(stripped);
-    return planEl ? `orchestrator-${planEl.en.toLowerCase()}` : 'orchestrator';
+    if (planEl) return 'orchestrator-' + planEl.en.toLowerCase();
+    const planner = parsePeriodicModelLabel(stripped).base.replace(/\borchestrator\b/ig, '')
+      .toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+    return planner ? ('orchestrator-' + planner).slice(0, 96) : 'orchestrator';
   }
   const { base } = parsePeriodicModelLabel(stripped);
+  // Unversioned Gemini element names refer to the same models as their 4-series labels.
+  const alias = (base || stripped).match(/^gemini[\s-]+(carbon|argon|neon|hydrogen|helix|helium)$/i);
+  if (alias) return 'gemini-4-' + alias[1].toLowerCase();
   const clean = (base || stripped)
     .toLowerCase()
     .replace(/\([^)]*\)/g, ' ')
@@ -298,8 +305,11 @@ export function parseAutoCompactInput(raw, maxTokens = 0) {
 export function resolveModelAutoCompactThreshold(modelLabel, options = {}) {
   const map = options?.modelAutoCompactMap;
   const familyKey = normalizeModelFamilyKey(modelLabel);
-  if (familyKey && map && typeof map === 'object' && Object.hasOwn(map, familyKey)) {
-    const custom = Number(map[familyKey]);
+  if (familyKey && map && typeof map === 'object') {
+    const legacy = familyKey.startsWith('orchestrator-') && !matchPeriodicElement(modelLabel)
+      ? 'orchestrator' : familyKey.replace(/^gemini-4-/, 'gemini-');
+    const key = Object.hasOwn(map, familyKey) ? familyKey : legacy;
+    const custom = Object.hasOwn(map, key) ? Number(map[key]) : NaN;
     if (Number.isFinite(custom) && custom >= 0) return custom;
   }
   // When the user switches back to the shared default, retain the independent value for
@@ -341,7 +351,7 @@ export function buildPeriodicModelCatalog(modelOptions = [], orchPlanners = []) 
       const entry = ensure(key, {
         kind: 'compound',
         label: rawLabel,
-        shortLabel: planEl ? `Orchestrator (${planEl.sym}+H)` : 'Orchestrator',
+        shortLabel: planEl ? `Orchestrator (${planEl.sym}+H)` : rawLabel,
         defaultOption: opt,
         isNew: Boolean(opt.isNew || opt.badge),
         atoms: [planEl ? planEl.sym : 'C', 'H']
@@ -355,6 +365,7 @@ export function buildPeriodicModelCatalog(modelOptions = [], orchPlanners = []) 
     const parsed = parsePeriodicModelLabel(rawLabel);
     const baseName = parsed.base || rawLabel;
     const key = normalizeModelFamilyKey(baseName);
+    if (!key) continue;
     const el = matchPeriodicElement(baseName);
     const entry = ensure(key, {
       kind: el ? 'element' : 'external',
@@ -386,6 +397,9 @@ export function buildPeriodicModelCatalog(modelOptions = [], orchPlanners = []) 
         isNew: true,
         atoms: [planEl.sym, 'H']
       });
+      // A native option and a planner can describe the same model. Never
+      // pass an ordinary model option to the planner selector.
+      if (entry.defaultOption !== planner && !entry.isOrchPlanner) continue;
       entry.isOrchPlanner = true;
       const parsed = parsePeriodicModelLabel(pLabel);
       if (parsed.effort && !entry.efforts.has(parsed.effort)) entry.efforts.set(parsed.effort, planner);

@@ -3786,7 +3786,8 @@ test('regression COMBO-a: intercepts cold-start (baseUpdatedAtMs===0) and prefet
   store._setSummaries({
     'bg-cold': { stepCount: 2, status: 'IDLE', lastModifiedTime: new MockDate(fakeNow + 1000).toISOString() }
   });
-  await wait(450);
+  // Wait for the debounced call, even when a parallel test delays a timer.
+  for (let i = 0; i < 100 && !rpcCalls.length; i++) await wait(20);
   assert.equal(rpcCalls.length, 1);
   assert.equal(rpcCalls[0].payload.sinceMs, fakeNow - 3000, 'cold-start sessionDelta sinceMs must be engineStartedAtMs - 3000');
   assert.equal(engine.getDebugState().settledCount, 0);

@@ -17,7 +17,7 @@ export const PERIODIC_MODELS_DEFAULTS = Object.freeze({
 export const PERIODIC_MODELS_KEYS = Object.freeze(Object.keys(PERIODIC_MODELS_DEFAULTS));
 
 const VALID_THEMES = new Set(['auto', 'dark', 'light']);
-const MODEL_KEY_RE = /^[a-z0-9][a-z0-9._:/ -]{0,95}$/;
+const MODEL_KEY_RE = /^[a-z0-9][a-z0-9._:+/ -]{0,95}$/;
 const MAX_MODEL_COMPACT_ENTRIES = 128;
 
 export function isValidAutoCompactTokens(value) {

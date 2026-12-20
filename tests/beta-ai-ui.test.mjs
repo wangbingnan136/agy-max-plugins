@@ -110,6 +110,8 @@ test('Settings & Page persist tab memory in localStorage, drop the retired AI As
     k0: SimpleWrap, Sy: SimpleWrap,
     kT: SimpleWrap, lT: SimpleWrap, mT: SimpleWrap, nT: SimpleWrap
   });
+  // Load the same client helper which native-host injects before the panels.
+  vm.runInContext(readFileSync(new URL('../plugins/telemetry/lib/cache.mjs', import.meta.url), 'utf8').replace(/^export /gm, ''), panelCtx);
   vm.runInContext(busSource, panelCtx);
   vm.runInContext(chatFlowSettingsSource, panelCtx);
   panelCtx.__agyModuleBus.setActiveIds(REGISTRY_MODULES.map(m => m.id));
@@ -161,6 +163,17 @@ test('Settings & Page persist tab memory in localStorage, drop the retired AI As
   } }));
   assert.match(priceText, /gemini-3\.8-flash-low[^$]*\$0\.3 /);
   assert.match(priceText, /gemini-3\.8-flash\b(?!-low)[^$]*\$0\.75 /);
+  const aliases = collectText(renderTree(panelCtx.__agyTelemetryPanelsApi(pricingPanels.pluginKit).Pricing, { dashboard: {
+    requests: ['Gemini Carbon', 'Gemini Neon', 'Gemini 4 Helium'].map(model => ({ model })),
+    pricing: { rates: [
+      { model: 'gemini-4-carbon', input: 4, cache: 0.2, output: 20 },
+      { model: 'gemini-4-neon', input: 3, cache: 0.15, output: 15 },
+      { model: 'gemini-helium', input: 1.5, cache: 0.075, output: 7.5, estimated: true }
+    ] }
+  } }));
+  assert.match(aliases, /gemini-carbon\s+\$4 /);
+  assert.match(aliases, /gemini-neon\s+\$3 /);
+  assert.match(aliases, /gemini-4-helium\s+\$1\.5 .*?(Estimated|估算)/);
   delete panelCtx.__agyDashboard;
 
   // 1. Page & Settings remember last active tab across fresh instances via localStorage

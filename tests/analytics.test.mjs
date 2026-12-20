@@ -825,3 +825,37 @@ test('parseOfficialPricing reads both legacy tabs and current {#id} HTML tables 
   assert.equal(refreshed.status, 'live');
   assert.equal(refreshed.rates.find(r => r.model === 'gemini-helium').input, 1.5);
 });
+
+test('Helium planner and plain requests share one Gemini quota and model label, even with a Carbon pool', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-helium-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const rates = createPricingStore(dir, { fetcher: null }).get().rates;
+  const rate = rates.find(r => r.model === 'gemini-helium');
+  assert.equal(rate.estimated, true);
+  assert.equal(rate.source, null);
+  assert.equal(rate.verifiedAt, null);
+  const groups = ['gemini', 'carbon'].map(bucketId => ({ displayName: bucketId,
+    buckets: [{ bucketId, remainingFraction: .8, resetTimeMs: 100000 }] }));
+  const requests = ['Gemini Helium', 'Gemini 4 Helium', 'Orchestrator (Helium)']
+    .map((model, i) => ({ model, role: 'planner', inputTokens: 1e6, timestampMs: 1000 + i * 100 }));
+  const { estimates } = createQuotaTracker(dir).observe(groups, requests, rates, 5000);
+  assert.deepEqual(estimates.map(e => e.observedRequests), [3, 0]);
+  assert.equal(estimates[0].observedCostUsd, 4.5);
+  assert.deepEqual(estimates[0].modelMix, [{ model: 'Helium', pct: 100 }]);
+});
+
+test('refreshed Gemini prices override built-in aliases in both directions and preserve price history', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-price-alias-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const row = id => '## Label {#' + id + '}\nStandard\n<table><tr><td>Input price</td><td>$9</td></tr><tr><td>Output price</td><td>$22</td></tr><tr><td>Context caching price</td><td>$0.1</td></tr></table>';
+  const store = createPricingStore(dir, { fetcher: async () => ({ ok: true, text: async () => [row('gemini-carbon'),row('gemini-4-helium')].join('\n') }) });
+  const live = await store.refresh();
+  for (const { rates } of [live, store.get()]) {
+    const cost = (model, day) => estimateCost({ model, timestampMs: Date.parse(day), inputTokens: 1e6 }, rates);
+    for (const model of ['Gemini 4 Carbon', 'Gemini Carbon']) {
+      assert.equal(cost(model, '2026-11-30'), 2);
+      assert.equal(cost(model, '2026-12-20'), 9);
+    }
+    for (const model of ['Orchestrator (Helium)', 'Gemini 4 Helium', 'Gemini Helium']) assert.equal(cost(model, '2026-12-20'), 9);
+  }
+});

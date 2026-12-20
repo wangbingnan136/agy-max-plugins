@@ -140,11 +140,8 @@
       }
       return rate || null;
     };
-    let rate = findRate(key);
-    if (!rate) {
-      if (/^gemini-4-[a-z]/.test(key)) rate = findRate(`gemini-${key.slice('gemini-4-'.length)}`);
-      else if (/^gemini-(?!\d)[a-z]/.test(key)) rate = findRate(`gemini-4-${key.slice('gemini-'.length)}`);
-    }
+    const alias = /^gemini-(4-)?(carbon|argon|neon|hydrogen|helix|helium)(?=-|$)/.exec(key);
+    const rate = findRate(key) || (alias && findRate(alias[1] ? key.replace('gemini-4-', 'gemini-') : key.replace('gemini-', 'gemini-4-')));
     if (!rate) return null;
     const ms = Number.isFinite(timestampMs) ? timestampMs : Date.now();
     const date = new Date(ms).toISOString().slice(0, 10);

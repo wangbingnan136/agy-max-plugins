@@ -338,24 +338,32 @@
               h(SubagentStatsBody, { stats })))));
     }
 
-    // Typed text waits in a ref and is saved on Enter, on blur, or when the popover closes and unmounts the row.
+    // Send just the changed model to the host. An empty patch reloads the host's
+    // merged settings via the regular changeSettings path without replacing the map.
+    let capWrite = Promise.resolve();
     function ContextCapRow({ modelKey, serverCap }) {
       const typed = R.useRef(null);
+      const input = R.useRef(null);
       const saved = options.contextWindowOverrides?.[modelKey];
-      const shown = saved ? String(Number((saved / 1000).toFixed(1))) : '';
-      // Bare numbers are k tokens, "1m" is a million, empty clears the cap. Returns false on bad input.
+      const shown = Number.isInteger(saved) ? String(saved / 1000) : '';
+      R.useEffect(() => {
+        if (typed.current == null && input.current) input.current.value = shown;
+      }, [shown]);
       const commit = () => {
         const s = String(typed.current ?? '').trim().toLowerCase();
         typed.current = null;
-        const map = options.contextWindowOverrides || {};
         const m = s.match(/^(\d+(?:\.\d+)?)\s*([km]?)$/);
-        const cap = m ? Math.round(Number(m[1]) * (m[2] === 'm' ? 1e6 : 1e3)) : 0;
-        if (s && !(cap >= 1000 && cap <= 1e7)) return false;
-        if ((s ? cap : undefined) === map[modelKey]) return true;
-        const next = { ...map };
-        if (s) next[modelKey] = cap; else delete next[modelKey];
-        void Promise.resolve(changeSettings?.({ contextWindowOverrides: next })).then(ok => {
-          if (ok === false) notify({ title: uiText('窗口上限没保存上', 'Window cap not saved'), message: uiText('后台拒绝了这个设置。刚更新过插件的话，完全退出并重开 Antigravity 再试。', 'The host rejected this setting. If the plugin was just updated, quit and reopen Antigravity, then try again.'), tag: 'agy-context-cap-save' });
+        const tokens = s && m ? Math.round(Number(m[1]) * (m[2] === 'm' ? 1e6 : 1e3)) : null;
+        if (s && !(tokens >= 1000 && tokens <= 1e7)) return false;
+        capWrite = capWrite.then(async () => {
+          const result = await request('telemetry.contextCap', { modelKey, tokens });
+          if (!result?.ok || (!disposed && !await changeSettings({}))) throw new Error();
+          if (input.current && typed.current == null) input.current.value = tokens == null ? '' : String(tokens / 1000);
+        }).catch(() => {
+          if (disposed) return;
+          const current = options.contextWindowOverrides?.[modelKey];
+          if (input.current && typed.current == null) input.current.value = Number.isInteger(current) ? String(current / 1000) : '';
+          notify({ title: uiText('窗口上限未保存', 'Window cap not saved'), message: uiText('最多支持 128 个模型。刚更新过插件时，请完全退出并重开 Antigravity 后重试。', 'Up to 128 models are supported. After a plugin update, quit and reopen Antigravity, then retry.'), tag: 'agy-context-cap-save' });
         });
         return true;
       };
@@ -366,7 +374,7 @@
       },
         h('span', { className: 'flex-1 min-w-0 truncate text-secondary-foreground' }, uiText('窗口上限（自定义）', 'Window cap (custom)')),
         h('input', {
-          type: 'text', inputMode: 'decimal', defaultValue: shown,
+          ref: input, type: 'text', inputMode: 'decimal', defaultValue: shown,
           placeholder: serverCap ? String(Math.round(serverCap / 1000)) : uiText('自动', 'auto'),
           'aria-label': uiText('上下文窗口上限（k Tokens）', 'Context window cap (k tokens)'), 'data-testid': 'agy-context-cap-input',
           className: 'w-16 rounded-md border border-border bg-transparent px-1.5 py-0.5 text-right text-compact text-foreground',
@@ -470,7 +478,7 @@
             style: { display: 'flex', height: 6, gap: 1, borderRadius: 9999, overflow: 'hidden', background: 'var(--secondary)', marginBottom: 10 },
             role: cw.usedPercent == null ? 'img' : 'meter',
             'aria-label': t('上下文用量'),
-            'aria-valuenow': cw.usedPercent ?? undefined,
+            'aria-valuenow': cw.usedPercent == null ? undefined : Math.min(100, cw.usedPercent),
             'aria-valuemin': 0,
             'aria-valuemax': 100
           },
@@ -846,7 +854,7 @@
       const groups = account?.groups;
       if (!Array.isArray(groups) || !groups.length) return null;
       const label = String(modelLabel || adapter.capabilities?.()?.model || '');
-      const helperKey = globalThis.__agyAccounts?.resolveModelQuotaGroup?.(label, groups);
+      const helperKey = /\bhelium\b/i.test(label) ? 'gemini' : globalThis.__agyAccounts?.resolveModelQuotaGroup?.(label, groups);
       const hasCarbon = groups.some(g => (/carbon/i.test(g?.displayName || '') && !/^gemini models$/i.test(String(g?.displayName || '').trim())) || (g?.buckets || []).some(b => /carbon/i.test(b?.bucketId || '')));
       const hasArgon = groups.some(g => (/argon/i.test(g?.displayName || '') && !/^gemini models$/i.test(String(g?.displayName || '').trim())) || (g?.buckets || []).some(b => /argon/i.test(b?.bucketId || '')));
       const wantKey = helperKey
@@ -2089,7 +2097,9 @@
     }
     // One cap per model: drop a trailing reasoning-effort word so "X 极高" and "X (High)" share it.
     function contextModelKey(label) {
-      return String(label || '').trim().replace(/[\s(（]*(?:extra[\s-]*high|xhigh|high|medium|low|minimal|max|thinking|极高|極高|最高|高|中|低|最低)[)）]?$/i, '').trim().toLowerCase();
+      const raw = String(label || '').trim().toLowerCase();
+      const match = raw.match(/^(.*?)(?:[\s_-]+|[（(]\s*)(extra[\s_-]*(?:high|low)|xlow|xhigh|high|medium|med|low|minimal|max|thinking|极高|極高|最高|最低|极低|極低|高|中|低)\s*[)）]?$/);
+      return match?.[1]?.trim() || raw;
     }
     function withContextCap(data, modelLabel) {
       const cw = data?.contextWindow;

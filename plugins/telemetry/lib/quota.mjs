@@ -41,6 +41,7 @@ function shortQuotaModelLabel(request) {
   const raw = String(request?.model || '').trim();
   if (!raw) return 'Other';
   if (/orchestrator/i.test(raw) && request?.role === 'execution' && /^orchestrator\b/i.test(raw)) return 'Hydrogen';
+  if (/\bhelium\b/i.test(raw)) return 'Helium';
   if (/helix/i.test(raw)) return 'Helix';
   if (/hydrogen/i.test(raw)) return 'Hydrogen';
   if (/neon/i.test(raw)) return 'Neon';
@@ -541,7 +542,9 @@ export function createQuotaTracker(directory) {
             for (const request of requests) {
               const reqTokens = (Number(request?.inputTokens) || 0) + (Number(request?.cacheReadTokens) || 0) + (Number(request?.outputTokens) || 0);
               if (reqTokens <= 0) continue;
-              const reqPoolKey = requestQuotaPoolKey(request.model || '', hasArgonPool, hasCarbonPool, request.role);
+              // Cores through v1.6.2 treat unknown orchestrators as Carbon.
+              const quotaModel = /\bhelium\b/i.test(request.model) ? 'Gemini Helium' : request.model || '';
+              const reqPoolKey = requestQuotaPoolKey(quotaModel, hasArgonPool, hasCarbonPool, request.role);
               if (!reqPoolKey || reqPoolKey !== bucketPoolKey) continue;
               const billedAt = Number.isFinite(request.timestampMs)
                 ? request.timestampMs + (Number.isFinite(request.durationMs) && request.durationMs > 0 ? request.durationMs : 0)

@@ -1,6 +1,6 @@
 {
   "id": "periodic-models",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "coreApi": 4,
   "order": 45,
   "defaultInstalled": false,
@@ -15,6 +15,7 @@
     "zh-TW": "18 列全息元素週期表模型選擇器，自動識別 Google 化學元素家族並支援為每個模型獨立配置自動壓縮閾值。",
     "en": "18-column holographic periodic table model picker with automatic IUPAC element matching and per-model auto-compact thresholds."
   },
+  "serverEntry": "./service.mjs",
   "settingsSchema": "./settings.mjs",
   "inlineModuleScripts": [
     "lib/elements.mjs"

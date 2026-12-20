@@ -150,3 +150,40 @@ test('standalone picker uses live context without a transcript provider, dedupli
   f.refresh();
   assert.deepEqual(f.calls, ['active', 'active']);
 });
+
+test('independent windows patch individual caps and thresholds without replacing other models', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-model-settings-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { createHookBus } = await import('@agy-max/core-src/packages/core/hook-bus.mjs');
+  const { registerModule: registerTelemetry } = await import('../plugins/telemetry/service.mjs');
+  const { registerModule: registerPicker } = await import('../plugins/periodic-models/service.mjs');
+  t.after(registerPluginSettings(telemetry));
+  t.after(registerPluginSettings(picker));
+  const store = createSettingsStore(dir);
+  const bus = createHookBus();
+  t.after(() => bus.clear());
+  const ctx = { settings: store, dataDir: dir, appDir: dir };
+  await registerTelemetry(bus.scope('telemetry'), ctx);
+  registerPicker(bus.scope('periodic-models'), ctx);
+  const cap = (modelKey, tokens) => bus.dispatchRpc('telemetry.contextCap', { modelKey, tokens });
+  const rule = (edits, reset = false) => bus.dispatchRpc('periodicModels.thresholds', { edits, reset });
+  await Promise.all([cap('minimax', 780000), cap('gemini 4 carbon', 400000),
+    rule({ 'gemini-4-neon': 768000 }), rule({ 'claude-opus-5.5': 0 })]);
+  assert.deepEqual(store.get().contextWindowOverrides, { minimax: 780000, 'gemini 4 carbon': 400000 });
+  assert.deepEqual(store.get().modelAutoCompactMap, { 'gemini-4-neon': 768000, 'claude-opus-5.5': 0 });
+  await cap('minimax', null);
+  await rule({ 'gemini-4-carbon': 100000 }, true);
+  assert.deepEqual(store.get().modelAutoCompactMap, { 'gemini-4-carbon': 100000 });
+  await assert.rejects(cap('constructor', 200000));
+  await assert.rejects(cap('minimax', 999));
+  await assert.rejects(rule({ test: -1 }, true));
+  assert.deepEqual(store.get().contextWindowOverrides, { 'gemini 4 carbon': 400000 });
+  assert.deepEqual(store.get().modelAutoCompactMap, { 'gemini-4-carbon': 100000 });
+  const full = Object.fromEntries(Array.from({ length: 128 }, (_, i) => ['model-' + i, 1000]));
+  store.set({ contextWindowOverrides: full, modelAutoCompactMap: full });
+  await assert.rejects(cap('extra', 1000));
+  await assert.rejects(rule({ extra: 1000 }));
+  await cap('model-0', null);
+  await cap('extra', 1000);
+  assert.equal(Object.keys(store.get().contextWindowOverrides).length, 128);
+});
