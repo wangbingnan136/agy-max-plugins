@@ -618,3 +618,98 @@ for (const switchAccount of [false, true]) {
     assert.deepEqual(observed, [[email, 0.35]]);
   });
 }
+
+function timingHarness(language = 'zh-CN') {
+  const settings = { enabled: true, language, timing: true };
+  let responses = [];
+  const document = {
+    querySelector: () => null,
+    querySelectorAll: sel => (sel === '[data-testid="agent-response"]' ? responses : [])
+  };
+  const kit = {
+    R: { Fragment: Symbol('Fragment'), createElement: () => null },
+    h: (type, props, ...children) => ({ type, props: props || {}, children }),
+    t: s => s,
+    uiText: (zh, en) => language === 'en' ? en : language === 'zh-TW' && zh === '用时' ? '用時' : zh,
+    toTw: s => s, hasMod: () => true, adapter: {}, request: async () => ({}), emit() {},
+    useRevision: () => 0, currentId: () => 'conv-1',
+    stateForConversation: () => ({ conversationId: 'conv-1' }),
+    isExecActive: () => false, changeSettings: async () => {}, openManagementTab() {},
+    writeClipboardText() {}, renderRoot() {}, dropRoots() {}, dropRoot: () => false,
+    prism: null, getService: () => null, turnFor: response => response.turn,
+    options: () => settings
+  };
+  const context = vm.createContext({ document, console, __agyInstalledModules: ['telemetry'], clearTimeout() {}, setTimeout() { return 1; } });
+  vm.runInContext(busSource, context);
+  vm.runInContext(telemetryClientSource, context);
+  context.__agyModuleBus.runHookSync('host.ready', null, { kit });
+  const panel = context.__agyModuleBus.listConversationPanels().find(p => p.moduleId === 'telemetry');
+  assert.ok(panel, 'telemetry registers a conversation panel');
+  const setResponse = spans => {
+    const attrs = new Map([['data-tooltip-id', 'native-tip']]);
+    const nativeWorked = {
+      isConnected: true,
+      spans,
+      getAttribute: key => (attrs.has(key) ? attrs.get(key) : null),
+      setAttribute: (key, value) => { attrs.set(key, String(value)); },
+      removeAttribute: key => { attrs.delete(key); },
+      querySelector: sel => sel.includes('text-muted-foreground')
+        ? spans.find(span => typeof span.className === 'string' && span.className.split(/\s+/).includes('truncate') && span.className.split(/\s+/).includes('min-w-0'))
+        : null,
+      querySelectorAll: sel => (sel === 'span' ? spans : [])
+    };
+    const response = {
+      isConnected: true,
+      turn: { turnNumber: 1, status: 'completed', completedAtIso: '2026-12-20T00:00:00Z', durationMs: 4200 },
+      querySelector: sel => (sel === '[data-testid="worked-for-collapsible"]' ? nativeWorked : null)
+    };
+    responses = [response];
+    return { nativeWorked, attrs };
+  };
+  return {
+    context, panel, kit, setResponse,
+    sync: () => panel.sync(kit, { activeId: 'conv-1' }),
+    dispose: () => context.__agyModuleBus.unload('telemetry')
+  };
+}
+
+test('turn timing labels official simplified/traditional wording, prefers the node and restores on unload', () => {
+  // A known label node is updated even when its text is not in the fallback list.
+  const nodeFirst = timingHarness();
+  const first = nodeFirst.setResponse([{ textContent: 'schedule', isConnected: true }, { textContent: '耗时统计 12 秒', className: 'text-muted-foreground truncate min-w-0', isConnected: true }]);
+  nodeFirst.sync();
+  assert.equal(first.nativeWorked.spans[1].textContent, '用时 4秒');
+  assert.equal(first.nativeWorked.getAttribute('data-tooltip-id'), 'agy-completed-conv-1-1');
+  nodeFirst.dispose();
+  assert.equal(first.nativeWorked.spans[1].textContent, '耗时统计 12 秒');
+  assert.equal(first.nativeWorked.getAttribute('data-tooltip-id'), 'native-tip');
+
+  for (const [label, language, expected] of [
+    ['处理用时 12 秒', 'zh-CN', '用时 4秒'],
+    ['處理用時 12 秒', 'zh-TW', '用時 4秒'],
+    ['已工作 12 秒', 'zh-CN', '用时 4秒'],
+    ['已處理 12 秒', 'zh-TW', '用時 4秒'],
+    ['已執行 12 秒', 'zh-TW', '用時 4秒'],
+    ['用时 12 秒', 'zh-CN', '用时 4秒'],
+    ['用時 12 秒', 'zh-TW', '用時 4秒'],
+    ['Worked for 12s', 'en', 'Worked for 4s']
+  ]) {
+    const h = timingHarness(language);
+    const span = { textContent: label, isConnected: true };
+    const { nativeWorked, attrs } = h.setResponse([span]);
+    h.sync();
+    assert.equal(span.textContent, expected, label);
+    assert.equal(nativeWorked.getAttribute('data-tooltip-id'), 'agy-completed-conv-1-1', label);
+    h.dispose();
+    assert.equal(span.textContent, label, `${label} restored`);
+    assert.equal(attrs.get('data-tooltip-id'), 'native-tip', `${label} tooltip restored`);
+  }
+
+  // Unknown text without the label node is left alone.
+  const unknown = timingHarness();
+  const span = { textContent: '随便文本 12 秒', isConnected: true };
+  unknown.setResponse([span]);
+  unknown.sync();
+  assert.equal(span.textContent, '随便文本 12 秒');
+  unknown.dispose();
+});

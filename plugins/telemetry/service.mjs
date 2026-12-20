@@ -110,6 +110,11 @@ export async function registerModule(bus, ctx) {
   const REMOTE_DASHBOARD_CACHE_LIMIT = 32;
   const remoteDashboardCache = new Map();
   const remoteDashboardInflight = new Map();
+  const REMOTE_QUOTA_CACHE_LIMIT = 32;
+  const remoteQuotaCache = new Map();
+  const remoteQuotaInflight = new Map();
+  const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
+  const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
   let lastDashboardCache = null;
   let lastTtlMapCache = { stamp: '', map: {} };
 
@@ -128,6 +133,77 @@ export async function registerModule(bus, ctx) {
     && value.dataStamp
     && Array.isArray(value.requests)
   );
+
+  const storeRemoteQuotaCache = (sshHost, value) => {
+    remoteQuotaCache.delete(sshHost);
+    remoteQuotaCache.set(sshHost, value);
+    if (remoteQuotaCache.size > REMOTE_QUOTA_CACHE_LIMIT) {
+      remoteQuotaCache.delete(remoteQuotaCache.keys().next().value);
+    }
+  };
+
+  // Earliest cycle start across the sent buckets, matching what quota.observe filters by.
+  const remoteQuotaSinceMs = (groups, now) => {
+    let sinceMs = null;
+    for (const group of Array.isArray(groups) ? groups : []) {
+      for (const bucket of group?.buckets || []) {
+        const isWeekly = bucket?.window === 'weekly' || /weekly/i.test(String(bucket?.bucketId || ''));
+        const windowMs = isWeekly ? SEVEN_DAYS_MS : FIVE_HOURS_MS;
+        const start = Number.isFinite(bucket?.resetTimeMs) ? bucket.resetTimeMs - windowMs : now - windowMs;
+        if (sinceMs == null || start < sinceMs) sinceMs = start;
+      }
+    }
+    return sinceMs == null ? now - SEVEN_DAYS_MS : sinceMs;
+  };
+
+  const readRemoteQuotaRequests = (sshHost, sinceMs) => {
+    const existing = remoteQuotaInflight.get(sshHost);
+    if (existing && existing.sinceMs === sinceMs) {
+      return existing.promise;
+    }
+    const run = async () => {
+      try {
+        if (existing) {
+          await existing.promise.catch(() => null);
+        }
+        const cached = remoteQuotaCache.get(sshHost);
+        const usable = isHealthyRemoteDashboard(cached) && cached.sinceMs === sinceMs;
+        let remoteRes = usable
+          ? await ctx.remote.quotaRequests(sshHost, { sinceMs, ifStamp: cached.dataStamp })
+          : await ctx.remote.quotaRequests(sshHost, { sinceMs });
+        if (remoteRes?.unchanged) {
+          if (usable) {
+            const merged = {
+              ...cached,
+              dataStamp: remoteRes.dataStamp || cached.dataStamp,
+              updatedAtMs: Number.isFinite(remoteRes.updatedAtMs) ? remoteRes.updatedAtMs : cached.updatedAtMs
+            };
+            storeRemoteQuotaCache(sshHost, merged);
+            return merged;
+          }
+          remoteRes = await ctx.remote.quotaRequests(sshHost, { sinceMs });
+        }
+        if (isHealthyRemoteDashboard(remoteRes)) {
+          storeRemoteQuotaCache(sshHost, { ...remoteRes, sinceMs });
+        }
+        return remoteRes;
+      } finally {
+        if (remoteQuotaInflight.get(sshHost) === entry) {
+          remoteQuotaInflight.delete(sshHost);
+        }
+      }
+    };
+    let start;
+    const entry = {
+      sinceMs,
+      promise: new Promise((resolve, reject) => {
+        start = () => run().then(resolve, reject);
+      })
+    };
+    remoteQuotaInflight.set(sshHost, entry);
+    start();
+    return entry.promise;
+  };
 
   const readRemoteDashboard = (sshHost, { force = false } = {}) => {
     const isForced = Boolean(force);
@@ -387,15 +463,25 @@ export async function registerModule(bus, ctx) {
     const rates = pricing.get().rates;
     const planKey = typeof request.planKey === 'string' ? request.planKey : '';
     if (sshHost) {
-      const remoteData = await readRemoteDashboard(sshHost, { force: false }).catch(() => null);
-      const remoteReqs = !remoteData || remoteData._degraded
-        ? (remoteDashboardCache.get(sshHost)?.requests || [])
-        : (Array.isArray(remoteData?.requests) ? remoteData.requests : []);
+      const now = Date.now();
+      let remoteReqs = null;
+      if (typeof ctx.remote.quotaRequests === 'function') {
+        const windowed = await readRemoteQuotaRequests(sshHost, remoteQuotaSinceMs(request.groups, now)).catch(() => null);
+        if (windowed && !windowed._degraded && Array.isArray(windowed.requests)) {
+          remoteReqs = windowed.requests;
+        }
+      }
+      if (!remoteReqs) {
+        const remoteData = await readRemoteDashboard(sshHost, { force: false }).catch(() => null);
+        remoteReqs = !remoteData || remoteData._degraded
+          ? (remoteDashboardCache.get(sshHost)?.requests || [])
+          : (Array.isArray(remoteData?.requests) ? remoteData.requests : []);
+      }
       return getRemoteQuota(sshHost).observe(
         request.groups,
         remoteReqs,
         rates,
-        Date.now(),
+        now,
         request.accountKey,
         { knownAccountCount: 1, planKey, recordTimeline: false }
       );

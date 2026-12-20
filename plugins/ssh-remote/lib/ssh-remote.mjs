@@ -366,6 +366,37 @@ function handleLine(line) {
       } else {
         result = dash;
       }
+    } else if (req.method === 'quotaRequests') {
+      // Ported from agy-powertools (commit 941d9cd, PR #398, MIT): send only quota-window requests, compact fields.
+      if (!sqlite) {
+        throw new Error('远端 Node ' + process.versions.node + ' 不支持 node:sqlite，无法读取用量统计；请在远端安装 Node 22.13 或更高版本');
+      }
+      const dash = usageDashboard(getAppDataDir(), { force: params.force === true });
+      if (typeof params.ifStamp === 'string' && params.ifStamp && !dash?._degraded && dash?.dataStamp && params.ifStamp === dash.dataStamp) {
+        result = { unchanged: true, dataStamp: dash.dataStamp, updatedAtMs: dash.updatedAtMs };
+      } else if (dash?._degraded) {
+        result = dash;
+      } else {
+        const sinceMs = Number.isFinite(params.sinceMs) && params.sinceMs > 0 ? params.sinceMs : 0;
+        const requests = [];
+        for (const r of (Array.isArray(dash?.requests) ? dash.requests : [])) {
+          if (!Number.isFinite(r?.timestampMs)) continue;
+          const durationMs = Number.isFinite(r.durationMs) && r.durationMs > 0 ? r.durationMs : 0;
+          if (sinceMs > 0 && r.timestampMs + durationMs < sinceMs) continue;
+          requests.push({
+            id: r.id,
+            model: r.model,
+            ...(r.role ? { role: r.role } : {}),
+            timestampMs: r.timestampMs,
+            ...(durationMs > 0 ? { durationMs } : {}),
+            inputTokens: r.inputTokens,
+            cacheReadTokens: r.cacheReadTokens,
+            outputTokens: r.outputTokens,
+            ...(r.accountEmail ? { accountEmail: r.accountEmail } : {})
+          });
+        }
+        result = { requests, dataStamp: dash.dataStamp, updatedAtMs: dash.updatedAtMs };
+      }
     } else if (req.method === 'search') {
       const { searchTranscripts } = __req('./transcript-search.mjs');
       result = searchTranscripts(params.query, {
@@ -787,6 +818,9 @@ export function createRemoteTelemetryBridge({
     },
     dashboard(host, params = {}) {
       return call(host, 'dashboard', params, { force: params?.force === true, timeoutMs: Math.max(requestTimeoutMs, 35000) });
+    },
+    quotaRequests(host, params = {}) {
+      return call(host, 'quotaRequests', params, { force: params?.force === true, timeoutMs: Math.max(requestTimeoutMs, 35000) });
     },
     search(host, params = {}) {
       return call(host, 'search', params);

@@ -12,6 +12,8 @@ const baseline = [
   { model: 'gemini-4-neon', input: 3, cache: 0.15, output: 15 },
   { model: 'gemini-4-hydrogen', input: 1.5, cache: 0.075, output: 7.5 },
   { model: 'gemini-4-helix', input: 0.3, cache: 0.015, output: 2.5 },
+  // Helium rate follows agy-powertools 647a873 (MIT); not re-verified online.
+  { model: 'gemini-helium', input: 1.5, cache: 0.075, output: 7.5, verifiedAt: '2026-12-19' },
   { model: 'gemini-3.8-flash-low', input: 0.3, cache: 0.03, output: 2.5 },
   { model: 'gemini-3.8-flash', input: 0.75, cache: 0.075, output: 3.75, until: '2027-01-01', next: { input: 1.5, cache: 0.15, output: 7.5 } },
   { model: 'gemini-3.7-flash-low', input: 0.3, cache: 0.03, output: 2.5 },
@@ -34,7 +36,7 @@ const baseline = [
   { model: 'gemini-2.5-pro', input: 1.25, cache: 0.125, output: 10 },
   { model: 'gemini-2.5-flash-lite', input: 0.1, cache: 0.01, output: 0.4 },
   { model: 'gemini-2.5-flash', input: 0.3, cache: 0.03, output: 2.5 }
-].map(r=>({...r,source:SOURCE,verifiedAt}));
+].map(r=>({source:SOURCE,verifiedAt,...r}));
 const PARTNER_SOURCE='https://cloud.google.com/model-garden/partner-models/pricing';
 const OPENAI_SOURCE='https://openai.com/api/pricing/';
 const partnerBaseline=[
@@ -115,24 +117,65 @@ export function estimateCost(request, rates) {
   const cost = (inputTokens * active.input + cacheReadTokens * active.cache + outputTokens * active.output) / 1e6 + imageCost;
   return Number.isFinite(cost) ? cost : null;
 }
+// {#id} HTML table parsing follows agy-powertools ce49c0f (MIT).
+function stripStoragePrices(text) {
+  return String(text || '').replace(/\$[\d.]+\s*\/\s*[\d,]+\s*tokens\s+per\s+hour\s*\(storage price\)(?:\s+(?:through|starting)\s+[A-Z][a-z]+\s+\d{1,2},\s+\d{4}\.?)?/gi, ' ');
+}
+function cleanPricingCell(html) {
+  // Only strip actual HTML tags so prompt-tier inequalities like "<= 200k ... > 200k" stay intact.
+  return String(html || '')
+    .replace(/<\/?[a-z][^>]*>/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&amp;/gi, '&')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+function parseDollars(text) {
+  return stripStoragePrices(text).match(/\$([\d.]+)/g)?.map(s => Number(s.slice(1))) || [];
+}
 export function parseOfficialPricing(markdown, date=new Date().toISOString().slice(0,10)) {
   const rates=[];
-  for (const section of markdown.split(/^## /m).slice(1)) {
-    const id=section.match(/id="(gemini-[^"]+)"/i)?.[1];
-    if (!id || /image|live|tts|embedding|robotics/.test(id)) continue;
-    const standard=section.split(/tab title="Standard"/)[1]?.split(/\{% \/tab %\}/)[0];
-    if (!standard) continue;
-    const price=label=>{const chunk=standard.split(new RegExp(`\\* ${label}[^\\n]*\\n`,'i'))[1]?.split(/\n\s*---/)[0]?.replace(/[^\n]*\(storage price\)[^\n]*/gi,'');return chunk?.match(/\$([\d.]+)/g)?.map(s=>Number(s.slice(1)))||[];};
-    const input=price('Input price'), output=price('Output price'), cache=price('Context caching price');
-    if (!input.length||!output.length||!cache.length) continue;
-    const r={model:id,input:input[0],output:output[0],cache:cache[0],source:SOURCE,verifiedAt:date};
-    const future=standard.match(/starting ([A-Z][a-z]+ \d{1,2}, \d{4})/i);
-    if(future&&input[1]!=null&&output[1]!=null&&cache[1]!=null){
-      r.until=new Date(future[1]+' 00:00:00 UTC').toISOString().slice(0,10);
-      r.next={input:input[1],output:output[1],cache:cache[1]};
+  for (const section of String(markdown || '').split(/^## /m).slice(1)) {
+    const idMatch = section.match(/id="(gemini-[^"]+)"/i) || section.match(/^[^\n]*\{#(gemini-[^}\s]+)\}/i);
+    const id = idMatch?.[1];
+    if (!id || /image|live|tts|embedding|robotics|transcribe|omni|nano-banana|decision/.test(id)) continue;
+    let inputChunk = '', outputChunk = '', cacheChunk = '', futureSource = '';
+    const legacyStandard = section.split(/tab title="Standard"/)[1]?.split(/\{% \/tab %\}/)[0];
+    if (legacyStandard) {
+      const chunk = label => legacyStandard.split(new RegExp(`\\* ${label}[^\\n]*\\n`,'i'))[1]?.split(/\n\s*---/)[0] || '';
+      inputChunk = chunk('Input price');
+      outputChunk = chunk('Output price');
+      cacheChunk = chunk('Context caching price');
+      futureSource = inputChunk || legacyStandard;
+    } else {
+      const stdStart = section.search(/^Standard\s*$/m);
+      if (stdStart < 0) continue;
+      const standardBlock = section.slice(stdStart).split(/^(?:Batch|Flex|Priority)\s*$/m)[0];
+      const table = standardBlock.match(/<table[\s\S]*?<\/table>/i)?.[0];
+      if (!table) continue;
+      const rows = [...table.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)].map(m =>
+        [...m[1].matchAll(/<t[hd][^>]*>([\s\S]*?)<\/t[hd]>/gi)].map(c => cleanPricingCell(c[1]))
+      );
+      const pick = re => rows.find(row => row.length >= 2 && re.test(row[0]))?.at(-1) || '';
+      inputChunk = pick(/^Input price/i);
+      outputChunk = pick(/^Output price/i);
+      cacheChunk = pick(/^Context caching price/i);
+      futureSource = stripStoragePrices(inputChunk);
     }
-    // Multi-modality prices need a richer usage breakdown. Leave them unpriced.
-    if(!r.until&&[input,output,cache].some(values=>values.length>1))continue;
+    const input = parseDollars(inputChunk), output = parseDollars(outputChunk), cache = parseDollars(cacheChunk);
+    if (!input.length || !output.length || !cache.length) continue;
+    const r = { model: id, input: input[0], output: output[0], cache: cache[0], source: SOURCE, verifiedAt: date };
+    const future = futureSource.match(/starting ([A-Z][a-z]+ \d{1,2}, \d{4})/i);
+    if (future && input[1] != null && output[1] != null && cache[1] != null) {
+      const parsedUntil = new Date(`${future[1]} 00:00:00 UTC`);
+      if (Number.isFinite(parsedUntil.getTime())) {
+        r.until = parsedUntil.toISOString().slice(0, 10);
+        r.next = { input: input[1], output: output[1], cache: cache[1] };
+      }
+    }
+    // Multi-tier and modality prices need a richer usage breakdown. Leave them unpriced.
+    if ([input, output, cache].some(values => values.length > (r.until ? 2 : 1))) continue;
     rates.push(r);
   }
   return rates;

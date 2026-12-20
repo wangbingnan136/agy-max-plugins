@@ -17,6 +17,8 @@
   let lastComposerTypingAtMs = 0, keepAliveQueueBusy = false, keepAliveRetryTimer = null;
   const quotaRingKeys = new WeakMap();
   const changedLabels = new Map();
+  const WORKED_LABEL_SELECTOR = '.text-muted-foreground.truncate.min-w-0';
+  const WORKED_LABEL_RE = /^(?:Worked for\b|用时(?:\s|$)|用時(?:\s|$)|处理用时(?:\s|$)|處理用時(?:\s|$)|已工作(?:\s|$)|已處理(?:\s|$)|已執行(?:\s|$))/;
   const fullTurnDetailsCache = new Map();
   let disposed = false;
   let activeKit = null;
@@ -2735,7 +2737,9 @@
         const completionSig = `${tooltipId}|${turn.durationMs}|${turn.completedAtIso}|${turn.toolCalls?.length || 0}|${turn._hasTruncatedDetails ? 'c' : 'f'}|${options.toolDetails}|${options.language}`;
         const nativeWorked = response.querySelector('[data-testid="worked-for-collapsible"]');
         if (nativeWorked) {
-          const label = [...nativeWorked.querySelectorAll('span')].find(el => /^Worked for|^用时 |^用時 /.test(el.textContent));
+          // Prefer the label node itself so official wording changes still update the turn; keep a text fallback.
+          const label = (typeof nativeWorked.querySelector === 'function' ? nativeWorked.querySelector(WORKED_LABEL_SELECTOR) : null)
+            || [...nativeWorked.querySelectorAll('span')].find(el => WORKED_LABEL_RE.test(String(el.textContent || '').trimStart()));
           if (label) {
             if (!changedLabels.has(label)) changedLabels.set(label, { text: label.textContent, target: nativeWorked, tooltip: nativeWorked.getAttribute('data-tooltip-id') });
             const labelText = `${uiText('用时', 'Worked for')} ${duration(turn.durationMs)}`;
