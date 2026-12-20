@@ -523,3 +523,50 @@ test('sidebar-drawers renders Scheme B cards, supports all 5 i18n languages, tog
   assert.equal(projSec.querySelector('[data-testid="agy-sidebar-fold-toggle"]'), null);
   assert.equal(pinH2.getAttribute('data-agy-drawer-sec-title'), null);
 });
+
+test('sidebar-drawers never disguises status-idle section as Projects even when it hosts Create New Project button', () => {
+  const { doc } = makeMiniDom();
+  const sidebar = doc.createElement('div');
+  sidebar.setAttribute('data-testid', 'conversation-list-sidebar');
+  doc.body.appendChild(sidebar);
+  const virtualInner = doc.createElement('div');
+  sidebar.appendChild(virtualInner);
+
+  const statusWrap = doc.createElement('div');
+  statusWrap.setAttribute('data-index', '0');
+  statusWrap.setAttribute('data-sidebar-section-drop-id', 'status-idle');
+  statusWrap.style.transform = 'translateY(0px)';
+  const statusSec = doc.createElement('div');
+  statusSec.setAttribute('data-testid', 'section-header');
+  statusSec.setAttribute('data-section-id', 'status-idle');
+  statusSec.setAttribute('data-title', 'Idle');
+  const statusH2 = doc.createElement('h2');
+  statusH2.textContent = '空闲';
+  const addProjBtn = doc.createElement('button');
+  addProjBtn.setAttribute('aria-label', 'Create New Project');
+  statusSec.appendChild(statusH2);
+  statusSec.appendChild(addProjBtn);
+  statusWrap.appendChild(statusSec);
+  virtualInner.appendChild(statusWrap);
+
+  const ctx = vm.createContext({ globalThis: {} });
+  ctx.globalThis = ctx;
+  vm.runInContext(drawersSource, ctx);
+  const ctrl = ctx.__agyCreateSidebarDrawers({
+    doc,
+    win: { requestAnimationFrame: fn => { fn(); return 1; }, cancelAnimationFrame: () => {} },
+    storage: { getItem: () => null, setItem: () => {} },
+    options: () => ({ language: 'zh-CN' }),
+    currentId: () => '',
+    chatTree: () => null,
+    adapter: {
+      sidebarDrawerSnapshot: () => ({ projectIds: ['status-idle'], countsByProject: { 'status-idle': 1 }, collapsedProjectIds: [], expandedProjectIds: [], forceExpandAll: false }),
+      setSidebarDrawers() {},
+      setSidebarFoldState() {}
+    }
+  });
+  ctrl.sync({ enabled: true });
+  assert.equal(statusH2.getAttribute('data-agy-drawer-sec-title'), null, 'status-idle section must NOT be renamed to 项目');
+  assert.equal(statusSec.querySelector('[data-testid="agy-sidebar-fold-toggle"]'), null);
+  ctrl.dispose();
+});

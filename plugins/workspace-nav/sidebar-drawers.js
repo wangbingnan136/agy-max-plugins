@@ -1071,16 +1071,21 @@
     function classifySectionHeader(secEl) {
       if (!secEl) return '';
       if (secEl.matches?.('[data-testid="pinned-section-header"]')) return 'pinned';
+      const secId = String(secEl.getAttribute?.('data-section-id') || '').trim().toLowerCase();
+      if (secId === 'pinned' || secId === 'section-pinned') return 'pinned';
+      // Non-project groupings (e.g. status-idle / status-running / repo / env) also host the "Create New Project" button; never disguise them as "Projects".
+      if (secId && secId !== 'projects' && secId !== 'section-projects' && !secId.includes('project')) return '';
       const dataTitle = String(secEl.getAttribute?.('data-title') || '').trim().toLowerCase();
       if (PINNED_LABELS.has(dataTitle)) return 'pinned';
       if (PROJECTS_LABELS.has(dataTitle)) return 'projects';
+      if (dataTitle) return '';
       const titleNode = secEl.querySelector?.('[data-agy-orig-sec-text], h2, [data-testid="section-header-title"]') || secEl.firstElementChild || secEl;
       const origTitle = titleNode.getAttribute?.('data-agy-orig-sec-text')
         ?? String(titleNode.textContent || '').trim();
       const lower = origTitle.toLowerCase();
       if (PINNED_LABELS.has(lower)) return 'pinned';
       if (PROJECTS_LABELS.has(lower)) return 'projects';
-      if (secEl.querySelector?.('button[aria-label*="Project" i], button[aria-label*="项目"], button[aria-label*="專案"]')) {
+      if (!lower && secEl.querySelector?.('button[aria-label*="Project" i], button[aria-label*="项目"], button[aria-label*="專案"]')) {
         return 'projects';
       }
       return '';
