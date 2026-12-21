@@ -1145,6 +1145,8 @@
     const cleanName = stripImagePrefix(entry.media.description || '');
 
     if (typeof NativeLightbox === 'function') {
+      // Antigravity 2.42 reads caption.title; a plain string there crashes the whole page. Older clients render the string.
+      const objectCaption = String(NativeLightbox).includes('.title.trim()');
       return R.createElement(NativeLightbox, {
         media: entry.media,
         isOpen: true,
@@ -1152,7 +1154,7 @@
         src: fullSrc || undefined,
         originalFilePath: cleanName || entry.media.uri || caption,
         conversationId: cascadeId || undefined,
-        caption,
+        caption: objectCaption ? { title: caption, description: '' } : caption,
         itemKey: `agy-img-${entry.number}`,
         onPrevious: gallery.length > 1 ? () => onChangeIndex((activeIndex - 1 + gallery.length) % gallery.length) : undefined,
         onNext: gallery.length > 1 ? () => onChangeIndex((activeIndex + 1) % gallery.length) : undefined
