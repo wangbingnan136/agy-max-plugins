@@ -802,6 +802,8 @@
     const snap=btwTreeSnapshot();
     const sampleTs=Object.values(summaries).find(v=>v?.lastModifiedTime)?.lastModifiedTime||null;
     const updates=[];
+    // One page lookup answers every side chat in this pass; older cores have no sharedLookups.
+    const execById=new Map((kit.sharedLookups||(run=>run()))(()=>Object.keys(snap.parentByChild).map(cid=>[cid,kit.executionState(cid)])));
     for(const [cid,parentId] of Object.entries(snap.parentByChild)){
       const parentSum=summaries[parentId];
       const existing=summaries[cid]||extSummaries[cid]||null;
@@ -814,7 +816,7 @@
       ).replace(/\s+/g,' ').trim();
       const updatedSec=Number(existing?.lastModifiedTime?.seconds||disk.updatedAtSec||parentSum?.lastModifiedTime?.seconds||0);
       const createdSec=Number(existing?.createdTime?.seconds||disk.createdAtSec||updatedSec||0);
-      const exec=kit.executionState(cid);
+      const exec=execById.get(cid);
       const ext=extSummaries[cid]||null;
       // summaries[cid] is written by hydrateBtwSummaries itself; reading its status back latches running=true forever.
       const running=exec?[2,4].includes(exec.status):Boolean(!ext?.killed&&[2,4].includes(ext?.status));

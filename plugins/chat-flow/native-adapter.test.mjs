@@ -596,6 +596,32 @@ test('hydrateBtwSummaries clears running status once /btw finishes and conversat
 });
 
 
+test('hydrateBtwSummaries reads the page once per pass and hydrates the same summaries on a core without sharedLookups', () => {
+  const sideIds = Array.from({ length: 30 }, (_, index) => `btw-${index}`);
+  const hydrate = olderCore => {
+    const summaries = { parent: { status: 1, summary: 'Parent', lastModifiedTime: { seconds: 500 }, annotations: { sideQuestionCascadeIds: sideIds }, trajectoryMetadata: { projectId: 'proj-a' } } };
+    const reduxState = { trajectorySummaries: { summaries, externalSummaries: {} }, conversation: { localLastViewedTimes: {} } };
+    const reduxStore = { getState: () => reduxState, dispatch(action) { if (action.type === 'trajectorySummaries/applyStreamBatch') for (const [cid, proto] of action.payload.updates) summaries[cid] = proto; } };
+    const running = { conversationId: 'btw-7', status: 2, turns: [{ startStepIndex: 0 }] };
+    const input = { '__reactFiber$f': { tag: 10, type: {}, memoizedProps: { value: { store: reduxStore, cascadeContext: { state: { agentStateProvider: { getState: () => running } } } } }, return: null } };
+    let queries = 0;
+    const context = vm.createContext({ document: { querySelector: () => { queries++; return input; }, querySelectorAll: selector => { queries++; return selector.includes('Message input') ? [input] : []; } } });
+    const adapter = boot(context);
+    const shares = typeof adapter.kit.sharedLookups === 'function';
+    if (olderCore) delete adapter.kit.sharedLookups;
+    adapter.setBtwSubtree(true);
+    queries = 0;
+    adapter.hydrateBtwSummaries();
+    return { queries, shares, statuses: sideIds.map(id => summaries[id]?.status).join('') };
+  };
+  const current = hydrate(false), older = hydrate(true);
+  assert.equal(current.statuses, sideIds.map(id => (id === 'btw-7' ? 2 : 1)).join(''));
+  assert.equal(older.statuses, current.statuses);
+  // The released core may predate sharedLookups; the summaries above must match either way.
+  if (current.shares) assert.ok(current.queries * 10 < older.queries, JSON.stringify({ current: current.queries, older: older.queries }));
+});
+
+
 test('installRequestOverrides fails soft when conversation service is unmounted and binds sendService later via ensureRequestHook', async () => {
   const baseConfig = { checkpointConfig: { enabled: true }, plannerConfig: { noToolExplanation: true } };
   const nativeResolve = () => baseConfig;
