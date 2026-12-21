@@ -10,6 +10,9 @@
       Tabs, Select, CalendarDropdown, DateRangePicker, Tip, Refresh, Spark, ModalFrame,
       readSavedUiKey, writeSavedUiKey, env
     } = kit;
+    // Follows Antigravity's Hide name and email switch through the core's kit.privacy; older cores never hide.
+    const hide = value => env.adapter?.kit?.privacy?.mask?.(value) ?? value;
+    const identityHidden = () => Boolean(env.adapter?.kit?.privacy?.hidden?.());
 
 function formatStepDur(ms){if(!Number.isFinite(ms)||ms<0)return '';if(ms<1000)return `${(Math.max(100,Math.round(ms/100)*100)/1000).toFixed(1)}s`;if(ms<60000)return `${(ms/1000).toFixed(1)}s`;return `${Math.floor(ms/60000)}m ${Math.floor(ms%60000/1000)}s`;}
 function formatClock(ms){if(!Number.isFinite(ms)||ms<0)return '';return `${Math.floor(ms/60000)}:${String(Math.floor(ms%60000/1000)).padStart(2,'0')}`;}
@@ -434,8 +437,8 @@ function OverviewQuotaBanner({jumpSeq=0}){
     rootRef.current?.scrollIntoView?.({behavior:'smooth',block:'start'});
   },[jumpSeq]);
   if(!groups.length&&!cap.plan&&!cap.subscription&&!cap.email)return null;
-  const emailText=cap.email||'';
-  const nameText=cap.name||'';
+  const emailText=hide(cap.email||'');
+  const nameText=hide(cap.name||'');
   const weeklyUsd=summarizeWeeklyUsdEstimates(groups,estimatesList);
   const doRefresh=async()=>{
     if(refreshing||typeof env.refreshAccountQuotas!=='function')return;
@@ -854,18 +857,18 @@ function GripIcon(){return h('svg',{width:13,height:13,viewBox:'0 0 24 24',fill:
 function AliasTag({alias}){if(!alias)return null;return h('span',{className:'pt-acct-alias-tag',title:alias,'data-testid':'agy-account-alias-tag'},h(TagIcon),h('span',null,alias));}
 function AccountAvatar({account,size='sm'}){
   const H=helpers(),plan=planInfoOf(account?.tier);
-  if(account?.avatarUrl){
+  if(account?.avatarUrl&&!identityHidden()){
     return h('span',{className:'pt-acct-avatar','data-size':size,'data-photo':'true','aria-hidden':true},h('img',{src:account.avatarUrl,alt:'',className:'pt-acct-avatar-img'}));
   }
   const initial=H?H.accountInitials(account):String(account?.name||account?.email||account?.alias||'A').trim().slice(0,1).toUpperCase()||'A';
   return h('span',{className:'pt-acct-avatar','data-plan':plan.style,'data-size':size,'aria-hidden':true},initial);
 }
 function bucketToneColor(tone){return tone==='critical'?'var(--error)':tone==='warning'?'var(--warning)':'var(--primary)';}
-function displayAccountName(account){return account?.name||account?.email?.split('@')[0]||'-';}
+function displayAccountName(account){const name=account?.name||account?.email?.split('@')[0];return name?hide(name):'-';}
 function shortGroupName(group){return group?.shortName||helpers()?.quotaGroupMeta?.(group)?.shortName||(group?.key==='gemini'?'Gemini':'Claude / GPT');}
 function compactGroupName(group){return group?.compactName||group?.shortName||helpers()?.quotaGroupMeta?.(group)?.compactName||(group?.key==='gemini'?'Gemini':'Claude/GPT');}
 function SwitchConfirmModal({target,active,runningTurn,busy,error,onConfirm,onCancel}){
-  const display=a=>a?`${displayAccountName(a)} (${a.email})`:'-';
+  const display=a=>a?`${displayAccountName(a)} (${hide(a.email)})`:'-';
   return h(ModalFrame,{open:!!target,title:text('切换账号','Switch account'),onClose:busy?undefined:onCancel,testId:'agy-account-switch-dialog'},
     h('div',{className:'pt-stack',style:{gap:12}},
       h('div',{style:{fontSize:13,lineHeight:1.6}},text(`即将从 ${display(active)} 切换到 ${display(target)}。`,`Switch from ${display(active)} to ${display(target)}.`)),
@@ -964,7 +967,7 @@ function Quotas({active=true,accountsOnly=false}={}){
     h(AccountAvatar,{account:activeAcct,size:'sm'}),
     h('div',{style:{minWidth:0}},
       h('div',{style:{display:'flex',alignItems:'center',gap:6,flexWrap:'wrap'}},h('span',{style:{fontWeight:600}},displayAccountName(activeAcct)),h(AliasTag,{alias:activeAcct.alias})),
-      h('div',{className:'pt-muted'},activeAcct.email))):text('订阅方案','Plan');
+      h('div',{className:'pt-muted'},hide(activeAcct.email)))):text('订阅方案','Plan');
   const formatLastUsed=ts=>{
     if(!Number.isFinite(ts))return '-';
     const d=new Date(ts),pad=v=>String(v).padStart(2,'0');
@@ -1036,7 +1039,7 @@ function Quotas({active=true,accountsOnly=false}={}){
                             h('div',{style:{minWidth:0,flex:1}},
                               h('div',{className:'pt-acct-cell-primary'},
                                 h('span',{className:'pt-acct-cell-name',title:displayAccountName(acct)},displayAccountName(acct)),
-                                h('span',{className:'pt-muted pt-acct-cell-email',title:acct.email},acct.email)),
+                                h('span',{className:'pt-muted pt-acct-cell-email',title:hide(acct.email)},hide(acct.email))),
                               h('div',{className:'pt-acct-cell-badges'},
                                 h(PlanMiniBadge,{tier:acct.tier}),
                                 h(AliasTag,{alias:acct.alias}),
@@ -1099,7 +1102,7 @@ function Quotas({active=true,accountsOnly=false}={}){
                                 isActive&&h('span',{className:'pt-acct-pill','data-tone':'active'},text('当前使用','Active')),
                                 needsRelogin&&h('span',{className:'pt-acct-pill','data-tone':'warning'},text('需重新登录','Re-login required')),
                                 acct.disabled&&h('span',{className:'pt-acct-pill','data-tone':'critical'},text('已禁用','Disabled'))),
-                              h('div',{className:'pt-muted pt-label',style:{marginTop:2}},acct.email))),
+                              h('div',{className:'pt-muted pt-label',style:{marginTop:2}},hide(acct.email)))),
                       !editing&&h('div',{style:{display:'flex',alignItems:'center',gap:2,flexShrink:0}},
                         !isActive&&!acct.disabled&&h(Uy,{variant:'ghost',size:'icon',type:'button',className:'h-7 w-7',disabled:busy,tooltip:needsRelogin?text('需先重新登录该账号','Re-login required'):text('切换到此账号','Switch to this account'),'aria-label':needsRelogin?text('重新登录','Re-login'):text('切换','Switch'),'data-testid':`agy-switch-account-${acct.id}`,onClick:()=>{setError('');if(needsRelogin){setAddOpen(true);return;}setSwitchTarget(acct);}},icon('compare_arrows',15)),
                         isActive&&h(Uy,{variant:'ghost',size:'icon',type:'button',className:'h-7 w-7',disabled:busy||!!busyAction,tooltip:text('刷新当前账号额度','Refresh current account quota'),'aria-label':text('刷新当前账号额度','Refresh current account quota'),'data-testid':`agy-refresh-quota-${acct.id}`,onClick:()=>{void doRefreshQuotas(acct.id);}},icon('refresh',15,{className:busyAction===`quota:${acct.id}`?'animate-spin':''})),

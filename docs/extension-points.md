@@ -5,7 +5,7 @@ Every extension point the core offers to plugins, with the core file that implem
 name | file | plugins get / return | added for
 --- | --- | --- | ---
 module.json rules | packages/core/module-registry.mjs pluginRuleFiles | [{file, setting?}] copied to Antigravity rules/ as agy-max-plugin-<id>-<name>.md while active and setting on | chat-flow prompt rules
-module.json agentHooks | packages/core/module-registry.mjs pluginHookEntries + scripts/plugin-hook.mjs | {name:{setting?, events:{Event:[{matcher?, script, timeout?}]}}} written to hooks.json; script runs with argv[2]=event, plugin settings registered | telemetry hooks
+module.json agentHooks | packages/core/module-registry.mjs pluginHookEntries + scripts/plugin-hook.mjs | {name:{setting?, events:{Event:[{matcher?, script, timeout?}]}}} written to hooks.json; script runs with argv[2]=event, plugin settings registered | telemetry hooks Events: SessionStart, PreInvocation, PostInvocation, PreToolUse, PostToolUse, Stop (SessionStart and Stop need a core newer than 1.6.4, older cores skip them; matcher applies to the two ToolUse events only).
 PLUGIN_SETTINGS migrate/exportValue/importValue/portable | lib/settings.mjs registerPluginSettings | see comment there | all plugins
 uninstallModule result | lib/native-host.mjs stopModule | return {credentialFailures, keepDataFiles} | ssh-remote, chat-flow purge
 settingsStore.restore | lib/settings.mjs | registry writes saved plugin values back unvalidated | registry
@@ -16,6 +16,7 @@ adapter.kit.beginInternalRequest / isInternalRequest / hasInternalRequests | lib
 adapter.kit.lastRequestTemplate / latestRequestTemplate | lib/native-client.js | read the payload template captured from the last outgoing request | telemetry keep-alive
 adapter.kit.beforeDirectory | lib/native-client.js | run a refresh hook before conversationDirectory reads native summaries | chat-flow btw tree
 adapter.kit.sharedLookups / adapter.sharedLookups | lib/native-client.js | sharedLookups(fn) runs fn and returns its result; fn must only read the page, and identical DOM/fiber lookups inside it are answered once (executionState, resolveAgentProvider, findChatContextForCascade, providers, pageSource). Absent in core 1.6.3 and earlier, so call it as (kit.sharedLookups\|\|(run=>run()))(fn) | chat-flow btw hydration, telemetry keep-alive pools
+adapter.kit.privacy | lib/native-client.js | follows Antigravity's Hide name and email switch: hidden() reads it, mask(text) returns w•••@g••• while it is on and the text unchanged otherwise, onChange(fn) fires when it flips; absent on core 1.6.4 and older, so call it as kit.privacy?.mask?.(text) ?? text | telemetry accounts, ssh-remote server list, colab account
 adapter.kit.projectOverride / setProjectOverride | lib/native-client.js | optimistic project move visible to core conversationDirectory/workspaceUri readers | workspace-nav project move
 adapter.kit.onSidebarItems / onSidebarData / onProjectHeader | lib/native-client.js | ordered transforms of the native sidebar/list hooks; each accepts {order,id,enabled} and the native hook returns when no transform is enabled | workspace-nav sidebar + chat-flow btw rows
 adapter.kit.addMediaCompactor | lib/native-client.js | register a sequence (docs, no slot) or slotted (images) file transformer on the native attach/paste path | telemetry image compact + chat-flow doc compact
