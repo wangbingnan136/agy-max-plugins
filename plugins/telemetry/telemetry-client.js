@@ -1508,6 +1508,11 @@
     }
 
     function computeKeepAlivePools(now = Date.now()) {
+      // One page lookup answers every session in this pass; older cores have no sharedLookups.
+      return (adapter.sharedLookups || (run => run()))(() => readKeepAlivePools(now));
+    }
+
+    function readKeepAlivePools(now) {
       const visibleIds = visiblePaneConversationIds();
       const maxKeepAliveSessions = Number.isInteger(options.cacheKeepAliveMaxSessions) ? options.cacheKeepAliveMaxSessions : 5;
       const maxCompactSessions = Number.isInteger(options.cacheHotCompactMaxSessions) ? options.cacheHotCompactMaxSessions : 5;
