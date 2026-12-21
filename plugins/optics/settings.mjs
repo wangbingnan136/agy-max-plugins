@@ -36,11 +36,22 @@ export const OPTICS_DEFAULTS = Object.freeze({
 
 export const OPTICS_KEYS = Object.freeze(Object.keys(OPTICS_DEFAULTS));
 
-const LEGACY_THEME_PALETTES = Object.freeze({ obsidian: 'kanagawa', warm: 'vesper', codex: 'vesper', claude: 'vesper' });
+const LEGACY_THEME_PALETTES = Object.freeze({
+  codex: 'warm',
+  claude: 'warm',
+  vesper: 'warm',
+  aurora: 'obsidian',
+  kanagawa: 'deepnight',
+  everforest: 'porcelain',
+  snowfall: 'obsidian',
+  frostmist: 'porcelain',
+  alpinesnow: 'deepnight',
+  winternight: 'deepnight'
+});
 
 const ENUMS = Object.freeze({
   userBubblePreset: ['accent', 'slate', 'ocean', 'sage', 'sand', 'plum', 'custom'],
-  themePalette: ['native', 'aurora', 'vesper', 'kanagawa', 'everforest', 'custom'],
+  themePalette: ['native', 'obsidian', 'warm', 'terracotta', 'porcelain', 'lilac', 'deepnight', 'custom'],
   wallpaperSwatch: [0, 1, 2],
   wallpaperFit: ['auto', 'contain', 'cover'],
   lightThemePreset: ['crystal', 'alabaster'],

@@ -61,13 +61,15 @@ test('setSidebarProjectPin enables Codex-style project pinning, orders loose pin
     const hasPinnedSection=(args.pinnedWorkspaces?.length||0)>0||(args.sortedPinnedIds?.length||0)>0;
     if(hasPinnedSection){
       out.push({type:'section-header',id:'section-pinned',title:'Pinned'});
-      for(const w of args.pinnedWorkspaces||[]){
-        out.push({type:'header',id:`header-${w.id}`,label:w.label,isCollapsed:false});
-        for(const it of w.items.slice(0,5))out.push({type:'row',id:it.cascadeId,cascadeId:it.cascadeId,isIndented:true,groupId:w.id,folderId:w.id});
-        if(w.items.length>5)out.push({type:'show-more',id:`show-more-${w.id}`,label:`Show ${w.items.length-5} More`,groupId:w.id,isIndented:true});
-      }
-      for(const cid of args.sortedPinnedIds||[]){
-        out.push({type:'row',id:cid,cascadeId:cid,isIndented:false,groupId:'pinned'});
+      if(!args.pinnedCollapsed){
+        for(const w of args.pinnedWorkspaces||[]){
+          out.push({type:'header',id:`header-${w.id}`,label:w.label,isCollapsed:false});
+          for(const it of w.items.slice(0,5))out.push({type:'row',id:it.cascadeId,cascadeId:it.cascadeId,isIndented:true,groupId:w.id,folderId:w.id});
+          if(w.items.length>5)out.push({type:'show-more',id:`show-more-${w.id}`,label:`Show ${w.items.length-5} More`,groupId:w.id,isIndented:true});
+        }
+        for(const cid of args.sortedPinnedIds||[]){
+          out.push({type:'row',id:cid,cascadeId:cid,isIndented:false,groupId:'pinned'});
+        }
       }
       out.push({type:'spacer',id:'spacer-section-pinned',height:16});
     }
@@ -137,6 +139,11 @@ test('setSidebarProjectPin enables Codex-style project pinning, orders loose pin
     'b0','b1','b2','b3','b4',
     'show-more-proj-b'
   ]);
+  // When Pinned is collapsed (section-pinned immediately followed by spacer-section-pinned), drop the idle 16px spacer
+  const collapsedItems=context.VWc({groups:[{id:'proj-a',label:'magpie',items:[]}],groupBy:'project',pinnedWorkspaces:[],sortedPinnedIds:['pin-chat-1'],pinnedCollapsed:true,onlyShowFirstFewConvos:{}});
+  assert.deepEqual(Array.from(collapsedItems,i=>i.id),['section-pinned','header-proj-a']);
+  const expandedItems=context.VWc({groups:[{id:'proj-a',label:'magpie',items:[]}],groupBy:'project',pinnedWorkspaces:[],sortedPinnedIds:['pin-chat-1'],pinnedCollapsed:false,onlyShowFirstFewConvos:{}});
+  assert.equal(expandedItems.some(i=>i.id==='spacer-section-pinned'),true);
 
   // Project header receives isPinned and onTogglePin automatically, and clears unpinned drag onPointerDown
   context.Tld({projectId:'proj-b',isPinned:false,onPointerDown:()=>{}});

@@ -72,7 +72,7 @@ test('Prism RPC scopes the diff and keeps unfinished or consent-sensitive capabi
     assert.deepEqual((await req('settings.import', {
       bundle: {
         settings: {
-          themePalette: 'vesper',
+          themePalette: 'warm',
           motionLevel: 'subtle',
           priorityWindow: '7d',
           sidebarProjectPin: false,
@@ -93,7 +93,7 @@ test('Prism RPC scopes the diff and keeps unfinished or consent-sensitive capabi
           contextLimit: 256000
         }
       }
-    })).patch, { themePalette: 'vesper', motionLevel: 'subtle', priorityWindow: '7d', sidebarProjectPin: false });
+    })).patch, { themePalette: 'warm', motionLevel: 'subtle', priorityWindow: '7d', sidebarProjectPin: false });
     await assert.rejects(
       req('settings.import', {
         bundle: {

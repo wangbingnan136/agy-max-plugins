@@ -1562,3 +1562,105 @@ test('failed side chat persistence restores the archive state and never deletes 
   assert.deepEqual(notes, ['agy-btw-archive-err', 'agy-btw-delete-err']);
   ctrl.dispose();
 });
+
+test('chat-tree keeps Pinned on the native inset, swaps the fold chevron onto the chat icon, and marks consecutive /btw children', () => {
+  const src = readFileSync(new URL('./native-chat-tree.js', import.meta.url), 'utf8');
+  const makeEl = (tag, initialAttrs = {}) => {
+    const attrs = new Map(Object.entries(initialAttrs));
+    const children = [];
+    return {
+      tagName: tag.toUpperCase(),
+      className: '',
+      style: {},
+      children,
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); },
+      hasAttribute(k) { return attrs.has(k); },
+      appendChild(c) { children.push(c); return c; },
+      append(...cs) { children.push(...cs); },
+      addEventListener() {},
+      querySelector(sel) {
+        if (sel === '[data-agy-btw-fold-btn="1"]') return children.find(c => c.getAttribute?.('data-agy-btw-fold-btn') === '1') || null;
+        return null;
+      },
+      remove() {}
+    };
+  };
+  const parentWrap = makeEl('div', { 'data-sidebar-row-id': 'p1', 'data-sidebar-section-id': 'pinned' });
+  const child1Wrap = makeEl('div', { 'data-sidebar-row-id': 'c1__pinned', 'data-sidebar-section-id': 'pinned' });
+  const child2Wrap = makeEl('div', { 'data-sidebar-row-id': 'c2__pinned', 'data-sidebar-section-id': 'pinned' });
+  const siblingWrap = makeEl('div', { 'data-sidebar-row-id': 's1', 'data-sidebar-section-id': 'pinned' });
+  const looseParent = makeEl('div', { 'data-sidebar-row-id': 'lp1', 'data-sidebar-section-id': 'standalone' });
+  const looseSibling = makeEl('div', { 'data-sidebar-row-id': 'ls1', 'data-sidebar-section-id': 'standalone' });
+  const pinnedHdr = makeEl('div', { 'data-testid': 'pinned-section-header' });
+  const pinnedFolder = makeEl('div', { 'data-testid': 'project-header' });
+  const pinnedFolderChat = makeEl('div', { 'data-sidebar-row-id': 'pf1', 'data-sidebar-section-id': 'proj-agy', 'data-sidebar-row-folder-id': 'proj-agy' });
+  const projectsHdr = makeEl('div', { 'data-testid': 'section-header' });
+  const regularFolder = makeEl('div', { 'data-testid': 'project-header' });
+  const regularFolderChat = makeEl('div', { 'data-sidebar-row-id': 'rf1', 'data-sidebar-section-id': 'proj-reg' });
+  const sidebar = {
+    querySelectorAll() { return [pinnedHdr, pinnedFolder, pinnedFolderChat, projectsHdr, regularFolder, regularFolderChat]; }
+  };
+  const allRows = [parentWrap, child1Wrap, child2Wrap, siblingWrap, pinnedFolderChat, regularFolderChat, looseParent, looseSibling];
+  const styles = [];
+  const doc = {
+    head: { appendChild(el) { styles.push(el); } },
+    body: { appendChild() {} },
+    createElement: tag => makeEl(tag),
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector(sel) { return sel === '[data-testid="conversation-list-sidebar"]' ? sidebar : null; },
+    querySelectorAll(sel) {
+      if (sel === '[data-sidebar-row-id]') return allRows;
+      if (sel === '[data-agy-btw-gutter="1"]') return [...allRows, pinnedFolder, regularFolder].filter(e => e.getAttribute('data-agy-btw-gutter') === '1');
+      if (sel === '[data-agy-btw-folder-child="1"]') return allRows.filter(e => e.getAttribute('data-agy-btw-folder-child') === '1');
+      if (sel === '[data-agy-btw-child-more="1"]') return allRows.filter(e => e.getAttribute('data-agy-btw-child-more') === '1');
+      if (sel === '[data-testid="project-header"][data-agy-btw-gutter="1"]') return [pinnedFolder, regularFolder].filter(e => e.getAttribute('data-agy-btw-gutter') === '1');
+      return [];
+    }
+  };
+  const ctx = vm.createContext({
+    document: doc,
+    window: { addEventListener() {}, removeEventListener() {} },
+    setTimeout: fn => { fn(); return 1; },
+    clearTimeout() {},
+    requestAnimationFrame: fn => { fn(); return 1; },
+    cancelAnimationFrame() {}
+  });
+  vm.runInContext(src, ctx);
+  const tree = ctx.__agyCreateChatTree({
+    document: doc,
+    window: { addEventListener() {}, removeEventListener() {} },
+    adapter: {
+      btwTreeSnapshot: () => ({
+        parentByChild: { c1: 'p1', c2: 'p1', lc1: 'lp1' },
+        childrenByParent: { p1: ['c1', 'c2'], lp1: ['lc1'] }
+      }),
+      setBtwSubtree() {},
+      setBtwTreeState() {},
+      setBtwPersistenceHooks() {}
+    },
+    request: async () => ({})
+  });
+  tree.sync({ enabled: true, btwEnabled: true, moveEnabled: false });
+  assert.equal(parentWrap.getAttribute('data-agy-btw-parent'), '1');
+  assert.equal(parentWrap.getAttribute('data-agy-btw-pinned'), '1', 'pinned parent is marked so it keeps the native inset');
+  assert.equal(child1Wrap.getAttribute('data-agy-btw-child'), '1', '"__pinned" row ids still resolve to their /btw parent');
+  assert.equal(child1Wrap.getAttribute('data-agy-btw-pinned'), '1');
+  assert.equal(siblingWrap.getAttribute('data-agy-btw-gutter'), null, 'pinned sibling keeps the native inset');
+  assert.equal(pinnedFolder.getAttribute('data-agy-btw-gutter'), null, 'pinned project folder keeps the native inset');
+  assert.equal(regularFolder.getAttribute('data-agy-btw-gutter'), null, 'project folder stays untouched');
+  assert.equal(looseSibling.getAttribute('data-agy-btw-gutter'), '1', 'other loose sections still share the /btw gutter');
+  assert.equal(looseParent.getAttribute('data-agy-btw-pinned'), null);
+  assert.equal(child1Wrap.getAttribute('data-agy-btw-child-more'), '1', 'non-last /btw child gets continuous rail marker');
+  assert.equal(child2Wrap.getAttribute('data-agy-btw-child-more'), null, 'last /btw child ends at L-elbow');
+  const css = styles[0].textContent;
+  assert.match(css, /margin-left:\s*38px\s*!important/, 'non-project /btw child indents to parent title axis');
+  assert.match(css, /:not\(\[data-agy-btw-project-parent="1"\]\):not\(\[data-agy-btw-pinned="1"\]\) \.agy-sidebar-row,/, 'pinned parent is excluded from the 26px gutter');
+  assert.match(css, /\[data-agy-btw-pinned="1"\]:is\(:hover, :focus-within, \[data-agy-btw-folded="0"\]\) \[data-testid="conversation-row-chat-icon"\]\s*\{\s*visibility:\s*hidden/, 'chevron swaps in for the chat icon');
+  assert.match(css, /\[data-agy-btw-child="1"\]\[data-agy-btw-pinned="1"\] \[data-testid="conversation-row-chat-icon"\]\s*\{\s*display:\s*none/, 'pinned side chats drop the chat icon so titles sit on the parent title line');
+  assert.ok(!css.includes('btw-folder-child'), 'pinned folder +18px shift is gone');
+  tree.dispose();
+  assert.equal(looseSibling.getAttribute('data-agy-btw-gutter'), null, 'dispose cleans sibling gutter attribute');
+});

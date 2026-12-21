@@ -1,5 +1,6 @@
 (() => {
   const PRIORITY_STORAGE_KEY = 'agy-powertools:priority-state-v1';
+  const PRIORITY_COLLAPSED_KEY = 'agy-priority-collapsed';
   const PRIORITY_WINDOW_MS = {
     '15m': 15 * 60 * 1000,
     '1h': 60 * 60 * 1000,
@@ -22,6 +23,9 @@
 
     let disposed = false;
     let sidebarFocusOpen = false;
+    let priorityCollapsed = (() => {
+      try { return globalThis.localStorage?.getItem(PRIORITY_COLLAPSED_KEY) === '1'; } catch { return false; }
+    })();
     let priorityMenuOpen = false;
     let priorityMenuTargetId = '';
     let lastActiveId = env.currentId?.() || '';
@@ -41,7 +45,13 @@
       .agy-bell-btn[data-active=true]{background:color-mix(in srgb,var(--primary) 15%,transparent);color:var(--primary)}
       .agy-bell-dot{position:absolute;top:4px;right:4px;width:6px;height:6px;border-radius:9999px;background:var(--primary);box-shadow:0 0 0 1.5px var(--background)}
       .agy-priority-panel{padding:6px 8px 8px;margin:2px 0 4px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:4px}
-      .agy-priority-head{position:relative;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:2px 4px 2px 6px;font-size:11.5px;font-weight:500;color:var(--muted-foreground);user-select:none}
+      .agy-priority-head{position:relative;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:2px 4px 2px 6px;font-size:14px;font-weight:400;line-height:20px;color:var(--foreground);user-select:none}
+      .agy-priority-toggle{display:inline-flex;align-items:center;gap:6px;min-width:0;padding:0;border:0;background:transparent;color:inherit;font:inherit;letter-spacing:inherit;line-height:inherit;cursor:pointer;text-align:left}
+      .agy-priority-toggle:focus-visible{outline:2px solid var(--primary);outline-offset:2px;border-radius:6px}
+      .agy-priority-count{display:inline-flex;align-items:center;justify-content:center;padding:1px 6px;border-radius:999px;font-size:11.5px;font-weight:500;line-height:1.25;font-variant-numeric:tabular-nums;background:color-mix(in srgb,var(--foreground) 7%,transparent);color:var(--muted-foreground)}
+      .agy-priority-chev{flex-shrink:0;color:var(--muted-foreground);opacity:.78;transition:transform 150ms cubic-bezier(.22,1,.36,1),opacity 120ms ease;transform:rotate(90deg)}
+      .agy-priority-chev[data-collapsed="1"]{transform:rotate(0deg)}
+      .agy-priority-toggle:hover .agy-priority-chev{opacity:1;color:var(--foreground)}
       .agy-priority-opt-btn{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--muted-foreground);cursor:pointer;transition:background 120ms ease,color 120ms ease;flex-shrink:0;overflow:hidden}
       .agy-priority-opt-btn:hover,.agy-priority-opt-btn:focus-visible,.agy-priority-opt-btn[data-open=true]{background:var(--sidebar-muted,var(--secondary));color:var(--foreground);outline:none}
       .agy-priority-menu{position:absolute;top:calc(100% + 4px);right:2px;min-width:236px;padding:8px;border-radius:16px;border:0.5px solid var(--border);background:color-mix(in srgb,var(--popover,var(--card)) 88%,transparent);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);color:var(--foreground);box-shadow:0 16px 40px rgba(0,0,0,.2);z-index:90;display:flex;flex-direction:column;gap:5px;animation:agy-soft-in 120ms ease-out both}
@@ -309,6 +319,10 @@
       const running = snap.running;
       const nextOpen = !sidebarFocusOpen;
       sidebarFocusOpen = nextOpen;
+      if (nextOpen && priorityCollapsed) {
+        priorityCollapsed = false;
+        try { globalThis.localStorage?.setItem(PRIORITY_COLLAPSED_KEY, '0'); } catch {}
+      }
       if (!nextOpen) priorityMenuOpen = false;
       persistPriorityState();
       if (nextOpen && !event?.altKey && !event?.shiftKey) {
@@ -402,6 +416,13 @@
         }));
     }
 
+    function setPriorityCollapsed(next) {
+      priorityCollapsed = Boolean(next);
+      if (priorityCollapsed) priorityMenuOpen = false;
+      try { globalThis.localStorage?.setItem(PRIORITY_COLLAPSED_KEY, priorityCollapsed ? '1' : '0'); } catch {}
+      env.mount?.(); env.emit?.();
+    }
+
     function setPriorityPref(key, value) {
       pendingPrefs[key] = value;
       syncPriorityItems();
@@ -440,10 +461,37 @@
       return h('section', {
         className: 'agy-priority-panel',
         'data-testid': 'agy-sidebar-focus-panel',
+        'data-collapsed': priorityCollapsed ? 'true' : 'false',
         'aria-label': uiText('优先事项', 'Priority')
       },
         h('div', { className: 'agy-priority-head' },
-          h('span', null, uiText('优先事项', 'Priority')),
+          h('button', {
+            type: 'button',
+            className: 'agy-priority-toggle',
+            'data-testid': 'agy-priority-collapse-btn',
+            'aria-expanded': String(!priorityCollapsed),
+            title: priorityCollapsed ? uiText('展开优先事项', 'Expand Priority') : uiText('收起优先事项', 'Collapse Priority'),
+            onClick: event => {
+              event.preventDefault();
+              event.stopPropagation();
+              setPriorityCollapsed(!priorityCollapsed);
+            }
+          },
+            h('span', { className: 'agy-priority-head-label' }, uiText('优先事项', 'Priority')),
+            items.length > 0 && h('span', { className: 'agy-priority-count', 'data-testid': 'agy-priority-count' }, String(items.length)),
+            h('svg', {
+              className: 'agy-priority-chev',
+              'data-collapsed': priorityCollapsed ? '1' : '0',
+              width: 12,
+              height: 12,
+              viewBox: '0 0 16 16',
+              fill: 'none',
+              stroke: 'currentColor',
+              strokeWidth: 1.7,
+              strokeLinecap: 'round',
+              strokeLinejoin: 'round',
+              'aria-hidden': true
+            }, h('path', { d: 'M6 4l4 4-4 4' }))),
           h('button', {
             type: 'button',
             className: 'agy-priority-opt-btn',
@@ -514,7 +562,7 @@
                 clearReadPriorityChats();
               }
             }, uiText('清除已读会话', 'Clear read chats')))),
-        items.length === 0
+        !priorityCollapsed && (items.length === 0
           ? h('div', { className: 'px-2 py-2 text-xs text-muted-foreground', 'data-testid': 'agy-sidebar-focus-empty' }, uiText('所选时间范围内暂无对话', 'No conversations in selected time window'))
           : h('div', { className: 'agy-priority-list', 'data-testid': 'agy-priority-list', role: 'region', 'aria-label': uiText('优先事项会话列表', 'Priority conversations'), tabIndex: 0, style: { '--agy-priority-visible-rows': options().priorityVisibleRows } }, items.map(item => {
               const cached = env.stateForConversation(item.id);
@@ -555,7 +603,7 @@
                       ? h('span', { 'data-testid': 'agy-priority-unread-dot', style: { width: 7, height: 7, borderRadius: 9999, background: 'var(--primary)', flexShrink: 0 } })
                       : null),
                 h('div', { className: 'agy-priority-preview' }, rawPreview || fallbackSub));
-            })));
+            }))));
     }
 
     function renderSidebarUi() {

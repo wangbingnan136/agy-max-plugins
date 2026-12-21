@@ -496,7 +496,8 @@ test('Overview defaults to Current weekly quota (本轮周限额内用量), disp
   ui.find(settingsTree, 'agy-module-configure-optics').props.onClick();
   settingsTree = ui.renderSettings();
   assert.equal(ui.find(settingsTree, 'agy-module-drawer')?.props?.['data-module-id'], 'optics');
-  assert.ok(ui.find(settingsTree, 'agy-theme-aurora'));
+  assert.ok(ui.find(settingsTree, 'agy-theme-obsidian'));
+  assert.ok(ui.find(settingsTree, 'agy-theme-terracotta'));
   assert.ok(ui.find(settingsTree, 'agy-theme-custom'));
   assert.equal(ui.find(settingsTree, 'agy-setting-row-userBubbleTint'), null);
 
