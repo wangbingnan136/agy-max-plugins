@@ -396,6 +396,12 @@ test('sidebar lists local first, shows GPU and running tasks, and switches with 
   };
 
   const local = await run('');
+  const titleBtn = local.all(local.tree, n => n.props?.className === 'agy-ssh-sec-title')[0];
+  assert.ok(source.includes('html[data-agy-sidebar-drawers="1"] .agy-ssh-sec-title-ico { display: none; }'));
+  assert.ok(source.includes('html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec .agy-ssh-row {'));
+  assert.equal(titleBtn.children[0].tag, 'svg', 'old optics adds a second icon to a leading span');
+  assert.equal(local.all(titleBtn, n => n.tag === 'svg' && n.props?.className === 'agy-ssh-sec-title-ico').length, 1, 'Servers section header renders its own leading SVG icon without optics');
+  assert.ok(source.includes('.agy-ssh-sec .agy-ssh-row { margin-left: 17px;') && source.includes('.agy-ssh-sec .agy-ssh-row-ico { width: 16px; height: 16px;') && source.includes('.agy-ssh-sec .agy-ssh-row-name { font-size: 14px;') && source.includes('.agy-ssh-sec > .agy-ssh-foot-link { margin-left: 39px; }'), 'ssh-remote owns its sidebar section row alignment styles');
   const rows = local.all(local.tree, n => n.props?.['data-testid'] === 'agy-ssh-row');
   assert.deepEqual(rows.map(row => row.props['data-host']), ['', 'gpu-box', 'idle-box']);
   assert.equal(rows[0].props['data-current'], 'true');

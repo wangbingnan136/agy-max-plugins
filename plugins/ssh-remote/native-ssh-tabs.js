@@ -108,6 +108,21 @@
         .agy-ssh-sec-head { display: flex; align-items: center; gap: 2px; height: 28px; padding: 0 2px 0 8px; color: var(--muted-foreground); font-size: 12px; font-weight: 500; }
         .agy-ssh-sec-title { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
         .agy-ssh-sec-title > span:last-child { font-weight: 400; opacity: 0.8; }
+        html[data-agy-sidebar-drawers="1"] .agy-ssh-sec-title-ico { display: none; }
+        html[data-agy-sidebar-uniform="1"] [data-agy-powertools-root="ssh-servers"] { margin: 0 !important; padding: 0 !important; }
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec { margin: 0; padding: 0 8px; border-top: 0; font-size: 13px; color: var(--foreground); }
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec:has(.agy-ssh-list, .agy-ssh-sec-search) { padding-bottom: 6px; }
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec-head { display: flex; align-items: center; gap: 2px; height: 36px; min-height: 36px; padding: 0 2px; box-sizing: border-box; font-family: inherit; font-size: 14px; font-weight: 400; line-height: 20px; letter-spacing: 0; color: var(--foreground); }
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec-title { display: inline-flex; align-items: center; gap: 6px; padding: 0; margin: 0; border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; line-height: inherit; cursor: pointer; }
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec-title-ico { flex: none; margin-right: 3px; width: 16px; height: 16px; opacity: 0.88; }
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec-title > span:last-child { background: color-mix(in srgb, var(--foreground) 7%, transparent); color: var(--muted-foreground); padding: 1px 6px; border-radius: 999px; font-size: 11.5px; font-weight: 500; line-height: 1.25; font-variant-numeric: tabular-nums; opacity: 1; }
+        /* Server rows sit on the sidebar icon/title plumb line; scoped to .agy-ssh-sec so the switcher popover keeps its layout. */
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec .agy-ssh-row { margin-left: 17px; width: calc(100% - 17px); gap: 6px; }
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec .agy-ssh-row-ico { width: 16px; height: 16px; margin-top: 2px; border: 0; border-radius: 0; background: none; }
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec .agy-ssh-row-ico > svg { width: 16px; height: 16px; }
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec .agy-ssh-row-ico > :is(.agy-ssh-tab-dot, .agy-ssh-tab-spinner) { right: -2px; bottom: -2px; }
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec .agy-ssh-row-name { font-size: 14px; font-weight: inherit; line-height: 20px; }
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec > .agy-ssh-foot-link { margin-left: 39px; }
         .agy-ssh-sp { flex: 1; }
         .agy-ssh-icon-btn { display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted-foreground); cursor: pointer; }
         .agy-ssh-icon-btn:hover, .agy-ssh-icon-btn[aria-expanded="true"] { background: color-mix(in srgb, var(--foreground) 7%, transparent); color: var(--foreground); }
@@ -1293,6 +1308,18 @@
       pin: 'M12 17v5M9 10.8V4h6v6.8l2 2.2v2H7v-2z'
     };
 
+    const ServersHeaderIcon = () => h('svg', {
+      className: 'agy-ssh-sec-title-ico',
+      width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none',
+      stroke: 'currentColor', strokeWidth: 1.85, strokeLinecap: 'round', strokeLinejoin: 'round',
+      'aria-hidden': true
+    },
+      h('rect', { x: 3.5, y: 4.5, width: 17, height: 6, rx: 1.8 }),
+      h('rect', { x: 3.5, y: 13.5, width: 17, height: 6, rx: 1.8 }),
+      h('circle', { cx: 7, cy: 7.5, r: 0.8, fill: 'currentColor', stroke: 'none' }),
+      h('circle', { cx: 7, cy: 16.5, r: 0.8, fill: 'currentColor', stroke: 'none' })
+    );
+
     const SIDEBAR_SEL = '[role="navigation"][aria-label="Sidebar"],[role="navigation"][data-agy-original-aria-label="Sidebar"],[role="navigation"][aria-label="侧边栏"],[role="navigation"][aria-label="側邊欄"]';
     const modKey = env.isMac ? '⌘' : 'Ctrl+';
 
@@ -1534,7 +1561,7 @@
               setCollapsed(!listCollapsed);
               emit();
             }
-          }, h('span', null, uiText('服务器', 'Servers')), h('span', null, `${1 + rows.filter(row => row.open).length} / ${rows.length}`)),
+          }, h(ServersHeaderIcon), uiText('服务器', 'Servers'), h('span', null, `${1 + rows.filter(row => row.open).length} / ${rows.length}`)),
           h('span', { className: 'agy-ssh-sp' }),
           h('button', { type: 'button', className: 'agy-ssh-icon-btn', 'aria-label': uiText('搜索服务器', 'Search servers'), 'aria-expanded': String(!listCollapsed && listSearchOpen), onClick: toggleSearch }, svg(ICON.search, 13, 2.2)),
           h('button', {

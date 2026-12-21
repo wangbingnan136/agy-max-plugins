@@ -218,6 +218,40 @@
           flex-shrink: 0;
           transition: transform 150ms cubic-bezier(.22, 1, .36, 1);
         }
+        /* Align /btw rows with the unified sidebar section inset (+25px) via the public data-agy-sidebar-uniform contract. */
+        html[data-agy-sidebar-uniform="1"] :is([data-agy-proj-indent="1"], [data-agy-pinned-indent="1"]):is(
+          [data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]):not([data-agy-btw-pinned="1"]),
+          [data-agy-btw-child="1"]:not([data-agy-btw-project-row="1"]):not([data-agy-btw-pinned="1"]),
+          [data-agy-btw-gutter="1"],
+          :has(
+            [data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]):not([data-agy-btw-pinned="1"]),
+            [data-agy-btw-child="1"]:not([data-agy-btw-project-row="1"]):not([data-agy-btw-pinned="1"]),
+            [data-agy-btw-gutter="1"]
+          )
+        ) {
+          --agy-sb-row-inset: 0px;
+        }
+        html[data-agy-sidebar-uniform="1"] [data-testid="conversation-list-sidebar"] :is(
+          [data-sidebar-row-id][data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]):not([data-agy-btw-pinned="1"]) .agy-sidebar-row,
+          [data-sidebar-row-id][data-agy-btw-gutter="1"] .agy-sidebar-row
+        ) {
+          padding-left: 33px !important;
+        }
+        html[data-agy-sidebar-uniform="1"] [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]) .agy-btw-fold-btn {
+          left: 12px !important;
+        }
+        /* Pinned /btw parents keep the plain +25px vRow inset, so shift the chevron onto the chat icon. */
+        html[data-agy-sidebar-uniform="1"] [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-parent="1"][data-agy-btw-pinned="1"] .agy-btw-fold-btn {
+          left: 32px !important;
+        }
+        html[data-agy-sidebar-uniform="1"] [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-child="1"]:not(.pl-5):not([data-agy-btw-project-row="1"]):not([data-agy-btw-pinned="1"]) .agy-sidebar-row {
+          margin-left: 45px !important;
+          width: calc(100% - 45px) !important;
+        }
+        html[data-agy-sidebar-uniform="1"] [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-child="1"]:not(.pl-5):not([data-agy-btw-project-row="1"])::before,
+        html[data-agy-sidebar-uniform="1"] [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-child="1"][data-agy-btw-child-more="1"]:not(.pl-5):not([data-agy-btw-project-row="1"])::after {
+          left: 40px !important;
+        }
         .agy-sq-merge-btn {
           display: inline-flex;
           align-items: center;

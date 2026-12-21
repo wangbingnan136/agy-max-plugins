@@ -1667,6 +1667,7 @@ test('chat-tree keeps Pinned on the native inset, swaps the fold chevron onto th
   assert.match(css, /:not\(\[data-agy-btw-project-parent="1"\]\):not\(\[data-agy-btw-pinned="1"\]\) \.agy-sidebar-row,/, 'pinned parent is excluded from the 26px gutter');
   assert.match(css, /\[data-agy-btw-pinned="1"\]:is\(:hover, :focus-within, \[data-agy-btw-folded="0"\]\) \[data-testid="conversation-row-chat-icon"\]\s*\{\s*visibility:\s*hidden/, 'chevron swaps in for the chat icon');
   assert.match(css, /\[data-agy-btw-child="1"\]\[data-agy-btw-pinned="1"\] \[data-testid="conversation-row-chat-icon"\]\s*\{\s*display:\s*none/, 'pinned side chats drop the chat icon so titles sit on the parent title line');
+  assert.ok(css.includes('html[data-agy-sidebar-uniform="1"]') && css.includes('--agy-sb-row-inset: 0px;') && css.includes('padding-left: 33px !important;') && css.includes('left: 12px !important;') && css.includes('left: 32px !important;') && css.includes('margin-left: 45px !important;') && css.includes('left: 40px !important;'), 'chat-flow adapts its own /btw alignment to the public uniform sidebar contract');
   assert.ok(!css.includes('btw-folder-child'), 'pinned folder +18px shift is gone');
   function assertRowCleanup() {
     for (const row of allRows) {

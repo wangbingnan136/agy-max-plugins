@@ -35,7 +35,7 @@ const chatFlowTreeSource = readFileSync(new URL('../plugins/chat-flow/native-cha
 const chatFlowUiSource = readFileSync(new URL('../plugins/chat-flow/native-chat-flow-ui.js', import.meta.url), 'utf8');
 const chatFlowSettingsSource = readFileSync(new URL('../plugins/chat-flow/native-chat-flow-settings.js', import.meta.url), 'utf8');
 const workspaceWindowSources = [
-  'aux-file-tree.js', 'sidebar-drawers.js', 'file-menu-window.js', 'git-window.js',
+  'aux-file-tree.js', 'sidebar-drawers.js', 'sidebar-uniform.js', 'file-menu-window.js', 'git-window.js',
   'priority-window.js', 'workspace-nav-panels.js', 'workspace-nav-window.js'
 ].map(name => readFileSync(new URL(`../plugins/workspace-nav/${name}`, import.meta.url), 'utf8'));
 

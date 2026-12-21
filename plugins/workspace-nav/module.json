@@ -1,6 +1,6 @@
 {
   "id": "workspace-nav",
-  "version": "3.0.3",
+  "version": "3.0.4",
   "coreApi": 4,
   "order": 30,
   "defaultInstalled": true,
@@ -21,6 +21,7 @@
     "native-sidebar-core.js",
     "aux-file-tree.js",
     "sidebar-drawers.js",
+    "sidebar-uniform.js",
     "file-menu-window.js",
     "git-window.js",
     "priority-window.js",
@@ -30,6 +31,7 @@
   "clientGlobals": [
     "__agyCreateAuxFileTree",
     "__agyCreateSidebarDrawers",
+    "__agyCreateSidebarUniform",
     "__agyCreateWorkspaceMenus",
     "__agyCreateWorkspaceGit",
     "__agyCreateWorkspacePriority"

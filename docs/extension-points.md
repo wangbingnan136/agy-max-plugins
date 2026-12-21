@@ -58,6 +58,10 @@ composer item placement | lib/native-ui.js NativeEntry | a registerComposerItem 
 window controller env subscribe | lib/native-ui.js ensurePluginControllers | controller create(env) also gets subscribe(listener) so a plugin-owned widget can re-render on host revision without owning its own store | workspace-nav aux file tree move
 conversation.moved | lib/native-ui.js plugin controller env onConversationMoved | when a plugin-driven conversation move finishes the host runs this bus hook; other plugins refresh their own views | workspace-nav priority refresh
 
+## Sidebar CSS conventions
+
+In flat mode, `workspace-nav` sets `html[data-agy-sidebar-uniform="1"]` and marks the outer rows of the conversation list with `data-agy-pinned-indent="1"` or `data-agy-proj-indent="1"`. Their default inset is 25px. A row that renders its own gutter can set `--agy-sb-row-inset: 0px` on that outer row. The markers disappear on teardown or when `html[data-agy-sidebar-drawers="1"]` takes over. Each plugin owns the styling of its own mount and falls back to its standalone layout when both markers are absent.
+
 ## Public core modules (`@agy-max/core/<file>`) (packages/core/plugin-resolver.mjs)
 
 analytics.mjs, credential-vault.mjs, dashboard.mjs, database.mjs, goals.mjs, launch-env.mjs, launcher.mjs,

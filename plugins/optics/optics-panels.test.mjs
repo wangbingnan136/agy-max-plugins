@@ -268,7 +268,7 @@ test('real scene presets ship frozen with prism-optics.js and apply through the 
   }
 });
 
-test('prism-optics emits Scheme A light/dark 3-pane inset CSS, unified sidebar headers, and Obsidian Prism / Borealis polish', () => {
+test('prism-optics emits Scheme A light/dark 3-pane inset CSS and Obsidian Prism / Borealis polish without cross-plugin sidebar structure overrides', () => {
   const prismSource = readFileSync(new URL('./prism-optics.js', import.meta.url), 'utf8');
   const makeEnv = isDark => {
     const styles = [];
@@ -306,14 +306,11 @@ test('prism-optics emits Scheme A light/dark 3-pane inset CSS, unified sidebar h
     const css = styles.map(s => s.textContent).join('\n');
     assert.ok(css.includes(`--shell-canvas:${expectedShell}`), `native ${isDark ? 'dark' : 'light'} shell tone`);
     assert.ok(css.includes(`[data-testid="conversation-view"]{background-color:${expectedCanvas}`), `native ${isDark ? 'dark' : 'light'} floating sheet`);
-    assert.ok(css.includes('.agy-priority-head') && css.includes('.agy-ssh-sec-head') && css.includes('[data-testid="pinned-section-header"]'), 'unified 4-section sidebar header rules');
-    assert.ok(css.includes('font-size:14px!important;font-weight:400!important'), 'sidebar headers match native nav 14px/400 typography');
-    assert.ok(css.includes('[data-testid="pinned-section-header"]{margin:0!important;height:36px!important;min-height:36px!important;padding:0 10px 0 8px!important;border-top:0!important'), 'pinned header matches 36px native nav rhythm and x=8 icon column');
-    assert.ok(css.includes('[data-testid="section-header"]{margin:0!important;height:36px!important;min-height:36px!important;padding:0 10px 0 2px!important;border-top:0!important'), 'projects header matches 36px native nav rhythm and x=8 icon column');
-    assert.ok(css.includes('.agy-priority-head-label::before') && css.includes('.agy-ssh-sec-title>span:first-child::before') && css.includes('[data-agy-sec-icon="pinned"]::before') && css.includes('[data-agy-sec-icon="projects"]::before'), 'all 4 sidebar section headers render matching 16px leading icons');
-    assert.ok(css.includes('.agy-priority-list{padding-left:18px!important') && css.includes(':is([data-agy-proj-indent="1"],[data-agy-pinned-indent="1"]):not(:is(') && css.includes('[data-agy-btw-gutter="1"] .agy-sidebar-row){padding-left:33px!important}') && css.includes('.agy-btw-fold-btn{left:12px!important}') && css.includes('[data-agy-btw-pinned="1"] .agy-btw-fold-btn{left:32px!important}') && !css.includes('btw-folder-child'), 'Priority items, Pinned items (with or without /btw parents), and Projects rows align under header first character');
-    assert.ok(css.includes('[data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]):not([data-agy-btw-pinned="1"]),') && css.includes('[data-agy-btw-child="1"]:not(.pl-5):not([data-agy-btw-project-row="1"]):not([data-agy-btw-pinned="1"]) .agy-sidebar-row{margin-left:45px'), 'Pinned /btw rows take the plain +25px inset like their siblings');
-    assert.ok(css.includes('.agy-ssh-sec .agy-ssh-row{margin-left:17px!important') && css.includes('.agy-ssh-sec .agy-ssh-row-ico{width:16px!important;height:16px!important') && css.includes('.agy-ssh-sec .agy-ssh-row-name{font-size:14px!important') && css.includes('.agy-ssh-sec>.agy-ssh-foot-link{margin-left:39px!important}'), 'server rows sit on the Pinned / Projects icon and name lines');
+    assert.ok(css.includes('[data-testid="conversation-list-sidebar"] :is([data-testid="conversation-row-sidebar"],.agy-sidebar-row):is([data-selected="true"],[aria-current="page"])'), 'retains active sidebar row highlight color/shadow');
+    assert.equal(css.includes('.agy-priority-head'), false, 'optics does not style workspace-nav Priority headers');
+    assert.equal(css.includes('.agy-ssh-sec-head'), false, 'optics does not style ssh-remote Servers headers');
+    assert.equal(css.includes('data-agy-sec-icon'), false, 'optics does not inject native sidebar section icons');
+    assert.equal(css.includes('data-agy-btw-'), false, 'optics does not reach into chat-flow /btw attributes');
     inst.sync({ enabled: true, themePalette: 'obsidian', ambientIntensity: 70 });
     assert.equal(doc.documentElement.getAttribute('data-agy-optics-family'), 'classic');
     const obsidianCss = styles.at(-1).textContent;
@@ -326,84 +323,4 @@ test('prism-optics emits Scheme A light/dark 3-pane inset CSS, unified sidebar h
     assert.equal(ceramicCss.includes('background-image:radial-gradient(88% 36%'), false, 'Borealis ceramic themes stay calm without canvas radial wash');
     inst.dispose();
   }
-
-  // Verify uniform header DOM tagging (Pinned/Projects leaf icons + nav/list seam collapse + clean dispose)
-  const makeNode = (tag, initAttrs = {}, text = '') => {
-    const map = new Map(Object.entries(initAttrs));
-    const node = {
-      tagName: tag.toUpperCase(),
-      textContent: text,
-      isConnected: true,
-      parentElement: null,
-      children: [],
-      setAttribute(k, v) { map.set(k, String(v)); },
-      getAttribute(k) { return map.has(k) ? map.get(k) : null; },
-      hasAttribute(k) { return map.has(k); },
-      removeAttribute(k) { map.delete(k); },
-      matches(sel) {
-        const tid = map.get('data-testid');
-        return Boolean(tid && sel.includes(`[data-testid="${tid}"]`));
-      },
-      closest() { return null; },
-      querySelector(sel) {
-        if (sel.includes('h2')) return this.children.find(c => c.tagName === 'H2') || null;
-        if (sel === 'svg') return this.children.find(c => c.tagName === 'SVG') || null;
-        if (sel === '[data-testid="pinned-section-header"]') return this.children.find(c => c.getAttribute('data-testid') === 'pinned-section-header') || this.children.map(c => c.querySelector?.(sel)).find(Boolean) || null;
-        if (sel === '[data-testid="section-header"]') return this.children.find(c => c.getAttribute('data-testid') === 'section-header') || null;
-        if (sel.includes('pinned-section-header')) return this.children.find(c => ['pinned-section-header', 'section-header'].includes(c.getAttribute('data-testid'))) || null;
-        if (sel === '[data-sidebar-row-id]') return this.children.find(c => c.hasAttribute('data-sidebar-row-id')) || null;
-        return null;
-      },
-      querySelectorAll(sel) {
-        if (sel === 'span') return this.children.filter(c => c.tagName === 'SPAN');
-        if (sel === 'button') return this.children.filter(c => c.tagName === 'BUTTON');
-        return [];
-      }
-    };
-    return node;
-  };
-  const link = (parent, child) => { child.parentElement = parent; parent.children.push(child); return child; };
-  const aside = makeNode('aside');
-  const navHost = link(aside, makeNode('div'));
-  const navItems = link(navHost, makeNode('div', { 'data-testid': 'sidebar-navigation-items' }));
-  const emptyDivider = link(aside, makeNode('div', {}, ''));
-  const listHost = link(aside, makeNode('div'));
-  const convList = link(listHost, makeNode('div', { 'data-testid': 'conversation-list-sidebar' }));
-  const pinWrapRow = link(convList, makeNode('div', { 'data-testid': 'section-header' }));
-  const pinHdr = link(pinWrapRow, makeNode('div', { 'data-testid': 'pinned-section-header' }));
-  const pinSpan = link(pinHdr, makeNode('span', {}, '置顶'));
-  const pinnedRow = link(convList, makeNode('div', { 'data-sidebar-row-id': 'p1__pinned', 'data-sidebar-section-id': 'pinned' }));
-  const projHdr = link(convList, makeNode('div', { 'data-testid': 'section-header', 'data-section-id': 'main-section-header' }));
-  const projBtn = link(projHdr, makeNode('button', {}, '项目'));
-  link(projBtn, makeNode('svg'));
-  const projFolderRow = link(convList, makeNode('div', { style: 'transform: translateY(72px)' }));
-  const projChatRow = link(convList, makeNode('div', { 'data-sidebar-row-id': 'c1', 'data-sidebar-section-id': 'proj-1', style: 'transform: translateY(108px)' }));
-  const statusHdr = link(convList, makeNode('div', { 'data-testid': 'section-header', 'data-section-id': 'status-running', 'data-title': 'Running', style: 'transform: translateY(144px)' }));
-  const statusSpan = link(statusHdr, makeNode('span', {}, 'Running'));
-  const { ctx, doc } = makeEnv(false);
-  doc.querySelector = sel => sel === '[data-testid="sidebar-navigation-items"]' ? navItems : sel === '[data-testid="conversation-list-sidebar"]' ? convList : null;
-  doc.querySelectorAll = sel => sel.includes('pinned-section-header') ? [pinHdr, projHdr, statusHdr] : [];
-  const domInst = ctx.__agyCreateOptics({ document: doc, window: {}, options: () => ({ enabled: true, themePalette: 'obsidian' }) });
-  assert.equal(pinSpan.getAttribute('data-agy-sec-icon'), 'pinned');
-  assert.equal(projBtn.getAttribute('data-agy-sec-icon'), 'projects');
-  assert.equal(projBtn.getAttribute('data-agy-sec-icon-btn'), '1');
-  assert.equal(statusSpan.getAttribute('data-agy-sec-icon'), null);
-  assert.equal(pinnedRow.getAttribute('data-agy-proj-indent'), null);
-  assert.equal(pinnedRow.getAttribute('data-agy-pinned-indent'), '1');
-  assert.equal(projHdr.getAttribute('data-agy-proj-indent'), null);
-  assert.equal(projFolderRow.getAttribute('data-agy-proj-indent'), '1');
-  assert.equal(projChatRow.getAttribute('data-agy-proj-indent'), '1');
-  assert.equal(navHost.getAttribute('data-agy-uniform-nav-host'), '1');
-  assert.equal(listHost.getAttribute('data-agy-uniform-list-host'), '1');
-  assert.equal(convList.getAttribute('data-agy-uniform-list-host'), '1');
-  assert.equal(emptyDivider.getAttribute('data-agy-uniform-sep'), '1');
-  domInst.dispose();
-  assert.equal(pinSpan.getAttribute('data-agy-sec-icon'), null);
-  assert.equal(projBtn.getAttribute('data-agy-sec-icon'), null);
-  assert.equal(projBtn.getAttribute('data-agy-sec-icon-btn'), null);
-  assert.equal(pinnedRow.getAttribute('data-agy-pinned-indent'), null);
-  assert.equal(projFolderRow.getAttribute('data-agy-proj-indent'), null);
-  assert.equal(projChatRow.getAttribute('data-agy-proj-indent'), null);
-  assert.equal(navHost.getAttribute('data-agy-uniform-nav-host'), null);
-  assert.equal(emptyDivider.getAttribute('data-agy-uniform-sep'), null);
 });

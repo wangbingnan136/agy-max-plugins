@@ -1,6 +1,6 @@
 {
   "id": "optics",
-  "version": "3.0.3",
+  "version": "3.0.4",
   "coreApi": 4,
   "order": 50,
   "defaultInstalled": false,

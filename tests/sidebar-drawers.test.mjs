@@ -570,3 +570,28 @@ test('sidebar-drawers never disguises status-idle section as Projects even when 
   assert.equal(statusSec.querySelector('[data-testid="agy-sidebar-fold-toggle"]'), null);
   ctrl.dispose();
 });
+
+test('sidebar-drawers never turns the entire unwrapped list into a horizontal section header', () => {
+  const { doc } = makeMiniDom();
+  const list = doc.createElement('div');
+  list.setAttribute('data-testid', 'conversation-list-sidebar');
+  doc.body.appendChild(list);
+  const pinned = doc.createElement('div');
+  pinned.setAttribute('data-testid', 'pinned-section-header');
+  const title = doc.createElement('h2');
+  title.textContent = 'Pinned';
+  pinned.appendChild(title);
+  list.appendChild(pinned);
+  const row = doc.createElement('div');
+  row.setAttribute('data-sidebar-row-id', 'test__pinned');
+  list.appendChild(row);
+
+  const ctx = vm.createContext({});
+  vm.runInContext(drawersSource, ctx);
+  const ctrl = ctx.__agyCreateSidebarDrawers({ doc, options: () => ({}), adapter: {} });
+  ctrl.sync({ enabled: true });
+  assert.equal(list.getAttribute('data-agy-drawer-sec-row'), null);
+  assert.equal(pinned.getAttribute('data-agy-drawer-sec-row'), '1');
+  ctrl.dispose();
+  assert.equal(pinned.getAttribute('data-agy-drawer-sec-row'), null);
+});
