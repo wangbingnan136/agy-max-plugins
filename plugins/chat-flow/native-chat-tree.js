@@ -107,7 +107,9 @@
         /* Scheme A /btw child conversation tree:
            All top-level rows in a section with a /btw parent share the same 26px left
            gutter so every primary icon sits on one vertical plumb line; /btw children
-           indent to the parent title start (48px) with a crisp L-shaped tree rail. */
+           indent to the parent title start (48px) with a crisp L-shaped tree rail.
+           Pinned is the exception: it keeps the native inset so its icons line up with
+           the project folders, and the fold chevron swaps in for the chat icon. */
         [data-sidebar-row-id][data-agy-btw-child="1"]:not([style*="position"]) {
           position: relative;
         }
@@ -121,12 +123,20 @@
           width: calc(100% - 16px) !important;
           padding-left: 10px !important;
         }
-        [data-sidebar-row-id][data-agy-btw-child="1"]:not(.pl-5):not([data-agy-btw-project-row="1"]) .agy-sidebar-row {
+        [data-sidebar-row-id][data-agy-btw-child="1"]:not(.pl-5):not([data-agy-btw-project-row="1"]):not([data-agy-btw-pinned="1"]) .agy-sidebar-row {
           margin-left: 38px !important;
           width: calc(100% - 38px) !important;
           padding-left: 10px !important;
         }
-        [data-sidebar-row-id][data-agy-btw-child="1"]:not(.pl-5):not([data-agy-btw-project-row="1"])::before {
+        [data-sidebar-row-id][data-agy-btw-child="1"][data-agy-btw-pinned="1"]:not(.pl-5) .agy-sidebar-row {
+          margin-left: 20px !important;
+          width: calc(100% - 20px) !important;
+          padding-left: 10px !important;
+        }
+        [data-sidebar-row-id][data-agy-btw-child="1"][data-agy-btw-pinned="1"] [data-testid="conversation-row-chat-icon"] {
+          display: none !important;
+        }
+        [data-sidebar-row-id][data-agy-btw-child="1"]:not(.pl-5):not([data-agy-btw-project-row="1"]):not([data-agy-btw-pinned="1"])::before {
           content: "";
           position: absolute;
           left: 33px;
@@ -138,7 +148,7 @@
           border-bottom-left-radius: 6px;
           pointer-events: none;
         }
-        [data-sidebar-row-id][data-agy-btw-child="1"][data-agy-btw-child-more="1"]:not(.pl-5):not([data-agy-btw-project-row="1"])::after {
+        [data-sidebar-row-id][data-agy-btw-child="1"][data-agy-btw-child-more="1"]:not(.pl-5):not([data-agy-btw-project-row="1"]):not([data-agy-btw-pinned="1"])::after {
           content: "";
           position: absolute;
           left: 33px;
@@ -154,18 +164,9 @@
         [data-sidebar-row-id][data-agy-btw-parent="1"]:not([style*="position"]) {
           position: relative;
         }
-        [data-sidebar-row-id][data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]) .agy-sidebar-row,
-        [data-sidebar-row-id][data-agy-btw-gutter="1"] .agy-sidebar-row,
-        [data-testid="project-header"][data-agy-btw-gutter="1"] {
+        [data-sidebar-row-id][data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]):not([data-agy-btw-pinned="1"]) .agy-sidebar-row,
+        [data-sidebar-row-id][data-agy-btw-gutter="1"] .agy-sidebar-row {
           padding-left: 26px !important;
-        }
-        [data-agy-btw-folder-child="1"]:not(.pl-5) {
-          padding-left: 18px !important;
-          box-sizing: border-box !important;
-        }
-        [data-agy-btw-folder-child="1"].pl-5 {
-          padding-left: 38px !important;
-          box-sizing: border-box !important;
         }
         .agy-btw-fold-btn {
           position: absolute;
@@ -188,12 +189,21 @@
           opacity: 0.56;
           transition: opacity 140ms ease, background-color 140ms ease, color 140ms ease;
         }
-        [data-sidebar-row-id][data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]) .agy-btw-fold-btn {
+        [data-sidebar-row-id][data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]):not([data-agy-btw-pinned="1"]) .agy-btw-fold-btn {
           left: 5px;
         }
         [data-sidebar-row-id][data-agy-btw-parent="1"]:hover .agy-btw-fold-btn,
         .agy-btw-fold-btn[data-folded="1"] {
           opacity: 0.88;
+        }
+        [data-sidebar-row-id][data-agy-btw-parent="1"][data-agy-btw-pinned="1"] .agy-btw-fold-btn {
+          opacity: 0;
+        }
+        [data-sidebar-row-id][data-agy-btw-parent="1"][data-agy-btw-pinned="1"]:is(:hover, :focus-within, [data-agy-btw-folded="0"]) .agy-btw-fold-btn {
+          opacity: 0.88;
+        }
+        [data-sidebar-row-id][data-agy-btw-parent="1"][data-agy-btw-pinned="1"]:is(:hover, :focus-within, [data-agy-btw-folded="0"]) [data-testid="conversation-row-chat-icon"] {
+          visibility: hidden;
         }
         .agy-btw-fold-btn:hover,
         .agy-btw-fold-btn:focus-visible {
@@ -521,108 +531,19 @@
       oldBtn?.remove?.();
     }
 
+    // Side chats injected under a pinned parent carry a "__pinned" suffix on their row id.
+    function rowCascadeId(wrap) {
+      const id = wrap.getAttribute('data-sidebar-row-id') || '';
+      return id.endsWith('__pinned') ? id.slice(0, -8) : id;
+    }
+
     function clearGutterMarkers() {
       if (!doc?.querySelectorAll) return;
       for (const el of doc.querySelectorAll('[data-agy-btw-gutter="1"]')) {
         el.removeAttribute('data-agy-btw-gutter');
       }
-      for (const el of doc.querySelectorAll('[data-agy-btw-folder-child="1"]')) {
-        el.removeAttribute('data-agy-btw-folder-child');
-      }
       for (const el of doc.querySelectorAll('[data-agy-btw-child-more="1"]')) {
         el.removeAttribute('data-agy-btw-child-more');
-      }
-    }
-
-    function parseTranslateY(el) {
-      const s = String(el?.style?.transform || el?.getAttribute?.('style') || '');
-      const m = s.match(/translateY\(\s*(-?\d+(?:\.\d+)?)px\s*\)/i);
-      return m ? Number(m[1]) : null;
-    }
-
-    function syncPinnedFolderGutters(hasPinnedParent) {
-      if (!doc?.querySelectorAll) return;
-      for (const hdr of doc.querySelectorAll('[data-testid="project-header"][data-agy-btw-gutter="1"]')) {
-        hdr.removeAttribute('data-agy-btw-gutter');
-      }
-      for (const el of doc.querySelectorAll('[data-agy-btw-folder-child="1"]')) {
-        el.removeAttribute('data-agy-btw-folder-child');
-      }
-      if (!hasPinnedParent) return;
-      // Align pinned project folders onto the same 26px icon line as pinned conversations,
-      // and shift their child sessions / show-more rows by +18px so session titles stay under the folder name.
-      const sidebar = doc.querySelector?.('[data-testid="conversation-list-sidebar"]');
-      if (!sidebar) return;
-      const firstChild = sidebar.firstElementChild;
-      const vContainer = firstChild && firstChild.children?.length > 0
-        && !firstChild.hasAttribute?.('data-testid')
-        && !firstChild.hasAttribute?.('data-sidebar-row-id')
-        ? firstChild
-        : sidebar;
-      const rawChildren = [...(vContainer?.children || [])];
-      if (rawChildren.length > 0) {
-        const vRows = rawChildren
-          .map((node, idx) => ({ node, idx, y: parseTranslateY(node) }))
-          .sort((a, b) => (a.y !== null && b.y !== null && a.y !== b.y ? a.y - b.y : a.idx - b.idx))
-          .map(entry => entry.node);
-        const hasPinHdr = vRows.some(r => Boolean(r.getAttribute?.('data-testid') === 'pinned-section-header' || r.querySelector?.('[data-testid="pinned-section-header"]')));
-        const hasSecHdr = vRows.some(r => Boolean(r.getAttribute?.('data-testid') === 'section-header' || r.querySelector?.('[data-testid="section-header"]')));
-        const hasPinnedMarker = vRows.some(r => {
-          const rw = r.hasAttribute?.('data-sidebar-row-id') ? r : r.querySelector?.('[data-sidebar-row-id]');
-          if (!rw) return false;
-          const rid = String(rw.getAttribute?.('data-sidebar-row-id') || '');
-          const sid = String(rw.getAttribute?.('data-sidebar-section-id') || '');
-          const fid = String(rw.getAttribute?.('data-sidebar-row-folder-id') || '');
-          return sid === 'pinned' || rid.endsWith('__pinned') || Boolean(fid);
-        });
-        let inPinned = !hasPinHdr && (hasSecHdr || hasPinnedMarker);
-        let inPinnedFolder = false;
-        for (const vRow of vRows) {
-          const pinHdr = vRow.getAttribute?.('data-testid') === 'pinned-section-header' ? vRow : vRow.querySelector?.('[data-testid="pinned-section-header"]');
-          if (pinHdr) { inPinned = true; inPinnedFolder = false; continue; }
-          const secHdr = vRow.getAttribute?.('data-testid') === 'section-header' ? vRow : vRow.querySelector?.('[data-testid="section-header"]');
-          if (secHdr) { inPinned = false; inPinnedFolder = false; continue; }
-          const projHdr = vRow.getAttribute?.('data-testid') === 'project-header' ? vRow : vRow.querySelector?.('[data-testid="project-header"]');
-          if (projHdr) {
-            if (inPinned) {
-              projHdr.setAttribute('data-agy-btw-gutter', '1');
-              inPinnedFolder = true;
-            } else {
-              inPinnedFolder = false;
-            }
-            continue;
-          }
-          const rowWrap = vRow.hasAttribute?.('data-sidebar-row-id') ? vRow : vRow.querySelector?.('[data-sidebar-row-id]');
-          const folderId = rowWrap?.getAttribute?.('data-sidebar-row-folder-id') || '';
-          const secId = rowWrap?.getAttribute?.('data-sidebar-section-id') || '';
-          if (folderId) {
-            vRow.setAttribute('data-agy-btw-folder-child', '1');
-            inPinnedFolder = true;
-          } else if (rowWrap && secId === 'pinned') {
-            inPinnedFolder = false;
-          } else if (inPinned && inPinnedFolder) {
-            vRow.setAttribute('data-agy-btw-folder-child', '1');
-          }
-        }
-        return;
-      }
-      if (!sidebar.querySelectorAll) return;
-      const nodes = [...sidebar.querySelectorAll('[data-testid="pinned-section-header"], [data-testid="section-header"], [data-testid="project-header"], [data-sidebar-row-id]')];
-      let inPinned = false;
-      let inPinnedFolder = false;
-      for (const node of nodes) {
-        const tid = node.getAttribute?.('data-testid') || '';
-        if (tid === 'pinned-section-header') { inPinned = true; inPinnedFolder = false; continue; }
-        if (tid === 'section-header') { inPinned = false; inPinnedFolder = false; continue; }
-        if (tid === 'project-header') {
-          if (inPinned) { node.setAttribute('data-agy-btw-gutter', '1'); inPinnedFolder = true; }
-          else inPinnedFolder = false;
-          continue;
-        }
-        const folderId = node.getAttribute?.('data-sidebar-row-folder-id') || '';
-        if (folderId || (inPinned && inPinnedFolder && node.getAttribute?.('data-sidebar-section-id') !== 'pinned')) {
-          node.setAttribute('data-agy-btw-folder-child', '1');
-        }
       }
     }
 
@@ -644,11 +565,15 @@
       const gutterSections = new Set();
       const rowMeta = [];
       for (const wrap of wrappers) {
-        const cid = wrap.getAttribute('data-sidebar-row-id') || '';
+        const rawId = wrap.getAttribute('data-sidebar-row-id') || '';
+        const cid = rowCascadeId(wrap);
         const parentId = cid ? snap.parentByChild?.[cid] : '';
         const secId = wrap.getAttribute('data-sidebar-section-id') || '';
         const folderId = wrap.getAttribute('data-sidebar-row-folder-id') || '';
         const isProjectRow = Boolean(folderId || (secId && secId !== 'standalone' && secId !== 'pinned' && secId !== 'all' && secId !== 'main-section-header' && !secId.startsWith('convgroup:')));
+        const inPinned = !isProjectRow && (secId === 'pinned' || rawId.endsWith('__pinned'));
+        if (inPinned) wrap.setAttribute('data-agy-btw-pinned', '1');
+        else wrap.removeAttribute('data-agy-btw-pinned');
         wrap.removeAttribute('data-agy-btw-child-more');
         if (parentId) {
           clearParentFoldMarker(wrap);
@@ -671,7 +596,8 @@
             wrap.setAttribute('data-agy-btw-project-parent', '1');
           } else {
             wrap.removeAttribute('data-agy-btw-project-parent');
-            gutterSections.add(secId || (cid.endsWith('__pinned') ? 'pinned' : ''));
+            // Pinned keeps the native inset so its icons line up with the project folders.
+            if (!inPinned) gutterSections.add(secId);
           }
           let btn = wrap.querySelector?.('[data-agy-btw-fold-btn="1"]');
           if (!btn) {
@@ -685,7 +611,7 @@
             btn.addEventListener('click', ev => {
               ev?.preventDefault?.();
               ev?.stopPropagation?.();
-              const targetCid = wrap.getAttribute('data-sidebar-row-id') || cid;
+              const targetCid = rowCascadeId(wrap) || cid;
               void toggleParentFolded(targetCid);
             });
             if (typeof wrap.appendChild === 'function') wrap.appendChild(btn);
@@ -707,8 +633,7 @@
       for (let i = 0; i < rowMeta.length; i++) {
         const cur = rowMeta[i];
         if (cur.role === 'sibling') {
-          const key = cur.secId || ((cur.wrap.getAttribute('data-sidebar-row-id') || '').endsWith('__pinned') ? 'pinned' : '');
-          if (!cur.isProjectRow && gutterSections.has(key)) {
+          if (!cur.isProjectRow && cur.wrap.getAttribute('data-agy-btw-pinned') !== '1' && gutterSections.has(cur.secId)) {
             cur.wrap.setAttribute('data-agy-btw-gutter', '1');
           } else {
             cur.wrap.removeAttribute('data-agy-btw-gutter');
@@ -720,7 +645,6 @@
           }
         }
       }
-      syncPinnedFolderGutters(gutterSections.has('pinned'));
     }
 
     function findSideQuestionParentFromStore(sqId) {

@@ -1490,15 +1490,15 @@
           // - With chat-flow /btw active (+18px already on inner selectors), leave vRow untouched and bump those inner selectors by the exact remaining +7px so alignment never depends on vRow wrappers or script load order.
           + (() => {
             const btwInner = '[data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]),[data-agy-btw-child="1"]:not([data-agy-btw-project-row="1"]),[data-agy-btw-gutter="1"]';
-            const plainRow = `:not([data-agy-btw-folder-child="1"]):not(:is(${btwInner})):not(:has(${btwInner}))`;
+            const plainRow = `:not(:is(${btwInner})):not(:has(${btwInner}))`;
             return `${headerScope} :is([data-agy-proj-indent="1"],[data-agy-pinned-indent="1"])${plainRow}:not(.pl-5){padding-left:25px!important;box-sizing:border-box!important}`
               + `${headerScope} :is([data-agy-proj-indent="1"],[data-agy-pinned-indent="1"])${plainRow}.pl-5{padding-left:45px!important;box-sizing:border-box!important}`
-              + `${headerScope} [data-testid="conversation-list-sidebar"] :is([data-sidebar-row-id][data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]) .agy-sidebar-row,[data-sidebar-row-id][data-agy-btw-gutter="1"] .agy-sidebar-row,[data-testid="project-header"][data-agy-btw-gutter="1"]){padding-left:33px!important}`
+              + `${headerScope} [data-testid="conversation-list-sidebar"] :is([data-sidebar-row-id][data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]) .agy-sidebar-row,[data-sidebar-row-id][data-agy-btw-gutter="1"] .agy-sidebar-row){padding-left:33px!important}`
               + `${headerScope} [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]) .agy-btw-fold-btn{left:12px!important}`
+              // Pinned /btw parents keep no gutter: the chevron sits on the chat icon (33px inset + 8px icon center - 9px half button).
+              + `${headerScope} [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-parent="1"][data-agy-btw-pinned="1"] .agy-btw-fold-btn{left:32px!important}`
               + `${headerScope} [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-child="1"]:not(.pl-5):not([data-agy-btw-project-row="1"]) .agy-sidebar-row{margin-left:45px!important;width:calc(100% - 45px)!important}`
-              + `${headerScope} [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-child="1"]:not(.pl-5):not([data-agy-btw-project-row="1"])::before,${headerScope} [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-child="1"][data-agy-btw-child-more="1"]:not(.pl-5):not([data-agy-btw-project-row="1"])::after{left:40px!important}`
-              + `${headerScope} [data-testid="conversation-list-sidebar"] [data-agy-btw-folder-child="1"]:not(.pl-5){padding-left:25px!important;box-sizing:border-box!important}`
-              + `${headerScope} [data-testid="conversation-list-sidebar"] [data-agy-btw-folder-child="1"].pl-5{padding-left:45px!important;box-sizing:border-box!important}`;
+              + `${headerScope} [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-child="1"]:not(.pl-5):not([data-agy-btw-project-row="1"])::before,${headerScope} [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-child="1"][data-agy-btw-child-more="1"]:not(.pl-5):not([data-agy-btw-project-row="1"])::after{left:40px!important}`;
           })()
           + `${headerScope} .agy-priority-head{height:36px!important;min-height:36px!important;padding:0 4px 0 2px!important;box-sizing:border-box!important;font-family:inherit!important;font-size:14px!important;font-weight:400!important;line-height:20px!important;letter-spacing:0!important;color:${secFg}!important}`
           + `${headerScope} .agy-priority-toggle{padding:0!important;margin:0!important;gap:6px!important}`

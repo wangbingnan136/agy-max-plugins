@@ -1563,7 +1563,7 @@ test('failed side chat persistence restores the archive state and never deletes 
   ctrl.dispose();
 });
 
-test('chat-tree aligns pinned siblings and pinned folders onto the parent gutter and marks consecutive /btw children', () => {
+test('chat-tree keeps Pinned on the native inset, swaps the fold chevron onto the chat icon, and marks consecutive /btw children', () => {
   const src = readFileSync(new URL('./native-chat-tree.js', import.meta.url), 'utf8');
   const makeEl = (tag, initialAttrs = {}) => {
     const attrs = new Map(Object.entries(initialAttrs));
@@ -1587,10 +1587,12 @@ test('chat-tree aligns pinned siblings and pinned folders onto the parent gutter
       remove() {}
     };
   };
-  const parentWrap = makeEl('div', { 'data-sidebar-row-id': 'p1__pinned', 'data-sidebar-section-id': 'pinned' });
+  const parentWrap = makeEl('div', { 'data-sidebar-row-id': 'p1', 'data-sidebar-section-id': 'pinned' });
   const child1Wrap = makeEl('div', { 'data-sidebar-row-id': 'c1__pinned', 'data-sidebar-section-id': 'pinned' });
   const child2Wrap = makeEl('div', { 'data-sidebar-row-id': 'c2__pinned', 'data-sidebar-section-id': 'pinned' });
-  const siblingWrap = makeEl('div', { 'data-sidebar-row-id': 's1__pinned', 'data-sidebar-section-id': 'pinned' });
+  const siblingWrap = makeEl('div', { 'data-sidebar-row-id': 's1', 'data-sidebar-section-id': 'pinned' });
+  const looseParent = makeEl('div', { 'data-sidebar-row-id': 'lp1', 'data-sidebar-section-id': 'standalone' });
+  const looseSibling = makeEl('div', { 'data-sidebar-row-id': 'ls1', 'data-sidebar-section-id': 'standalone' });
   const pinnedHdr = makeEl('div', { 'data-testid': 'pinned-section-header' });
   const pinnedFolder = makeEl('div', { 'data-testid': 'project-header' });
   const pinnedFolderChat = makeEl('div', { 'data-sidebar-row-id': 'pf1', 'data-sidebar-section-id': 'proj-agy', 'data-sidebar-row-folder-id': 'proj-agy' });
@@ -1600,7 +1602,7 @@ test('chat-tree aligns pinned siblings and pinned folders onto the parent gutter
   const sidebar = {
     querySelectorAll() { return [pinnedHdr, pinnedFolder, pinnedFolderChat, projectsHdr, regularFolder, regularFolderChat]; }
   };
-  const allRows = [parentWrap, child1Wrap, child2Wrap, siblingWrap, pinnedFolderChat, regularFolderChat];
+  const allRows = [parentWrap, child1Wrap, child2Wrap, siblingWrap, pinnedFolderChat, regularFolderChat, looseParent, looseSibling];
   const styles = [];
   const doc = {
     head: { appendChild(el) { styles.push(el); } },
@@ -1632,8 +1634,8 @@ test('chat-tree aligns pinned siblings and pinned folders onto the parent gutter
     window: { addEventListener() {}, removeEventListener() {} },
     adapter: {
       btwTreeSnapshot: () => ({
-        parentByChild: { 'c1__pinned': 'p1__pinned', 'c2__pinned': 'p1__pinned' },
-        childrenByParent: { 'p1__pinned': ['c1__pinned', 'c2__pinned'] }
+        parentByChild: { c1: 'p1', c2: 'p1', lc1: 'lp1' },
+        childrenByParent: { p1: ['c1', 'c2'], lp1: ['lc1'] }
       }),
       setBtwSubtree() {},
       setBtwTreeState() {},
@@ -1643,17 +1645,22 @@ test('chat-tree aligns pinned siblings and pinned folders onto the parent gutter
   });
   tree.sync({ enabled: true, btwEnabled: true, moveEnabled: false });
   assert.equal(parentWrap.getAttribute('data-agy-btw-parent'), '1');
-  assert.equal(siblingWrap.getAttribute('data-agy-btw-gutter'), '1', 'pinned sibling aligns with parent 26px icon gutter');
-  assert.equal(pinnedFolder.getAttribute('data-agy-btw-gutter'), '1', 'pinned project folder aligns with pinned 26px icon gutter');
-  assert.equal(pinnedFolderChat.getAttribute('data-agy-btw-folder-child'), '1', 'pinned project child session shifts +18px to align under folder name');
-  assert.equal(regularFolder.getAttribute('data-agy-btw-gutter'), null, 'non-pinned project folder stays untouched');
-  assert.equal(regularFolderChat.getAttribute('data-agy-btw-folder-child'), null, 'non-pinned project child session stays untouched');
+  assert.equal(parentWrap.getAttribute('data-agy-btw-pinned'), '1', 'pinned parent is marked so it keeps the native inset');
+  assert.equal(child1Wrap.getAttribute('data-agy-btw-child'), '1', '"__pinned" row ids still resolve to their /btw parent');
+  assert.equal(child1Wrap.getAttribute('data-agy-btw-pinned'), '1');
+  assert.equal(siblingWrap.getAttribute('data-agy-btw-gutter'), null, 'pinned sibling keeps the native inset');
+  assert.equal(pinnedFolder.getAttribute('data-agy-btw-gutter'), null, 'pinned project folder keeps the native inset');
+  assert.equal(regularFolder.getAttribute('data-agy-btw-gutter'), null, 'project folder stays untouched');
+  assert.equal(looseSibling.getAttribute('data-agy-btw-gutter'), '1', 'other loose sections still share the /btw gutter');
+  assert.equal(looseParent.getAttribute('data-agy-btw-pinned'), null);
   assert.equal(child1Wrap.getAttribute('data-agy-btw-child-more'), '1', 'non-last /btw child gets continuous rail marker');
   assert.equal(child2Wrap.getAttribute('data-agy-btw-child-more'), null, 'last /btw child ends at L-elbow');
-  assert.match(styles[0].textContent, /margin-left:\s*38px\s*!important/, 'non-project /btw child indents to parent title axis');
-  assert.match(styles[0].textContent, /\[data-agy-btw-folder-child="1"\]:not\(\.pl-5\)\s*\{\s*padding-left:\s*18px\s*!important/, 'pinned folder child CSS adds +18px gutter');
+  const css = styles[0].textContent;
+  assert.match(css, /margin-left:\s*38px\s*!important/, 'non-project /btw child indents to parent title axis');
+  assert.match(css, /:not\(\[data-agy-btw-project-parent="1"\]\):not\(\[data-agy-btw-pinned="1"\]\) \.agy-sidebar-row,/, 'pinned parent is excluded from the 26px gutter');
+  assert.match(css, /\[data-agy-btw-pinned="1"\]:is\(:hover, :focus-within, \[data-agy-btw-folded="0"\]\) \[data-testid="conversation-row-chat-icon"\]\s*\{\s*visibility:\s*hidden/, 'chevron swaps in for the chat icon');
+  assert.match(css, /\[data-agy-btw-child="1"\]\[data-agy-btw-pinned="1"\] \[data-testid="conversation-row-chat-icon"\]\s*\{\s*display:\s*none/, 'pinned side chats drop the chat icon so titles sit on the parent title line');
+  assert.ok(!css.includes('btw-folder-child'), 'pinned folder +18px shift is gone');
   tree.dispose();
-  assert.equal(siblingWrap.getAttribute('data-agy-btw-gutter'), null, 'dispose cleans sibling gutter attribute');
-  assert.equal(pinnedFolder.getAttribute('data-agy-btw-gutter'), null, 'dispose cleans folder gutter attribute');
-  assert.equal(pinnedFolderChat.getAttribute('data-agy-btw-folder-child'), null, 'dispose cleans pinned folder child attribute');
+  assert.equal(looseSibling.getAttribute('data-agy-btw-gutter'), null, 'dispose cleans sibling gutter attribute');
 });
