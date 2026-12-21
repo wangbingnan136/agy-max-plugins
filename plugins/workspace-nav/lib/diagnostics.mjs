@@ -10,7 +10,7 @@ const SNAPSHOT_KEEP = 3;
 const MCP_STALE_SLACK_MS = 60 * 1000;
 
 const listDbIds = appDir => {
-  try { return readdirSync(join(appDir, 'conversations')).filter(f => /^[\w-]+\.db$/.test(f)).map(f => f.slice(0, -3)); }
+  try { return readdirSync(join(appDir, 'conversations')).filter(f => /^[\w~-]+\.db$/.test(f)).map(f => f.slice(0, -3)); }
   catch { return []; }
 };
 

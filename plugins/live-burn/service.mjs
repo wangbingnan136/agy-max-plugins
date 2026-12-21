@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const MODULE_ID = 'live-burn';
-const CID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+const CID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_~-]{0,127}$/;
 const MAX_CONVERSATION_IDS = 8;
 const MAX_EVENTS_PER_SESSION = 32;
 const MAX_TIMELINE_ENTRIES = 2048;

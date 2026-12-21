@@ -35,7 +35,7 @@ try {
       : {}));
 } catch { /* Optional SQLite sync fallback. */ }
 
-const VALID_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+const VALID_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_~-]{0,127}$/;
 export const OUTSIDE_OF_PROJECT = 'outside-of-project';
 
 export function normalizeProjectId(raw) {

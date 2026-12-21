@@ -2,7 +2,7 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, s
 import { join } from 'node:path';
 import { getAppDataDir, resolveActiveTranscriptSteps } from '@agy-max/core/session-parser.mjs';
 
-const VALID_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+const VALID_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_~-]{0,127}$/;
 const FENCE_RE = /```[^\n]*\n([\s\S]*?)```/g;
 const UNICODE_ESCAPE_RE = /\\u[0-9a-fA-F]{4}/;
 

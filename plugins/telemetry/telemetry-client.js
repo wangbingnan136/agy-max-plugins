@@ -2,6 +2,25 @@
   const bus = globalThis.__agyModuleBus;
   if (!bus) return;
 
+  const SAFE_CONVERSATION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_~-]{0,127}$/;
+  const REMOTE_CONTROL_ID_RE = /^rc~[a-zA-Z0-9_-]{1,64}~[a-zA-Z0-9_-]{1,120}$/;
+  const isRemoteControlConversationId = id => typeof id === 'string' && REMOTE_CONTROL_ID_RE.test(id);
+  const extractConversationIdFromPath = (raw, { allowComposite = true } = {}) => {
+    if (typeof raw !== 'string' || !raw) return '';
+    const match = raw.match(/^\/c\/([^/?#]+)(?:[/?#]|$)/);
+    if (!match) return '';
+    const parts = allowComposite ? match[1].split('+') : [match[1]];
+    let first = '';
+    for (let i = 0; i < parts.length; i++) {
+      if (!parts[i]) return '';
+      let decoded;
+      try { decoded = decodeURIComponent(parts[i]); } catch { return ''; }
+      if (!SAFE_CONVERSATION_ID_RE.test(decoded)) return '';
+      if (i === 0) first = decoded;
+    }
+    return first;
+  };
+
   // Client state owned by the telemetry module. The host only reaches it through the module bus.
   let account = null, accountFetchedAt = 0, estimates = [], lastAccountAt = 0, loadingAccount = null, loadingAccountForced = false;
   let accountEmailKey = null, lastQuota5hSig = '', lastQuotaActivitySig = '';
@@ -35,6 +54,25 @@
     const options = new Proxy({}, { get: (_target, key) => (kit.options() || {})[key] });
     const toast = () => kit.notify?.();
     const notify = payload => { try { toast()?.(payload); } catch {} };
+
+    const isSshWindow = () => { try { return Boolean(getService?.('window-kind')?.isSsh?.()); } catch { return false; } };
+    const lastSentRcRev = new Map();
+    const rememberSentRcRev = (cid, rev) => {
+      if (!cid || !(rev > 0)) return;
+      lastSentRcRev.delete(cid);
+      lastSentRcRev.set(cid, rev);
+      if (lastSentRcRev.size > 64) lastSentRcRev.delete(lastSentRcRev.keys().next().value);
+    };
+    const attachRemoteTrajectoryIfChanged = (cid, snap) => {
+      if (!cid || !snap?.data) return {};
+      if (lastSentRcRev.get(cid) === snap.rev) return {};
+      rememberSentRcRev(cid, snap.rev);
+      return { remoteTrajectory: { rev: snap.rev, data: snap.data } };
+    };
+    const fetchRemoteTrajectory = cid => {
+      if (isSshWindow() || !isRemoteControlConversationId(cid) || typeof adapter.fetchRemoteTrajectory !== 'function') return Promise.resolve(null);
+      return adapter.fetchRemoteTrajectory(cid, { timeoutMs: 2500 }).catch(() => null);
+    };
 
     const toResetMs = ts => ts && ts.seconds != null ? Number(ts.seconds) * 1000 + Math.floor((Number(ts.nanos) || 0) / 1e6) : null;
     function clientComposerConversationId(model, card) {
@@ -206,7 +244,13 @@
       const missingAny = allIds.some(id => !subagentStats.has(id));
       if (loadingSubagents || (!hasRunning && !missingAny && key === lastSubagentKey)) return;
       lastSubagentKey = key;
-      loadingSubagents = request('subagents.stats', { conversationIds: allIds }).then(res => {
+      const rcSubIds = (!isSshWindow() && typeof adapter.fetchRemoteTrajectory === 'function')
+        ? allIds.filter(subId => isRemoteControlConversationId(subId))
+        : [];
+      const sendSubagentStats = remoteTrajectories => request('subagents.stats', {
+        conversationIds: allIds,
+        ...(remoteTrajectories ? { remoteTrajectories } : {})
+      }).then(res => {
         if (disposed || !res?.items) return;
         let updated = false;
         for (const [id, item] of Object.entries(res.items)) {
@@ -215,6 +259,23 @@
         }
         if (updated) emit();
       }).catch(() => {}).finally(() => { loadingSubagents = null; });
+      if (rcSubIds.length) {
+        loadingSubagents = (async () => {
+          const out = {};
+          for (let i = 0; i < rcSubIds.length; i += 4) {
+            if (disposed) break;
+            const chunk = rcSubIds.slice(i, i + 4);
+            const results = await Promise.all(chunk.map(subId => adapter.fetchRemoteTrajectory(subId, { timeoutMs: 2500 }).catch(() => null)));
+            for (let j = 0; j < chunk.length; j++) {
+              const snap = results[j];
+              if (snap?.data) out[chunk[j]] = { rev: snap.rev, data: snap.data };
+            }
+          }
+          return Object.keys(out).length ? out : null;
+        })().then(sendSubagentStats);
+      } else {
+        loadingSubagents = sendSubagentStats(null);
+      }
     }
 
     function SubagentStatsBody({ stats }) {
@@ -1294,7 +1355,7 @@
         }
       } catch {}
       try {
-        const routeCid = typeof location !== 'undefined' ? location.pathname?.match(/^\/c\/([a-zA-Z0-9_-]+)/)?.[1] || '' : '';
+        const routeCid = typeof location !== 'undefined' ? extractConversationIdFromPath(location.pathname) : '';
         if (routeCid) return routeCid === cid;
       } catch {}
       const cur = currentId();
@@ -2534,7 +2595,7 @@
       const entry = { pending: true, input: data._inputStamp, value: sameInput ? prev.value : null };
       legacyMetrics.set(cid, entry);
       if (legacyMetrics.size > 8) legacyMetrics.delete(legacyMetrics.keys().next().value);
-      request('telemetry.state', { conversationId: cid, compactWire: true, metricsOnly: true, ifStamp: prev?.value?._stamp })
+      const sendMetrics = rcExtra => request('telemetry.state', { conversationId: cid, compactWire: true, metricsOnly: true, ifStamp: prev?.value?._stamp, ...rcExtra })
         .then(reply => {
           if (disposed || legacyMetrics.get(cid) !== entry) return;
           const value = reply?.unchanged ? prev?.value : reply;
@@ -2542,7 +2603,16 @@
           entry.pending = false;
           entry.value = value;
           if (!reply.unchanged) { emit(); kit.remount?.(); }
+        });
+      const isRemoteRc = !isSshWindow() && isRemoteControlConversationId(cid) && typeof adapter.fetchRemoteTrajectory === 'function';
+      if (isRemoteRc) {
+        fetchRemoteTrajectory(cid).then(rcSnap => {
+          if (disposed || legacyMetrics.get(cid) !== entry) return;
+          return sendMetrics(attachRemoteTrajectoryIfChanged(cid, rcSnap));
         }).catch(() => { if (legacyMetrics.get(cid) === entry) legacyMetrics.delete(cid); });
+      } else {
+        sendMetrics({}).catch(() => { if (legacyMetrics.get(cid) === entry) legacyMetrics.delete(cid); });
+      }
     }
     function withMetrics(data) {
       if (!needsMetrics(data)) return data;
@@ -2840,6 +2910,7 @@
       cacheKeepAliveSessions.clear();
       compactTurns.clear();
       legacyMetrics.clear();
+      lastSentRcRev.clear();
       subagentStats.clear();
       subagentList = [];
       btwList = [];

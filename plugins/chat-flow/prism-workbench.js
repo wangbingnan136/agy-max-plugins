@@ -31,6 +31,23 @@
     chatModeBeta: false
   };
 
+  const SAFE_CONVERSATION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_~-]{0,127}$/;
+  const extractConversationIdFromPath = (raw, { allowComposite = true } = {}) => {
+    if (typeof raw !== 'string' || !raw) return '';
+    const match = raw.match(/^\/c\/([^/?#]+)(?:[/?#]|$)/);
+    if (!match) return '';
+    const parts = allowComposite ? match[1].split('+') : [match[1]];
+    let first = '';
+    for (let i = 0; i < parts.length; i++) {
+      if (!parts[i]) return '';
+      let decoded;
+      try { decoded = decodeURIComponent(parts[i]); } catch { return ''; }
+      if (!SAFE_CONVERSATION_ID_RE.test(decoded)) return '';
+      if (i === 0) first = decoded;
+    }
+    return first;
+  };
+
   function createWorkbench(env = {}) {
     let disposed = false;
     let syncedOptions = null;
@@ -120,8 +137,8 @@
       if (st?.conversationId) return String(st.conversationId);
       try {
         if (typeof location !== 'undefined' && typeof location.pathname === 'string') {
-          const m = location.pathname.match(/^\/c\/([^/?#]+)/);
-          if (m) return decodeURIComponent(m[1]);
+          const id = extractConversationIdFromPath(location.pathname);
+          if (id) return id;
         }
       } catch {}
       return '';
@@ -2453,10 +2470,8 @@
       if (sidebarId) return sidebarId;
       const link = node?.matches?.('a[href^="/c/"]') ? node : node?.querySelector?.('a[href^="/c/"]');
       const href = link?.getAttribute?.('href') || '';
-      const m = href.match(/^\/c\/([^/?#]+)/);
-      if (m) {
-        try { return decodeURIComponent(m[1]); } catch {}
-      }
+      const id = extractConversationIdFromPath(href);
+      if (id) return id;
       return node?.getAttribute?.('data-conversation-id') || node?.dataset?.conversationId || node?.getAttribute?.('data-id') || '';
     }
 
