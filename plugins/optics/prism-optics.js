@@ -2329,6 +2329,7 @@
     };
 
     registerTask('smooth-caret', dt => {
+      flushComposerGeometry();
       if (!caretEl || !caretState.visible || currentOpts.enabled === false || !currentOpts.smoothCaret || effectiveMotionLevel() === 'off') {
         if (caretEl?.style) caretEl.style.opacity = '0';
         return false;
@@ -2350,6 +2351,7 @@
     });
 
     const updateCaretFromSelection = target => {
+      flushComposerGeometry();
       if (disposed || currentOpts.enabled === false || !currentOpts.smoothCaret || effectiveMotionLevel() === 'off') return;
       const editable = asElement(target)?.closest?.('.surface-composer-card [contenteditable="true"]');
       if (!editable || !doc?.body) return;
@@ -2388,6 +2390,7 @@
         doc.addEventListener?.(evt, e => updateCaretFromSelection(e.target), listenerCaptureOpts);
       }
       doc.addEventListener?.('blur', () => {
+        flushComposerGeometry();
         caretState.visible = false;
         if (caretEl?.style) caretEl.style.opacity = '0';
         sleepTask('smooth-caret');
@@ -2640,6 +2643,7 @@
     let activeRimCard = null;
     let activeRimRect = null;
     let lastComposerTop = null;
+    let composerGeometryDirty = false;
     let rimPending = false;
     let lastRimEvent = null;
 
@@ -2656,6 +2660,7 @@
     };
 
     const applyPrismRimPoint = () => {
+      flushComposerGeometry();
       rimPending = false;
       if (disposed || currentOpts.enabled === false || !currentOpts.prismRim || effectiveMotionLevel() === 'off' || !lastRimEvent) {
         clearPrismRim();
@@ -2684,6 +2689,7 @@
     };
 
     const invalidateComposerVerticalGeometry = () => {
+      composerGeometryDirty = false;
       activeRimRect = null;
       const card = activeRimCard?.isConnected ? activeRimCard : doc?.querySelector?.('.surface-composer-card');
       if (!card) {
@@ -2707,6 +2713,17 @@
           applyPrismRimPoint();
         }
       }
+    };
+
+    // Measuring forces layout, so a burst of DOM mutations shares one measurement per frame.
+    // Whoever reads this geometry (caret, rim) flushes first, keeping the order of effects unchanged.
+    const flushComposerGeometry = () => {
+      if (composerGeometryDirty && !disposed) invalidateComposerVerticalGeometry();
+    };
+    const markComposerGeometryDirty = () => {
+      if (composerGeometryDirty) return;
+      composerGeometryDirty = true;
+      rafFn(flushComposerGeometry);
     };
 
     if (doc) {
@@ -3299,7 +3316,7 @@
           collectLatestStreamChunks();
         }
         if (conflictOrLayoutChanged) {
-          invalidateComposerVerticalGeometry();
+          markComposerGeometryDirty();
           if (mascotStage) {
             mascotState.peek = checkPeekConflict();
             applyMascotDomState();

@@ -1457,3 +1457,58 @@ test('optics starts paused when injected into a visible window that is already b
   assert.equal(paused(), null);
   optics.dispose();
 });
+
+test('composer geometry is measured once per frame for a burst of DOM mutations, and readers still see it first', async () => {
+  const m = createMockEnv({ pathname: '/c/conv-1' });
+  const card = m.document.createElement('div');
+  card.className = 'surface-composer-card';
+  const editable = m.document.createElement('div');
+  editable.setAttribute('contenteditable', 'true');
+  card.appendChild(editable);
+  const other = m.document.createElement('div');
+  m.document.body.append(card, other);
+
+  const optics = m.context.__agyCreateOptics({
+    options: () => ({ enabled: true, motionLevel: 'ultra', targetFps: 120, smoothCaret: true, prismRim: true })
+  });
+  const bodyObserver = m.observeCalls.find(c => c.target === m.document.body && c.options?.subtree === true).observer;
+  const mutate = () => bodyObserver.callback([{ type: 'childList', target: other }]);
+  const shiftCard = dy => { card.rect = { ...card.rect, top: card.rect.top + dy }; };
+  let measures = 0;
+  const measure = card.getBoundingClientRect.bind(card);
+  card.getBoundingClientRect = () => { measures++; return measure(); };
+
+  // Five mutation batches in one frame: nothing is measured until the frame, then exactly once.
+  for (let i = 0; i < 5; i++) mutate();
+  assert.equal(measures, 0);
+  m.stepFrame();
+  assert.equal(measures, 1);
+
+  // The caret still follows a composer shift, applied once for the whole burst.
+  m.document.dispatchEvent({ type: 'input', target: editable });
+  const caretEl = m.document.querySelector('[data-testid="agy-smooth-caret"]');
+  shiftCard(-20);
+  mutate();
+  mutate();
+  m.stepFrame();
+  assert.equal(caretEl.style.transform, 'translate3d(145.0px, 240.0px, 0)');
+
+  // A caret update that lands before the frame flushes first, so the shift is not added on top of the fresh position.
+  shiftCard(-20);
+  mutate();
+  m.document.dispatchEvent({ type: 'input', target: editable });
+  m.stepUntilIdle(100, 20);
+  assert.equal(caretEl.style.transform, 'translate3d(145.0px, 260.0px, 0)');
+
+  // The rim highlight reads the fresh position before the frame as well.
+  m.document.dispatchEvent({ type: 'pointermove', target: editable, clientX: 60, clientY: 80 });
+  await Promise.resolve();
+  const rimY = Number.parseInt(card.style.getPropertyValue('--agy-rim-y'), 10);
+  shiftCard(-20);
+  mutate();
+  m.document.dispatchEvent({ type: 'pointermove', target: editable, clientX: 60, clientY: 80 });
+  await Promise.resolve();
+  assert.equal(Number.parseInt(card.style.getPropertyValue('--agy-rim-y'), 10), rimY + 20);
+
+  optics.dispose();
+});
