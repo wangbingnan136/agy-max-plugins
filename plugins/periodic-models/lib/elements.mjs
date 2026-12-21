@@ -267,6 +267,12 @@ export function knownPeriodicContextWindowTokens(reportedMaxTokens = 0) {
   return reported || 1000000;
 }
 
+// The effort a family opens with: the one in use if the family has it, else the server's default for that family, else High.
+export function resolvePeriodicDefaultEffort(orderedEfforts = [], currentEffort = '', serverDefault = '') {
+  for (const effort of [currentEffort, serverDefault, 'high']) if (effort && orderedEfforts.includes(effort)) return effort;
+  return orderedEfforts[0] || '';
+}
+
 export function formatAutoCompactK(tok) {
   const n = Number(tok) || 0;
   if (n <= 0) return '';
@@ -438,6 +444,7 @@ export const __periodicModelsHelpers = Object.freeze({
   matchPeriodicElement,
   elementBySymbol,
   knownPeriodicContextWindowTokens,
+  resolvePeriodicDefaultEffort,
   formatAutoCompactK,
   parseAutoCompactInput,
   resolveModelAutoCompactThreshold,
