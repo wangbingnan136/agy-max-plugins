@@ -210,7 +210,7 @@ test('turning on HD paste sends an original >2 MiB through the composer, bridge 
   assert.equal(window.settings.get().imageCompact, true);
   assert.equal(window.settings.get().docCompact, true);
   assert.equal(window.settings.get().longPasteMode, 'chip');
-  const original = png(1400, 720);
+  const original = png(2100, 480);
   assert.ok(original.length > 2 * 1024 * 1024);
   const image = new File([original], 'desktop.png', { type: 'image/png' });
   assert.equal((await window.paste([image])).defaultPrevented, true);
@@ -237,7 +237,7 @@ test('turning on HD paste sends an original >2 MiB through the composer, bridge 
 
 test('disabled, mixed text and images, and remote-window pastes retain text and native images', async t => {
   const window = await pasteWindow(t);
-  const image = new File([png(1050, 4)], 'desktop.png', { type: 'image/png' });
+  const image = new File([png(2050, 4)], 'desktop.png', { type: 'image/png' });
   assert.equal((await window.paste([image])).defaultPrevented, false);
   await window.panel.change({ hdImagePaste: true });
   assert.equal((await window.paste([image], 'keep this text')).defaultPrevented, false);
@@ -255,7 +255,7 @@ test('oversized images stay on the native path and the host also disallows HD pa
   assert.ok(oversized.size > 20 * 1024 * 1024);
   assert.equal((await window.paste([oversized])).defaultPrevented, false);
   assert.equal(window.rpc.some(item => item.method.includes('HdImage')), false);
-  const image = new File([png(1050, 4)], 'desktop.png', { type: 'image/png' });
+  const image = new File([png(2050, 4)], 'desktop.png', { type: 'image/png' });
   assert.equal((await window.paste([image])).defaultPrevented, true);
   assert.deepEqual(window.media, [oversized, image]);
   assert.deepEqual(window.mentionAttempts, []);
@@ -266,8 +266,8 @@ test('small images and failed native file insertion fall back, and an unused sav
   const window = await pasteWindow(t);
   await window.panel.change({ hdImagePaste: true });
   window.omitMention();
-  const small = new File([png(1024, 4)], 'small.png', { type: 'image/png' });
-  const large = new File([png(1050, 4)], 'large.png', { type: 'image/png' });
+  const small = new File([png(2000, 4)], 'small.png', { type: 'image/png' });
+  const large = new File([png(2050, 4)], 'large.png', { type: 'image/png' });
   assert.equal((await window.paste([small, large])).defaultPrevented, true);
   assert.deepEqual(window.media, [small, large]);
   assert.deepEqual(window.compacted, ['small.png', 'large.png']);
@@ -280,7 +280,7 @@ test('small images and failed native file insertion fall back, and an unused sav
 test('an unavailable save route falls back with the same original File', async t => {
   const window = await pasteWindow(t, { rejectBegin: true });
   await window.panel.change({ hdImagePaste: true });
-  const image = new File([png(1050, 4)], 'desktop.png', { type: 'image/png' });
+  const image = new File([png(2050, 4)], 'desktop.png', { type: 'image/png' });
   assert.equal((await window.paste([image])).defaultPrevented, true);
   assert.deepEqual(window.media, [image]);
   assert.deepEqual(window.mentionAttempts, []);
@@ -290,7 +290,7 @@ test('an unavailable save route falls back with the same original File', async t
 test('switching conversations during a save releases the original without attaching into the next chat', async t => {
   const window = await pasteWindow(t, { switchChatOnSave: true });
   await window.panel.change({ hdImagePaste: true });
-  const image = new File([png(1050, 4)], 'desktop.png', { type: 'image/png' });
+  const image = new File([png(2050, 4)], 'desktop.png', { type: 'image/png' });
   assert.equal((await window.paste([image])).defaultPrevented, true);
   assert.deepEqual(window.mentionAttempts, []);
   assert.deepEqual(window.media, []);
@@ -310,7 +310,7 @@ test('startup prunes generated originals older than 14 days across conversations
       const old = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000);
       for (const [name, date] of [[oldName, old], [freshName, now], ['notes.txt', old]]) {
         const path = join(dir, name);
-        writeFileSync(path, name.endsWith('.png') ? png(1050, 4) : 'keep');
+        writeFileSync(path, name.endsWith('.png') ? png(2050, 4) : 'keep');
         utimesSync(path, date, date);
       }
     }

@@ -1,6 +1,8 @@
 (() => {
   globalThis.__agyHdImagePaste?.dispose?.();
-  const MAX_NATIVE_DIM = 1024;
+  // Antigravity 2.42 keeps pasted images up to 2000px on the long edge (1024px before), so only larger ones need saving intact.
+  // shortcut: clients older than 2.42 downscale 1025-2000px images again, gate on the client version if those must stay lossless.
+  const MAX_NATIVE_DIM = 2000;
   const MAX_FILE_BYTES = 20 * 1024 * 1024;
   const CHUNK_BYTES = 960 * 1024;
   const IMAGE_TYPES = new Set(['image/png', 'image/webp', 'image/jpeg', 'image/jpg', 'image/gif', 'image/bmp']);

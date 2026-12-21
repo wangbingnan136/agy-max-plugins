@@ -96,7 +96,7 @@ export function createHdImagePasteStore(dataDir) {
       if (typeof conversationId !== 'string' || (conversationId !== '' && !CONVERSATION_ID.test(conversationId))) {
         throw new Error('会话标识无效');
       }
-      if (![width, height].every(value => Number.isSafeInteger(value) && value > 0) || Math.max(width, height) <= 1024) {
+      if (![width, height].every(value => Number.isSafeInteger(value) && value > 0) || Math.max(width, height) <= 2000) {
         throw new Error('高清原图尺寸无效');
       }
       const format = formats.get(mimeType);
