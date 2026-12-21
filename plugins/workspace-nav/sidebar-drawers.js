@@ -784,11 +784,15 @@
       gap: 4px !important;
     }
     html[${ROOT_ATTR}="1"] .agy-priority-head {
+      height: auto !important;
       padding: 4px 12px 2px 12px !important;
       min-height: 30px !important;
       font-size: 14.5px !important;
       font-weight: 700 !important;
       color: var(--agy-proj-fg) !important;
+    }
+    html[${ROOT_ATTR}="1"] .agy-priority-head-ico {
+      display: none !important;
     }
     html[${ROOT_ATTR}="1"] .agy-priority-opt-btn {
       color: var(--agy-sec-fg) !important;

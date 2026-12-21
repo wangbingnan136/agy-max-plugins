@@ -77,7 +77,7 @@ test('ssh-remote registers the window-kind service, controller and settings grou
 
 test('workspace-nav registers its controller, tabs, settings group, Git composer item and conversation menu hook', () => {
   const ctx = load('workspace-nav', pluginSource('workspace-nav/workspace-nav-window.js'));
-  for (const name of ['aux-file-tree.js', 'sidebar-drawers.js', 'file-menu-window.js', 'git-window.js', 'priority-window.js', 'workspace-nav-panels.js']) {
+  for (const name of ['aux-file-tree.js', 'sidebar-drawers.js', 'sidebar-uniform.js', 'file-menu-window.js', 'git-window.js', 'priority-window.js', 'workspace-nav-panels.js']) {
     vm.runInContext(pluginSource(`workspace-nav/${name}`), ctx);
   }
   const bus = ctx.__agyModuleBus;

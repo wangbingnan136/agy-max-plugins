@@ -1439,11 +1439,9 @@
         chunks.push(`:root{--agy-ambient:${ambient.toFixed(2)}}`);
       }
 
-      // Scheme A (macOS Inset Sheet): crisp 3-pane separation + clear sidebar section hierarchy in light & dark mode.
+      // Scheme A (macOS Inset Sheet): crisp 3-pane surface separation and active-row highlight in light & dark mode.
       if (!hasCustomWp) {
         const isCurated = paletteKey !== 'native';
-        const secFg = isCurated ? 'var(--foreground)' : (isDark ? '#E2E8F0' : '#1E293B');
-        const secCountBg = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.07)';
         const rowActiveBg = isCurated
           ? (isCeramic ? 'var(--sidebar-secondary,var(--secondary))' : `color-mix(in srgb,var(--primary) ${isDark ? 14 : 11}%,var(--card))`)
           : (isDark ? 'rgba(255,255,255,0.09)' : '#FFFFFF');
@@ -1468,64 +1466,6 @@
           + `${scope} [data-agy-max-aux-host]{background:${shellBg}!important}`
           + `${scope} [data-agy-powertools-root="aux-management"]{inset:4px 6px 6px 4px!important;width:auto!important;height:auto!important;border-radius:${isCeramic ? '14px' : '12px'}!important;border:1px solid ${seamColor}!important;box-shadow:${sheetShadow}!important}`
           + `${scope} [data-agy-powertools-root="aux-management"] .pt-page{background:${rightBg}!important}`
-        );
-        // Unified Scheme A sidebar section headers: match native top nav (16px outline icon at x=8, 9px gap, 14px/400 text at x=33, 36px row rhythm) without touching native top items.
-        const svgMask = body => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`)}")`;
-        const icoPriority = svgMask('<path d="M6.5 9.5a5.5 5.5 0 0 1 11 0c0 5 2 6.5 2 6.5h-15s2-1.5 2-6.5"/><path d="M10 19.5a2.1 2.1 0 0 0 4 0"/>');
-        const icoServers = svgMask('<rect x="3.5" y="4.5" width="17" height="6" rx="1.8"/><rect x="3.5" y="13.5" width="17" height="6" rx="1.8"/><circle cx="7" cy="7.5" r="0.8" fill="#000" stroke="none"/><circle cx="7" cy="16.5" r="0.8" fill="#000" stroke="none"/>');
-        const icoPinned = svgMask('<path d="M12 15.5v5"/><path d="M7.5 4.5h9"/><path d="M9.5 4.5v5l-4.5 4v2h14v-2l-4.5-4v-5"/>');
-        const icoProjects = svgMask('<path d="M3.5 7.5a2 2 0 0 1 2-2h4.2l1.8 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-10Z"/>');
-        const maskBase = 'content:""!important;display:inline-block!important;width:16px!important;height:16px!important;flex:none!important;background-color:currentColor!important;opacity:0.88!important;-webkit-mask-repeat:no-repeat!important;-webkit-mask-position:center!important;-webkit-mask-size:16px 16px!important;mask-repeat:no-repeat!important;mask-position:center!important;mask-size:16px 16px!important';
-        chunks.push(
-          `${headerScope} [data-agy-uniform-nav-host="1"]{padding-bottom:0!important;margin-bottom:0!important;border-bottom:0!important}`
-          + `${headerScope} [data-agy-uniform-nav-host="1"]>:is([data-agy-powertools-root="sidebar-focus"],[data-agy-powertools-root="ssh-servers"]){margin:0!important;padding:0!important}`
-          + `${headerScope} [data-agy-uniform-sep="1"]{display:none!important}`
-          + `${headerScope} [data-agy-uniform-list-host="1"]{padding-top:0!important;margin-top:0!important;border-top:0!important}`
-          + `${headerScope} .agy-priority-panel{margin:0!important;padding:0 8px!important;gap:0!important;border-top:0!important;border-bottom:0!important}`
-          + `${headerScope} .agy-priority-panel:not([data-collapsed="true"]){padding-bottom:6px!important;gap:4px!important}`
-          + `${headerScope} .agy-priority-list{padding-left:18px!important;box-sizing:border-box!important}`
-          + `${headerScope} [data-testid="agy-sidebar-focus-empty"]{padding-left:27px!important}`
-          // Align Projects and Pinned rows onto the exact same +25px plumb line under "项" and "置":
-          // - Without /btw gutter, indent the outer vRow by +25px (+45px for .pl-5).
-          // - With chat-flow /btw active (+18px already on inner selectors), leave vRow untouched and bump those inner selectors by the exact remaining +7px so alignment never depends on vRow wrappers or script load order.
-          + (() => {
-            // Pinned /btw rows keep no gutter, so they take the plain +25px vRow inset like their siblings.
-            const btwInner = '[data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]):not([data-agy-btw-pinned="1"]),[data-agy-btw-child="1"]:not([data-agy-btw-project-row="1"]):not([data-agy-btw-pinned="1"]),[data-agy-btw-gutter="1"]';
-            const plainRow = `:not(:is(${btwInner})):not(:has(${btwInner}))`;
-            return `${headerScope} :is([data-agy-proj-indent="1"],[data-agy-pinned-indent="1"])${plainRow}:not(.pl-5){padding-left:25px!important;box-sizing:border-box!important}`
-              + `${headerScope} :is([data-agy-proj-indent="1"],[data-agy-pinned-indent="1"])${plainRow}.pl-5{padding-left:45px!important;box-sizing:border-box!important}`
-              + `${headerScope} [data-testid="conversation-list-sidebar"] :is([data-sidebar-row-id][data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]):not([data-agy-btw-pinned="1"]) .agy-sidebar-row,[data-sidebar-row-id][data-agy-btw-gutter="1"] .agy-sidebar-row){padding-left:33px!important}`
-              + `${headerScope} [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]) .agy-btw-fold-btn{left:12px!important}`
-              // Pinned /btw parents: the chevron sits on the chat icon (25px vRow inset + 8px row padding + 8px icon center - 9px half button).
-              + `${headerScope} [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-parent="1"][data-agy-btw-pinned="1"] .agy-btw-fold-btn{left:32px!important}`
-              + `${headerScope} [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-child="1"]:not(.pl-5):not([data-agy-btw-project-row="1"]):not([data-agy-btw-pinned="1"]) .agy-sidebar-row{margin-left:45px!important;width:calc(100% - 45px)!important}`
-              + `${headerScope} [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-child="1"]:not(.pl-5):not([data-agy-btw-project-row="1"])::before,${headerScope} [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-child="1"][data-agy-btw-child-more="1"]:not(.pl-5):not([data-agy-btw-project-row="1"])::after{left:40px!important}`;
-          })()
-          + `${headerScope} .agy-priority-head{height:36px!important;min-height:36px!important;padding:0 4px 0 2px!important;box-sizing:border-box!important;font-family:inherit!important;font-size:14px!important;font-weight:400!important;line-height:20px!important;letter-spacing:0!important;color:${secFg}!important}`
-          + `${headerScope} .agy-priority-toggle{padding:0!important;margin:0!important;gap:6px!important}`
-          + `${headerScope} .agy-priority-count{background:${secCountBg}!important;color:var(--muted-foreground)!important;padding:1px 6px!important;border-radius:999px!important;font-size:11.5px!important;font-weight:500!important}`
-          + `${headerScope} .agy-ssh-sec{margin:0!important;padding:0 8px!important;border-top:0!important}`
-          + `${headerScope} .agy-ssh-sec:has(.agy-ssh-list,.agy-ssh-sec-search){padding-bottom:6px!important}`
-          + `${headerScope} .agy-ssh-sec-head{height:36px!important;min-height:36px!important;padding:0 2px!important;box-sizing:border-box!important;font-family:inherit!important;font-size:14px!important;font-weight:400!important;line-height:20px!important;letter-spacing:0!important;color:${secFg}!important}`
-          + `${headerScope} .agy-ssh-sec-title{padding:0!important;margin:0!important;gap:6px!important;font-family:inherit!important;font-size:14px!important;font-weight:400!important;line-height:20px!important;letter-spacing:0!important;color:${secFg}!important}`
-          // Server rows sit on the Pinned / Projects plumb line: row at +25px, 16px glyph at 41px, name at 63px.
-          + `${headerScope} .agy-ssh-sec .agy-ssh-row{margin-left:17px!important;width:calc(100% - 17px)!important;gap:6px!important}`
-          + `${headerScope} .agy-ssh-sec .agy-ssh-row-ico{width:16px!important;height:16px!important;margin-top:2px!important;border:0!important;border-radius:0!important;background:none!important}`
-          + `${headerScope} .agy-ssh-sec .agy-ssh-row-ico>svg{width:16px!important;height:16px!important}`
-          + `${headerScope} .agy-ssh-sec .agy-ssh-row-ico>:is(.agy-ssh-tab-dot,.agy-ssh-tab-spinner){right:-2px!important;bottom:-2px!important}`
-          + `${headerScope} .agy-ssh-sec .agy-ssh-row-name{font-size:14px!important;font-weight:inherit!important;line-height:20px!important}`
-          + `${headerScope} .agy-ssh-sec>.agy-ssh-foot-link{margin-left:39px!important}`
-          + `${headerScope} .agy-ssh-sec-title>span:last-child{background:${secCountBg}!important;color:var(--muted-foreground)!important;padding:1px 6px!important;border-radius:999px!important;font-size:11.5px!important;font-weight:500!important;opacity:1!important}`
-          + `${headerScope} [data-testid="pinned-section-header"]{margin:0!important;height:36px!important;min-height:36px!important;padding:0 10px 0 8px!important;border-top:0!important;display:flex!important;align-items:center!important;box-sizing:border-box!important;font-family:inherit!important;font-size:14px!important;font-weight:400!important;line-height:20px!important;letter-spacing:0!important;color:${secFg}!important}`
-          + `${headerScope} [data-testid="section-header"]{margin:0!important;height:36px!important;min-height:36px!important;padding:0 10px 0 2px!important;border-top:0!important;display:flex!important;align-items:center!important;box-sizing:border-box!important;font-family:inherit!important;font-size:14px!important;font-weight:400!important;line-height:20px!important;letter-spacing:0!important;color:${secFg}!important}`
-          + `${headerScope} :is([data-testid="pinned-section-header"],[data-testid="section-header"]) :is(span,h2,[data-testid="section-header-title"]){font-family:inherit!important;font-size:14px!important;font-weight:400!important;line-height:20px!important;letter-spacing:0!important;color:${secFg}!important}`
-          + `${headerScope} :is(.agy-priority-head-label,.agy-ssh-sec-title>span:first-child,[data-agy-sec-icon]:not([data-testid="section-header"]):not([data-testid="pinned-section-header"])){display:inline-flex!important;align-items:center!important;gap:9px!important}`
-          + `${headerScope} :is([data-testid="section-header"],[data-testid="pinned-section-header"])[data-agy-sec-icon]{gap:9px!important}`
-          + `${headerScope} [data-agy-sec-icon-btn="1"]>svg:first-of-type{margin-left:4px!important}`
-          + `${headerScope} .agy-priority-head-label::before{${maskBase};-webkit-mask-image:${icoPriority}!important;mask-image:${icoPriority}!important}`
-          + `${headerScope} .agy-ssh-sec-title>span:first-child::before{${maskBase};-webkit-mask-image:${icoServers}!important;mask-image:${icoServers}!important}`
-          + `${headerScope} [data-agy-sec-icon="pinned"]::before{${maskBase};-webkit-mask-image:${icoPinned}!important;mask-image:${icoPinned}!important}`
-          + `${headerScope} [data-agy-sec-icon="projects"]::before{${maskBase};-webkit-mask-image:${icoProjects}!important;mask-image:${icoProjects}!important}`
           + `${headerScope} [data-testid="conversation-list-sidebar"] :is([data-testid="conversation-row-sidebar"],.agy-sidebar-row):is([data-selected="true"],[aria-current="page"]){background:${rowActiveBg}!important;box-shadow:${rowActiveShadow}!important}`
         );
       }
@@ -1960,184 +1900,6 @@
       const label = navFoldExpanded ? getUiText('收起', 'Less') : getUiText('更多', 'More');
       if (navFoldBtn.textContent !== label) navFoldBtn.textContent = label;
       navFoldBtn.setAttribute?.('aria-expanded', String(navFoldExpanded));
-    };
-
-    // 2a-2. Uniform flat sidebar section icons & seamless nav-to-list seam (never touches native top nav items)
-    const uniformTaggedNodes = new Set();
-    const UNIFORM_ATTRS = ['data-agy-sec-icon', 'data-agy-sec-icon-btn', 'data-agy-proj-indent', 'data-agy-pinned-indent', 'data-agy-uniform-nav-host', 'data-agy-uniform-list-host', 'data-agy-uniform-sep'];
-    const clearSidebarUniformHeaders = () => {
-      for (const el of uniformTaggedNodes) {
-        for (const attr of UNIFORM_ATTRS) el?.removeAttribute?.(attr);
-      }
-      uniformTaggedNodes.clear();
-    };
-    const parseRowTranslateY = el => {
-      const t = String(el?.style?.transform || el?.getAttribute?.('style') || '');
-      const m = t.match(/translateY\(\s*(-?\d+(?:\.\d+)?)px\s*\)/i);
-      return m ? Number(m[1]) : null;
-    };
-    const isPinnedSectionHeader = secEl => {
-      if (!secEl) return false;
-      if (secEl.getAttribute?.('data-testid') === 'pinned-section-header') return true;
-      const secId = String(secEl.getAttribute?.('data-section-id') || '').trim().toLowerCase();
-      if (secId === 'pinned' || secId === 'section-pinned') return true;
-      const titleAttr = String(secEl.getAttribute?.('data-title') || '').trim().toLowerCase();
-      const rawText = String(secEl.textContent || '').trim().toLowerCase();
-      return /^(pinned|置顶|置頂|ピン留め)/.test(titleAttr || rawText);
-    };
-    const isProjectsSectionHeader = secEl => {
-      if (!secEl || isPinnedSectionHeader(secEl)) return false;
-      const secId = String(secEl.getAttribute?.('data-section-id') || '').trim().toLowerCase();
-      const titleAttr = String(secEl.getAttribute?.('data-title') || '').trim().toLowerCase();
-      const rawText = String(secEl.textContent || '').trim().toLowerCase();
-      const isProjectsId = !secId || secId === 'projects' || secId === 'section-projects' || secId === 'main-section-header' || secId === 'all' || secId.includes('project') || secId.includes('workspace');
-      const isProjectsText = /^(projects?|workspaces?|项目|專案|項目|プロジェクト)/.test(titleAttr) || /^(projects?|workspaces?|项目|專案|項目|プロジェクト)/.test(rawText);
-      return (isProjectsId && (!titleAttr || isProjectsText)) || isProjectsText;
-    };
-    const findLeafSectionLabel = secEl => {
-      if (!secEl) return null;
-      const direct = secEl.querySelector?.('h2,[data-testid="section-header-title"]');
-      if (direct) return direct;
-      const allSpans = [...(secEl.querySelectorAll?.('span') || [])].filter(el => !el.closest?.('[data-agy-powertools-root]') && el.getAttribute?.('aria-hidden') !== 'true');
-      const leafSpan = allSpans.find(el => !el.querySelector?.('svg,span') && Boolean(String(el.textContent || '').trim()));
-      if (leafSpan) return leafSpan;
-      const textBtn = [...(secEl.querySelectorAll?.('button') || [])].find(el => !el.closest?.('[data-agy-powertools-root]') && el.getAttribute?.('aria-hidden') !== 'true' && Boolean(String(el.textContent || '').trim()));
-      if (textBtn) return textBtn;
-      const anySpan = allSpans.find(el => Boolean(String(el.textContent || '').trim()));
-      if (anySpan) return anySpan;
-      return Boolean(String(secEl.textContent || '').trim()) ? secEl : null;
-    };
-    const syncSidebarUniformHeaders = () => {
-      for (const el of uniformTaggedNodes) {
-        if (el && el.isConnected === false) uniformTaggedNodes.delete(el);
-      }
-      const paletteKey = String(currentOpts.themePalette || 'native').trim().toLowerCase();
-      const hasCustomWp = paletteKey === 'custom' && Boolean(liveWallpaperState.dataUrl);
-      const drawersOn = doc?.documentElement?.getAttribute?.('data-agy-sidebar-drawers') === '1';
-      if (!doc || currentOpts.enabled === false || hasCustomWp || drawersOn) {
-        clearSidebarUniformHeaders();
-        return;
-      }
-      const nextTags = new Map();
-      const mark = (el, attr, val) => {
-        if (!el?.setAttribute) return;
-        let map = nextTags.get(el);
-        if (!map) { map = new Map(); nextTags.set(el, map); }
-        map.set(attr, val);
-      };
-      // Tag leaf labels for native Pinned & Projects headers so CSS ::before icons stay strictly left of text.
-      for (const secEl of doc.querySelectorAll?.('[data-testid="pinned-section-header"],[data-testid="section-header"]') || []) {
-        const isPinned = secEl.getAttribute?.('data-testid') === 'pinned-section-header';
-        const secId = String(secEl.getAttribute?.('data-section-id') || '').trim().toLowerCase();
-        const titleAttr = String(secEl.getAttribute?.('data-title') || '').trim().toLowerCase();
-        const labelEl = findLeafSectionLabel(secEl);
-        const rawText = String(labelEl?.textContent || secEl.textContent || '').trim().toLowerCase();
-        let iconKind = '';
-        if (isPinned || secId === 'pinned' || secId === 'section-pinned' || /^(pinned|置顶|置頂|ピン留め)/.test(titleAttr || rawText)) {
-          iconKind = 'pinned';
-        } else {
-          const isProjectsId = !secId || secId === 'projects' || secId === 'section-projects' || secId === 'main-section-header' || secId === 'all' || secId.includes('project') || secId.includes('workspace');
-          const isProjectsText = /^(projects?|workspaces?|项目|專案|項目|プロジェクト)/.test(titleAttr) || /^(projects?|workspaces?|项目|專案|項目|プロジェクト)/.test(rawText);
-          if ((isProjectsId && (!titleAttr || isProjectsText)) || isProjectsText) iconKind = 'projects';
-        }
-        if (!iconKind || !labelEl) continue;
-        mark(labelEl, 'data-agy-sec-icon', iconKind);
-        if (labelEl.querySelector?.('svg')) mark(labelEl, 'data-agy-sec-icon-btn', '1');
-      }
-      // Indent Pinned and Projects child rows onto the exact same +25px plumb line under "置" and "项".
-      const list = doc.querySelector?.('[data-testid="conversation-list-sidebar"]');
-      if (list) {
-        const firstChild = list.firstElementChild;
-        const vContainer = firstChild && firstChild.children?.length > 0
-          && !firstChild.hasAttribute?.('data-testid')
-          && !firstChild.hasAttribute?.('data-sidebar-row-id')
-          ? firstChild
-          : list;
-        const vRows = [...(vContainer?.children || [])]
-          .map((node, idx) => ({ node, idx, y: parseRowTranslateY(node) }))
-          .sort((a, b) => (a.y !== null && b.y !== null && a.y !== b.y ? a.y - b.y : a.idx - b.idx))
-          .map(entry => entry.node);
-        const matchSel = (el, sel) => Boolean(el?.matches?.(sel) || el?.querySelector?.(sel));
-        const hasPinHdr = vRows.some(r => matchSel(r, '[data-testid="pinned-section-header"]'));
-        const hasSecHdr = vRows.some(r => matchSel(r, '[data-testid="section-header"]'));
-        const hasAnyHeader = hasPinHdr || hasSecHdr;
-        const hasPinnedRow = vRows.some(r => {
-          const rw = r.hasAttribute?.('data-sidebar-row-id') ? r : r.querySelector?.('[data-sidebar-row-id]');
-          if (!rw) return false;
-          const rid = String(rw.getAttribute?.('data-sidebar-row-id') || '');
-          const sid = String(rw.getAttribute?.('data-sidebar-section-id') || '');
-          const fid = String(rw.getAttribute?.('data-sidebar-row-folder-id') || '');
-          return sid === 'pinned' || rid.endsWith('__pinned') || Boolean(fid);
-        });
-        let section = !hasAnyHeader ? (hasPinnedRow ? 'pinned' : 'projects') : (!hasPinHdr && hasSecHdr ? 'pinned' : '');
-        for (const vRow of vRows) {
-          const pinEl = vRow.getAttribute?.('data-testid') === 'pinned-section-header'
-            ? vRow
-            : vRow.querySelector?.('[data-testid="pinned-section-header"]');
-          if (pinEl) {
-            section = 'pinned';
-            continue;
-          }
-          const secEl = vRow.getAttribute?.('data-testid') === 'section-header'
-            ? vRow
-            : vRow.querySelector?.('[data-testid="section-header"]');
-          if (secEl) {
-            section = isPinnedSectionHeader(secEl) ? 'pinned' : (isProjectsSectionHeader(secEl) ? 'projects' : '');
-            continue;
-          }
-          if (section === 'projects') mark(vRow, 'data-agy-proj-indent', '1');
-          else if (section === 'pinned') mark(vRow, 'data-agy-pinned-indent', '1');
-        }
-      }
-      // Collapse the empty divider/padding seam strictly between the nav container (below Servers) and conversation-list-sidebar.
-      const nav = doc.querySelector?.('[data-testid="sidebar-navigation-items"]');
-      if (nav?.parentElement && list) {
-        const navChain = [];
-        for (let cur = nav.parentElement; cur && cur !== doc.body; cur = cur.parentElement) {
-          navChain.push(cur);
-        }
-        let lca = null;
-        const listChain = [];
-        for (let cur = list; cur && cur !== doc.body; cur = cur.parentElement) {
-          if (navChain.includes(cur)) { lca = cur; break; }
-          listChain.push(cur);
-        }
-        if (lca) {
-          const navBranch = navChain[navChain.indexOf(lca) - 1] || null;
-          const listBranch = listChain[listChain.length - 1] || null;
-          for (const el of navChain) {
-            if (el === lca) break;
-            mark(el, 'data-agy-uniform-nav-host', '1');
-          }
-          for (const el of listChain) {
-            mark(el, 'data-agy-uniform-list-host', '1');
-          }
-          if (navBranch && listBranch && lca.children) {
-            let between = false;
-            for (const sib of [...lca.children]) {
-              if (sib === navBranch) { between = true; continue; }
-              if (sib === listBranch) break;
-              if (!between) continue;
-              const hasText = Boolean(String(sib.textContent || '').trim());
-              const hasInteractive = Boolean(sib.querySelector?.('button,a,input,textarea,select,[role="button"]'));
-              if (!hasText && !hasInteractive) mark(sib, 'data-agy-uniform-sep', '1');
-            }
-          }
-        }
-      }
-      for (const el of [...uniformTaggedNodes]) {
-        const desired = nextTags.get(el);
-        for (const attr of UNIFORM_ATTRS) {
-          if (!desired || !desired.has(attr)) el.removeAttribute?.(attr);
-        }
-        if (!desired) uniformTaggedNodes.delete(el);
-      }
-      for (const [el, map] of nextTags) {
-        for (const [attr, val] of map) {
-          if (el.getAttribute?.(attr) !== val) el.setAttribute(attr, val);
-        }
-        uniformTaggedNodes.add(el);
-      }
     };
 
     // 2b. Hovered sidebar title marquee & virtualized project fold clip transition
@@ -3285,7 +3047,6 @@
         rescanTimer = null;
         if (disposed) return;
         syncSidebarNavFold();
-        syncSidebarUniformHeaders();
         syncPlaceholderStyle();
         syncHomeRipple();
         syncTriggerVial();
@@ -3330,22 +3091,19 @@
         if (disposed) return;
         let themeClassChanged = false;
         let stripChanged = false;
-        let drawersChanged = false;
 
         for (const rec of records) {
           if (rec.type !== 'attributes') continue;
           if (rec.target !== doc.body && rec.target !== doc.documentElement) continue;
           if (rec.attributeName === 'class') themeClassChanged = true;
           if (rec.attributeName === 'data-agy-ssh-strip') stripChanged = true;
-          if (rec.attributeName === 'data-agy-sidebar-drawers') drawersChanged = true;
         }
         if (themeClassChanged) syncStylesAndTokens();
         else if (stripChanged) syncCaptionColors();
-        if (themeClassChanged || drawersChanged) syncSidebarUniformHeaders();
       });
       attrObserver.observe(doc.body, { attributes: true, subtree: false, attributeFilter: ['class'] });
       if (doc.documentElement && doc.documentElement !== doc.body) {
-        attrObserver.observe(doc.documentElement, { attributes: true, subtree: false, attributeFilter: ['class', 'data-agy-ssh-strip', 'data-agy-sidebar-drawers'] });
+        attrObserver.observe(doc.documentElement, { attributes: true, subtree: false, attributeFilter: ['class', 'data-agy-ssh-strip'] });
       }
     }
 
@@ -3369,10 +3127,7 @@
     win?.addEventListener?.('focus', () => { winBlurred = false; handleVisibility(); }, listenerOpts);
     win?.addEventListener?.('popstate', () => syncHomeRipple(), listenerOpts);
     win?.addEventListener?.('resize', invalidateComposerVerticalGeometry, listenerOpts);
-    doc?.addEventListener?.('scroll', event => {
-      invalidateComposerVerticalGeometry();
-      if (event?.target?.closest?.('[data-testid="conversation-list-sidebar"]')) scheduleRescan();
-    }, listenerCaptureOpts);
+    doc?.addEventListener?.('scroll', invalidateComposerVerticalGeometry, listenerCaptureOpts);
 
     // Core public sync & dispose
     function sync(nextOptions, execSignal) {
@@ -3387,7 +3142,6 @@
 
       syncStylesAndTokens();
       syncSidebarNavFold();
-      syncSidebarUniformHeaders();
       syncPlaceholderStyle();
       syncStreamInk(currentExecSignal);
       syncConvAura(currentExecSignal);
@@ -3432,7 +3186,6 @@
       unmountHomeRipple();
       unmountMascot();
       clearNavFold();
-      clearSidebarUniformHeaders();
       clearSidebarMarqueeAndFold();
       removeWallpaperDom();
       wallpaperListeners.delete(onLiveWallpaperChanged);

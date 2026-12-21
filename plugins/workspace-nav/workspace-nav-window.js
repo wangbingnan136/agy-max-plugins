@@ -31,11 +31,14 @@
         currentId: env.currentId,
         chatTree: () => env.getService?.('chat-tree')
       }) || null;
+      const sidebarUniform = globalThis.__agyCreateSidebarUniform?.({}) || null;
 
       const syncWorkspace = () => {
         const opts = env.options() || {};
+        const drawersEnabled = Boolean(opts.enabled && opts.sidebarDrawerCards !== false);
         auxFileTree?.sync?.({ enabled: Boolean(opts.enabled && opts.auxFileTree) });
-        sidebarDrawers?.sync?.({ enabled: Boolean(opts.enabled && opts.sidebarDrawerCards !== false) });
+        sidebarDrawers?.sync?.({ enabled: drawersEnabled });
+        sidebarUniform?.sync?.({ enabled: Boolean(opts.enabled && !drawersEnabled) });
         // The plugin is active here, so the sidebar project options are in their module-on state.
         env.adapter.setSidebarProjectLimit?.(opts.sidebarProjectLimit);
         env.adapter.setSidebarProjectPin?.(Boolean(opts.sidebarProjectPin));
@@ -62,6 +65,7 @@
           try { menus?.dispose?.(); } catch {}
           try { auxFileTree?.dispose?.(); } catch {}
           try { sidebarDrawers?.dispose?.(); } catch {}
+          try { sidebarUniform?.dispose?.(); } catch {}
           if (globalThis.__agyWorkspacePriority === priority) globalThis.__agyWorkspacePriority = null;
           if (globalThis.__agyWorkspaceGit === git) globalThis.__agyWorkspaceGit = null;
           if (globalThis.__agyWorkspaceMenus === menus) globalThis.__agyWorkspaceMenus = null;
