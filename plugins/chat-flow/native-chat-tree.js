@@ -346,7 +346,7 @@
     }
 
     async function toggleParentFolded(parentId, explicitFolded) {
-      if (!parentId) return false;
+      if (disposed || !parentId) return false;
       const nextFolded = typeof explicitFolded === 'boolean' ? explicitFolded : !foldedSet.has(parentId);
       if (nextFolded) foldedSet.add(parentId);
       else foldedSet.delete(parentId);
@@ -537,30 +537,21 @@
       return id.endsWith('__pinned') ? id.slice(0, -8) : id;
     }
 
-    function clearGutterMarkers() {
-      if (!doc?.querySelectorAll) return;
-      for (const el of doc.querySelectorAll('[data-agy-btw-gutter="1"]')) {
-        el.removeAttribute('data-agy-btw-gutter');
-      }
-      for (const el of doc.querySelectorAll('[data-agy-btw-child-more="1"]')) {
-        el.removeAttribute('data-agy-btw-child-more');
+    function clearSidebarRows() {
+      for (const wrap of doc?.querySelectorAll?.('[data-sidebar-row-id]') || []) {
+        wrap.removeAttribute('data-agy-btw-pinned');
+        wrap.removeAttribute('data-agy-btw-child');
+        wrap.removeAttribute('data-agy-btw-child-more');
+        wrap.removeAttribute('data-agy-btw-project-row');
+        wrap.removeAttribute('data-agy-btw-gutter');
+        clearParentFoldMarker(wrap);
       }
     }
 
     function decorateSidebarRows() {
-      if (!doc) return;
-      const wrappers = [...(doc.querySelectorAll('[data-sidebar-row-id]') || [])];
-      if (!enabledBtw) {
-        for (const wrap of wrappers) {
-          wrap.removeAttribute('data-agy-btw-child');
-          wrap.removeAttribute('data-agy-btw-child-more');
-          wrap.removeAttribute('data-agy-btw-project-row');
-          wrap.removeAttribute('data-agy-btw-gutter');
-          clearParentFoldMarker(wrap);
-        }
-        clearGutterMarkers();
-        return;
-      }
+      if (!doc || disposed) return;
+      if (!enabledBtw) return clearSidebarRows();
+      const wrappers = doc.querySelectorAll('[data-sidebar-row-id]') || [];
       const snap = env.adapter?.btwTreeSnapshot?.() || { parentByChild: {}, childrenByParent: {} };
       const gutterSections = new Set();
       const rowMeta = [];
@@ -1775,6 +1766,7 @@
       mergeSideConversationToParent,
       extendConversationMenu,
       dispose() {
+        if (disposed) return;
         disposed = true;
         if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
         rafId = 0;
@@ -1782,7 +1774,7 @@
         titleRefreshTimers.clear();
         removeDomListeners();
         removeInjectedMergeButtons();
-        clearGutterMarkers();
+        clearSidebarRows();
         try { unsubStore?.(); } catch {}
         unsubStore = null;
         styleEl?.remove?.();

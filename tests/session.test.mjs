@@ -24,6 +24,19 @@ const timestamp = seconds => concat(integer(1,seconds));
 const context = concat(integer(1,48000),integer(4,200000),bytes(3,bytes(1,concat(bytes(1,'System Prompt'),integer(4,6000)))));
 const generation = bytes(1,concat(bytes(4,concat(integer(2,500),integer(3,100),integer(5,1500))),bytes(9,bytes(10,context)),bytes(11,duration(2)),bytes(12,duration(5)),bytes(19,'fixture-model')));
 
+test('workspace-nav adds only its own browser keys to the full purge and unregisters on unload', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-purge-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bus = createHookBus();
+  await registerWorkspaceNav(bus, { appDir: root, dataDir: root, settings: { get: () => ({}) } });
+  const prior = ['other-plugin'];
+  assert.deepEqual(bus.runSync('window.purge', prior), [
+    'other-plugin', 'agy-priority-collapsed', 'agy-powertools:priority-state-v1', 'agy-sidebar-drawers-state-v2'
+  ]);
+  await bus.unload('workspace-nav');
+  assert.deepEqual(bus.runSync('window.purge', prior), ['other-plugin']);
+});
+
 test('Git status and diff resolve the repository from a historical conversation', async t => {
   const root = mkdtempSync(join(tmpdir(), 'agy-history-git-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

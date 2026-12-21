@@ -794,6 +794,11 @@ test('sidebar bell switches to most recent running session, toggles Priority vie
     return null;
   };
 
+  const priorityStorage = new Map();
+  p.context.localStorage = {
+    getItem: key => priorityStorage.get(key) ?? null,
+    setItem: (key, value) => priorityStorage.set(key, String(value))
+  };
   p.context.__agyInitialSettings = { enabled: true, sidebarFocusBell: true, sessionSearch: true, sessionSearchShortcut: true };
   vm.runInContext(source, p.context);
 
@@ -868,6 +873,20 @@ test('sidebar bell switches to most recent running session, toggles Priority vie
   assert.equal(expandedPanel.props['data-collapsed'], 'false');
   assert.equal(expandedPanel.children[0].children[0].props['aria-expanded'], 'true');
   assert.equal(expandedPanel.children[1].props['data-testid'], 'agy-priority-list');
+
+  // Expanding an already open panel should neither hide it nor jump away from the current chat.
+  const click = button => button.props.onClick({ preventDefault() {}, stopPropagation() {} });
+  click(renderFocus().children[0].children[0]);
+  assert.equal(priorityStorage.get('agy-priority-collapsed'), '1');
+  const previousNavigationCount = navigated.length;
+  click(bellRendered);
+  assert.equal(renderFocus()?.children[1]?.props?.['data-testid'], 'agy-priority-list');
+  assert.equal(priorityStorage.get('agy-priority-collapsed'), '0');
+  assert.equal(navigated.length, previousNavigationCount);
+  click(bellRendered);
+  assert.equal(renderFocus(), null, 'the bell still closes an expanded panel');
+  click(bellRendered);
+  assert.equal(renderFocus().children[0].children[0].props['aria-expanded'], 'true');
 
   // Cmd+Opt+F triggers Session Search unless inside .xterm terminal
   const keyHandlers = p.callbacks.get('keydown') || [];

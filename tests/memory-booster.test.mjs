@@ -680,15 +680,16 @@ test('native-panels Page switches to and from 内存优化 without changing Page
       currentFiber = prev;
     }
   }
-  function findTabSetter(node) {
+  function findElement(node, matches) {
     if (!node || typeof node !== 'object') return null;
-    if (node.props?.testId === 'agy-page-tabs') return node.props.onChange;
-    for (const c of node.children || []) {
-      const found = findTabSetter(c);
+    if (matches(node.props)) return node;
+    for (const child of node.children || []) {
+      const found = findElement(child, matches);
       if (found) return found;
     }
     return null;
   }
+  const findTabSetter = tree => findElement(tree, props => props?.testId === 'agy-page-tabs')?.props.onChange;
 
   const ctx = vm.createContext({
     __agyInstalledModules: ['telemetry', 'chat-flow', 'workspace-nav', 'i18n', 'memory-guard'],
@@ -769,7 +770,8 @@ test('native-panels Page switches to and from 内存优化 without changing Page
   const memoryTree = renderComp('PageContent', PageContent, { active: true });
   assert.equal(fibers.get('PageContent').hooks.length, baseHooks);
   // The memory panel must be mounted as its own React component element so its useEffect runs inside its own fiber
-  const bodyEl = memoryTree.children.find(c => c?.props?.className === 'pt-body');
+  // Cores with a docked header nest the same body below two scroll wrappers.
+  const bodyEl = findElement(memoryTree, props => props?.className === 'pt-body');
   assert.equal(typeof bodyEl?.children?.[0]?.type, 'function');
   const memPanelTree = renderComp('MemoryPanel', bodyEl.children[0].type, bodyEl.children[0].props);
   assert.equal(memPanelTree?.props?.['data-testid'], 'agy-memory-panel');

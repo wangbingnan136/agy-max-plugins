@@ -1577,7 +1577,14 @@ test('chat-tree keeps Pinned on the native inset, swaps the fold chevron onto th
       getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
       removeAttribute(k) { attrs.delete(k); },
       hasAttribute(k) { return attrs.has(k); },
-      appendChild(c) { children.push(c); return c; },
+      appendChild(c) {
+        children.push(c);
+        c.remove = () => {
+          const idx = children.indexOf(c);
+          if (idx !== -1) children.splice(idx, 1);
+        };
+        return c;
+      },
       append(...cs) { children.push(...cs); },
       addEventListener() {},
       querySelector(sel) {
@@ -1661,6 +1668,20 @@ test('chat-tree keeps Pinned on the native inset, swaps the fold chevron onto th
   assert.match(css, /\[data-agy-btw-pinned="1"\]:is\(:hover, :focus-within, \[data-agy-btw-folded="0"\]\) \[data-testid="conversation-row-chat-icon"\]\s*\{\s*visibility:\s*hidden/, 'chevron swaps in for the chat icon');
   assert.match(css, /\[data-agy-btw-child="1"\]\[data-agy-btw-pinned="1"\] \[data-testid="conversation-row-chat-icon"\]\s*\{\s*display:\s*none/, 'pinned side chats drop the chat icon so titles sit on the parent title line');
   assert.ok(!css.includes('btw-folder-child'), 'pinned folder +18px shift is gone');
+  function assertRowCleanup() {
+    for (const row of allRows) {
+      for (const marker of ['pinned', 'parent', 'child', 'child-more', 'folded', 'project-parent', 'project-row', 'gutter']) {
+        assert.equal(row.getAttribute('data-agy-btw-' + marker), null, 'remove ' + marker);
+      }
+      assert.equal(row.querySelector('[data-agy-btw-fold-btn="1"]'), null);
+    }
+    assert.equal(parentWrap.getAttribute('data-sidebar-row-id'), 'p1');
+  }
+  assert.ok(parentWrap.querySelector('[data-agy-btw-fold-btn="1"]'));
+  tree.sync({ enabled: false });
+  assertRowCleanup();
+  tree.sync({ enabled: true, btwEnabled: true });
+  assert.ok(parentWrap.querySelector('[data-agy-btw-fold-btn="1"]'));
   tree.dispose();
-  assert.equal(looseSibling.getAttribute('data-agy-btw-gutter'), null, 'dispose cleans sibling gutter attribute');
+  assertRowCleanup();
 });

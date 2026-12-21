@@ -797,3 +797,50 @@ test('context caps remove only complete effort labels, including localized and E
     h.context.__agyPowertools.dispose();
   }
 });
+
+test('keep-alive selects the same eligible sessions with shared lookups and on older cores', async () => {
+  const { selectActiveCacheSessionPools } = await import('../plugins/telemetry/lib/cache.mjs');
+  const now = Date.now();
+  const lookups = [];
+  let passes = 0, sharing = false;
+  const adapter = {
+    sharedLookups(run) {
+      passes++;
+      sharing = true;
+      try { return run(); } finally { sharing = false; }
+    },
+    canKeepAliveBackground(cid) {
+      lookups.push([cid, sharing]);
+      return cid !== 'blocked';
+    }
+  };
+  const kit = {
+    adapter, currentId: () => 'current', hasMod: () => true, isExecActive: () => false,
+    options: () => ({ enabled: true, cacheKeepAlive: true, cacheKeepAliveMinTokens: 1000 })
+  };
+  const pools = [];
+  const evaluateCacheKeepAliveState = () => null;
+  evaluateCacheKeepAliveState.selectPools = (items, options) => {
+    const result = selectActiveCacheSessionPools(items, options);
+    pools.push([...result.keepAlivePool]);
+    return result;
+  };
+  const context = vm.createContext({
+    console, __agyInstalledModules: ['telemetry'],
+    __agyDashboard: {
+      cacheObservation: () => ({ assumedWindowMs: 300000, lastRequestAtMs: now, totalInputTokens: 84000 }),
+      evaluateCacheKeepAliveState
+    }
+  });
+  for (const source of [busSource, telemetryClientSource]) vm.runInContext(source, context);
+  const bus = context.__agyModuleBus;
+  for (const cid of ['current', 'allowed', 'blocked']) {
+    bus.runHookSync('state.ingested', null, { kit, cid, data: { conversationId: cid, modelCacheTtls: {} } });
+  }
+  bus.runHookSync('conversation.afterRefresh', null, { kit });
+  delete adapter.sharedLookups;
+  bus.runHookSync('conversation.afterRefresh', null, { kit });
+  assert.equal(passes, 1);
+  assert.deepEqual(lookups, [['allowed', true], ['blocked', true], ['allowed', false], ['blocked', false]]);
+  assert.deepEqual(pools, [['current', 'allowed'], ['current', 'allowed']]);
+});

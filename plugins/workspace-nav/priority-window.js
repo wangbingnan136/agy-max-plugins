@@ -313,16 +313,17 @@
     function handleSidebarBellClick(event) {
       event?.preventDefault?.();
       event?.stopPropagation?.();
+      if (sidebarFocusOpen && priorityCollapsed) {
+        setPriorityCollapsed(false);
+        return;
+      }
       const focused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
       const activeId = env.currentId?.() || '';
       const snap = syncPriorityItems({ activeId, focused });
       const running = snap.running;
       const nextOpen = !sidebarFocusOpen;
       sidebarFocusOpen = nextOpen;
-      if (nextOpen && priorityCollapsed) {
-        priorityCollapsed = false;
-        try { globalThis.localStorage?.setItem(PRIORITY_COLLAPSED_KEY, '0'); } catch {}
-      }
+      if (nextOpen && priorityCollapsed) setPriorityCollapsed(false, { refresh: false });
       if (!nextOpen) priorityMenuOpen = false;
       persistPriorityState();
       if (nextOpen && !event?.altKey && !event?.shiftKey) {
@@ -395,9 +396,10 @@
       const snap = prioritySnapshot;
       const runningCount = snap.running.length;
       const unreadCountVal = snap.unread.length;
-      const tip = runningCount > 0
-        ? uiText(`切换到最近运行中的会话（当前 ${runningCount} 个运行中）`, `Switch to latest running session (${runningCount} running)`)
-        : uiText('展开或收起优先事项（运行中与近期会话）', 'Toggle Priority sessions (running & recent)');
+      const count = runningCount > 0 ? uiText(`（${runningCount} 个运行中）`, ` (${runningCount} running)`) : '';
+      const tip = (sidebarFocusOpen
+        ? (priorityCollapsed ? uiText('展开优先事项', 'Expand Priority') : uiText('关闭优先事项', 'Close Priority'))
+        : (runningCount > 0 ? uiText('切换到最近运行中的会话', 'Switch to latest running session') : uiText('打开优先事项', 'Open Priority'))) + count;
       return h('button', {
         type: 'button',
         className: 'agy-bell-btn',
@@ -416,11 +418,11 @@
         }));
     }
 
-    function setPriorityCollapsed(next) {
+    function setPriorityCollapsed(next, { refresh = true } = {}) {
       priorityCollapsed = Boolean(next);
       if (priorityCollapsed) priorityMenuOpen = false;
       try { globalThis.localStorage?.setItem(PRIORITY_COLLAPSED_KEY, priorityCollapsed ? '1' : '0'); } catch {}
-      env.mount?.(); env.emit?.();
+      if (refresh) { env.mount?.(); env.emit?.(); }
     }
 
     function setPriorityPref(key, value) {

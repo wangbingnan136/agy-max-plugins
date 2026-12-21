@@ -47,6 +47,10 @@ export async function registerModule(bus, ctx) {
   const remoteUri = uri => (typeof uri === 'string' && uri.trim() && !/^file:\/\//i.test(uri.trim()) ? resolveRemotePosixPath(uri) : uri);
   const remoteWorkspace = (sshHost, op, args) => ctx.remote.workspace(sshHost, op, args);
 
+  bus.on('window.purge', 'workspace-nav', (keys = []) => [
+    ...keys, 'agy-priority-collapsed', 'agy-powertools:priority-state-v1', 'agy-sidebar-drawers-state-v2'
+  ]);
+
   bus.on('window.initialState', 'workspace-nav', (globals, { window }) => ({
     ...globals,
     __agyInitialPriorityState: priority.get(priorityScopeFor(window?.host || ''))
