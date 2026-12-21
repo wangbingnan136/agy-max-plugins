@@ -1096,7 +1096,7 @@
     }
 
     function resolveSectionRowHost(secEl, vRow) {
-      if (!secEl) return secEl;
+      if (!secEl || secEl === vRow) return secEl;
       const parent = secEl.parentElement;
       if (parent && parent !== vRow && parent.children?.length > 1) {
         return parent;

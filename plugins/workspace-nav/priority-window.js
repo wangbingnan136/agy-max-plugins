@@ -48,7 +48,7 @@
       .agy-priority-panel:not([data-collapsed="true"]){padding-bottom:6px;gap:4px}
       .agy-priority-head{position:relative;display:flex;align-items:center;justify-content:space-between;gap:6px;height:36px;min-height:36px;padding:0 4px 0 2px;box-sizing:border-box;font-family:inherit;font-size:14px;font-weight:400;line-height:20px;letter-spacing:0;color:var(--foreground);user-select:none}
       .agy-priority-toggle{display:inline-flex;align-items:center;gap:6px;min-width:0;margin:0;padding:0;border:0;background:transparent;color:inherit;font:inherit;letter-spacing:inherit;line-height:inherit;cursor:pointer;text-align:left}
-      .agy-priority-head-label{display:inline-flex;align-items:center;gap:9px}
+      .agy-priority-heading{display:inline-flex;align-items:center;gap:9px}
       .agy-priority-head-ico{flex:none;width:16px;height:16px;opacity:.88}
       .agy-priority-toggle:focus-visible{outline:2px solid var(--primary);outline-offset:2px;border-radius:6px}
       .agy-priority-count{display:inline-flex;align-items:center;justify-content:center;padding:1px 6px;border-radius:999px;font-size:11.5px;font-weight:500;line-height:1.25;font-variant-numeric:tabular-nums;background:color-mix(in srgb,var(--foreground) 7%,transparent);color:var(--muted-foreground)}
@@ -483,7 +483,7 @@
               setPriorityCollapsed(!priorityCollapsed);
             }
           },
-            h('span', { className: 'agy-priority-head-label' },
+            h('span', { className: 'agy-priority-heading' },
               h(BellSvgIcon, { size: 16, className: 'agy-priority-head-ico', strokeWidth: 1.85 }),
               uiText('优先事项', 'Priority')),
             items.length > 0 && h('span', { className: 'agy-priority-count', 'data-testid': 'agy-priority-count' }, String(items.length)),

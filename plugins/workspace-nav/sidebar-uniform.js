@@ -16,22 +16,27 @@
   const MASK_BASE = 'content:""!important;display:inline-block!important;width:16px!important;height:16px!important;flex:none!important;background-color:currentColor!important;opacity:0.88!important;-webkit-mask-repeat:no-repeat!important;-webkit-mask-position:center!important;-webkit-mask-size:16px 16px!important;mask-repeat:no-repeat!important;mask-position:center!important;mask-size:16px 16px!important';
 
   const SCOPE = `html[${ROOT_ATTR}="1"]`;
+  const LIST = '[data-testid="conversation-list-sidebar"]';
+  const LIST_SCOPE = `${SCOPE} ${LIST}`;
   const STYLE_CSS = ''
     + `${SCOPE} [data-agy-uniform-nav-host="1"]{padding-bottom:0!important;margin-bottom:0!important;border-bottom:0!important}`
-    + `${SCOPE} [data-agy-uniform-nav-host="1"]>[data-agy-powertools-root]{margin:0!important;padding:0!important}`
+    + `${SCOPE} [data-agy-uniform-nav-host="1"]>[data-agy-powertools-root="sidebar-focus"]{margin:0!important;padding:0!important}`
     + `${SCOPE} [data-agy-uniform-sep="1"]{display:none!important}`
     + `${SCOPE} [data-agy-uniform-list-host="1"]{padding-top:0!important;margin-top:0!important;border-top:0!important}`
     // Expose --agy-sb-row-inset so sibling plugins (e.g. chat-flow /btw trees) can adjust their own rows without cross-plugin selectors.
-    + `${SCOPE} :is([data-agy-proj-indent="1"],[data-agy-pinned-indent="1"]):not(.pl-5){padding-left:var(--agy-sb-row-inset,25px)!important;box-sizing:border-box!important}`
-    + `${SCOPE} :is([data-agy-proj-indent="1"],[data-agy-pinned-indent="1"]).pl-5{padding-left:calc(20px + var(--agy-sb-row-inset,25px))!important;box-sizing:border-box!important}`
-    + `${SCOPE} [data-testid="pinned-section-header"]{margin:0!important;height:36px!important;min-height:36px!important;padding:0 10px 0 8px!important;border-top:0!important;display:flex!important;align-items:center!important;box-sizing:border-box!important;font-family:inherit!important;font-size:14px!important;font-weight:400!important;line-height:20px!important;letter-spacing:0!important;color:var(--foreground)!important}`
-    + `${SCOPE} [data-testid="section-header"]{margin:0!important;height:36px!important;min-height:36px!important;padding:0 10px 0 2px!important;border-top:0!important;display:flex!important;align-items:center!important;box-sizing:border-box!important;font-family:inherit!important;font-size:14px!important;font-weight:400!important;line-height:20px!important;letter-spacing:0!important;color:var(--foreground)!important}`
-    + `${SCOPE} :is([data-testid="pinned-section-header"],[data-testid="section-header"]) :is(span,h2,[data-testid="section-header-title"]){font-family:inherit!important;font-size:14px!important;font-weight:400!important;line-height:20px!important;letter-spacing:0!important;color:var(--foreground)!important}`
-    + `${SCOPE} [data-agy-sec-icon]:not([data-testid="section-header"]):not([data-testid="pinned-section-header"]){display:inline-flex!important;align-items:center!important;gap:9px!important}`
-    + `${SCOPE} :is([data-testid="section-header"],[data-testid="pinned-section-header"])[data-agy-sec-icon]{gap:9px!important}`
-    + `${SCOPE} [data-agy-sec-icon-btn="1"]>svg:first-of-type{margin-left:4px!important}`
-    + `${SCOPE} [data-agy-sec-icon="pinned"]::before{${MASK_BASE};-webkit-mask-image:${ICO_PINNED}!important;mask-image:${ICO_PINNED}!important}`
-    + `${SCOPE} [data-agy-sec-icon="projects"]::before{${MASK_BASE};-webkit-mask-image:${ICO_PROJECTS}!important;mask-image:${ICO_PROJECTS}!important}`;
+    + `${LIST_SCOPE} :is([data-agy-proj-indent="1"],[data-agy-pinned-indent="1"]):not(.pl-5){padding-left:var(--agy-sb-row-inset,25px)!important;box-sizing:border-box!important}`
+    + `${LIST_SCOPE} :is([data-agy-proj-indent="1"],[data-agy-pinned-indent="1"]).pl-5{padding-left:calc(20px + var(--agy-sb-row-inset,25px))!important;box-sizing:border-box!important}`
+    + `${LIST_SCOPE} [data-testid="pinned-section-header"]{margin-block:0!important;height:36px!important;min-height:36px!important;padding:0 10px 0 8px!important;border-top:0!important;display:flex!important;align-items:center!important;box-sizing:border-box!important;font-family:inherit!important;font-size:14px!important;font-weight:400!important;line-height:20px!important;letter-spacing:0!important;color:var(--foreground)!important}`
+    + `${LIST_SCOPE} [data-testid="section-header"]{margin:0!important;height:36px!important;min-height:36px!important;padding:0 10px 0 2px!important;border-top:0!important;display:flex!important;align-items:center!important;box-sizing:border-box!important;font-family:inherit!important;font-size:14px!important;font-weight:400!important;line-height:20px!important;letter-spacing:0!important;color:var(--foreground)!important}`
+    // Pinned supplies its own inset, even inside another section's wrapper.
+    + `${LIST_SCOPE} [data-testid="section-header"]:has([data-testid="pinned-section-header"]){padding:0!important}`
+    + `${LIST_SCOPE} [data-testid="pinned-section-header"]>button:first-child{padding-left:0!important}`
+    + `${LIST_SCOPE} :is([data-testid="pinned-section-header"],[data-testid="section-header"]) :is(span,h2,[data-testid="section-header-title"]){font-family:inherit!important;font-size:14px!important;font-weight:400!important;line-height:20px!important;letter-spacing:0!important;color:var(--foreground)!important}`
+    + `${LIST_SCOPE} [data-agy-sec-icon]:not([data-testid="section-header"]):not([data-testid="pinned-section-header"]){display:inline-flex!important;align-items:center!important;gap:9px!important}`
+    + `${LIST_SCOPE} :is([data-testid="section-header"],[data-testid="pinned-section-header"])[data-agy-sec-icon]{gap:9px!important}`
+    + `${LIST_SCOPE} [data-agy-sec-icon-btn="1"]>svg:first-of-type{margin-left:4px!important}`
+    + `${LIST_SCOPE} [data-agy-sec-icon="pinned"]::before{${MASK_BASE};-webkit-mask-image:${ICO_PINNED}!important;mask-image:${ICO_PINNED}!important}`
+    + `${LIST_SCOPE} [data-agy-sec-icon="projects"]::before{${MASK_BASE};-webkit-mask-image:${ICO_PROJECTS}!important;mask-image:${ICO_PROJECTS}!important}`;
 
   function parseRowTranslateY(el) {
     const t = String(el?.style?.transform || el?.getAttribute?.('style') || '');
@@ -50,7 +55,7 @@
   }
 
   function isProjectsSectionHeader(secEl) {
-    if (!secEl || isPinnedSectionHeader(secEl)) return false;
+    if (!secEl) return false;
     const secId = String(secEl.getAttribute?.('data-section-id') || '').trim().toLowerCase();
     const titleAttr = String(secEl.getAttribute?.('data-title') || '').trim().toLowerCase();
     const rawText = String(secEl.textContent || '').trim().toLowerCase();
@@ -93,15 +98,12 @@
 
     function decorate() {
       if (disposed || !enabled || !doc) return;
-      for (const el of taggedNodes) {
-        if (el && el.isConnected === false) taggedNodes.delete(el);
-      }
       if (doc.documentElement?.getAttribute?.('data-agy-sidebar-drawers') === '1') {
         doc.documentElement?.removeAttribute?.(ROOT_ATTR);
         clearTags();
         return;
       }
-      doc.documentElement?.setAttribute?.(ROOT_ATTR, '1');
+      if (doc.documentElement?.getAttribute?.(ROOT_ATTR) !== '1') doc.documentElement?.setAttribute?.(ROOT_ATTR, '1');
 
       const nextTags = new Map();
       const mark = (el, attr, val) => {
@@ -112,27 +114,18 @@
       };
 
       // Tag leaf labels for native Pinned & Projects headers so CSS ::before icons stay strictly left of text.
-      for (const secEl of doc.querySelectorAll?.('[data-testid="pinned-section-header"],[data-testid="section-header"]') || []) {
-        const isPinned = secEl.getAttribute?.('data-testid') === 'pinned-section-header';
-        const secId = String(secEl.getAttribute?.('data-section-id') || '').trim().toLowerCase();
-        const titleAttr = String(secEl.getAttribute?.('data-title') || '').trim().toLowerCase();
+      const list = doc.querySelector?.(LIST);
+      for (const secEl of list?.querySelectorAll?.('[data-testid="pinned-section-header"],[data-testid="section-header"]') || []) {
+        // Some client versions wrap Pinned in a second section header.
+        if (secEl.querySelector?.('[data-testid="pinned-section-header"]')) continue;
         const labelEl = findLeafSectionLabel(secEl);
-        const rawText = String(labelEl?.textContent || secEl.textContent || '').trim().toLowerCase();
-        let iconKind = '';
-        if (isPinned || secId === 'pinned' || secId === 'section-pinned' || /^(pinned|置顶|置頂|ピン留め)/.test(titleAttr || rawText)) {
-          iconKind = 'pinned';
-        } else {
-          const isProjectsId = !secId || secId === 'projects' || secId === 'section-projects' || secId === 'main-section-header' || secId === 'all' || secId.includes('project') || secId.includes('workspace');
-          const isProjectsText = /^(projects?|workspaces?|项目|專案|項目|プロジェクト)/.test(titleAttr) || /^(projects?|workspaces?|项目|專案|項目|プロジェクト)/.test(rawText);
-          if ((isProjectsId && (!titleAttr || isProjectsText)) || isProjectsText) iconKind = 'projects';
-        }
+        const iconKind = isPinnedSectionHeader(secEl) ? 'pinned' : isProjectsSectionHeader(secEl) ? 'projects' : '';
         if (!iconKind || !labelEl) continue;
         mark(labelEl, 'data-agy-sec-icon', iconKind);
         if (labelEl.querySelector?.('svg')) mark(labelEl, 'data-agy-sec-icon-btn', '1');
       }
 
       // Indent Pinned and Projects child rows onto the same +25px plumb line under header text.
-      const list = doc.querySelector?.('[data-testid="conversation-list-sidebar"]');
       if (list) {
         const firstChild = list.firstElementChild;
         const vContainer = firstChild && firstChild.children?.length > 0
@@ -207,7 +200,8 @@
               if (sib === listBranch) break;
               if (!between) continue;
               const hasText = Boolean(String(sib.textContent || '').trim());
-              const hasInteractive = Boolean(sib.querySelector?.('button,a,input,textarea,select,[role="button"]'));
+              const interactive = 'button,a,input,textarea,select,[role="button"],[tabindex],[contenteditable="true"]';
+              const hasInteractive = sib.matches?.(interactive) || sib.querySelector?.(interactive);
               if (!hasText && !hasInteractive) mark(sib, 'data-agy-uniform-sep', '1');
             }
           }
@@ -246,13 +240,22 @@
         doc.head.appendChild(styleEl);
       }
       if (!observer && typeof MutationObserver === 'function' && doc.body) {
-        observer = new MutationObserver(() => scheduleDecorate());
+        // Streamed replies also change the document body. Only sidebar mutations
+        // and replacement of the navigation or list require a new scan.
+        const anchors = LIST + ',[data-testid="sidebar-navigation-items"]';
+        const hasAnchor = el => el?.matches?.(anchors) || el?.querySelector?.(anchors);
+        observer = new MutationObserver(records => {
+          if (records.some(({ target, addedNodes, removedNodes }) =>
+            target?.closest?.(anchors + ',[data-agy-uniform-nav-host],[data-agy-uniform-list-host],[data-agy-uniform-sep]')
+            || [...addedNodes, ...removedNodes].some(hasAnchor)
+          )) scheduleDecorate();
+        });
         observer.observe(doc.body, { childList: true, subtree: true });
       }
       if (!scrollAc && typeof doc.addEventListener === 'function') {
         scrollAc = typeof AbortController === 'function' ? new AbortController() : null;
         const onScroll = event => {
-          if (event?.target?.closest?.('[data-testid="conversation-list-sidebar"]')) scheduleDecorate();
+          if (event?.target?.closest?.(LIST)) scheduleDecorate();
         };
         if (scrollAc) {
           doc.addEventListener('scroll', onScroll, { capture: true, passive: true, signal: scrollAc.signal });
@@ -285,7 +288,8 @@
       enabled = boolNext;
       if (enabled) {
         ensureMounted();
-        decorate();
+        if (changed) decorate();
+        else scheduleDecorate();
       } else if (changed || styleEl || taggedNodes.size || doc?.documentElement?.getAttribute?.(ROOT_ATTR) === '1') {
         teardownDom();
       }

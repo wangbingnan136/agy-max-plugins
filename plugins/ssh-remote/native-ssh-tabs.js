@@ -104,20 +104,25 @@
         }
         .agy-ssh-tab-pin { display: inline-flex; color: var(--muted-foreground); opacity: 0.7; }
         [data-agy-powertools-root="ssh-servers"] { display: block !important; width: 100%; }
-        .agy-ssh-sec { margin: 0; padding: 0 8px; border-top: 0; font-size: 13px; color: var(--foreground); }
-        .agy-ssh-sec:has(.agy-ssh-list, .agy-ssh-sec-search) { padding-bottom: 6px; }
-        .agy-ssh-sec-head { display: flex; align-items: center; gap: 2px; height: 36px; min-height: 36px; padding: 0 2px; box-sizing: border-box; font-family: inherit; font-size: 14px; font-weight: 400; line-height: 20px; letter-spacing: 0; color: var(--foreground); }
-        .agy-ssh-sec-title { display: inline-flex; align-items: center; gap: 6px; padding: 0; margin: 0; border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; line-height: inherit; cursor: pointer; }
-        .agy-ssh-sec-label { display: inline-flex; align-items: center; gap: 9px; }
-        .agy-ssh-sec-title-ico { flex: none; width: 16px; height: 16px; opacity: 0.88; }
-        .agy-ssh-sec-title > span:last-child { background: color-mix(in srgb, var(--foreground) 7%, transparent); color: var(--muted-foreground); padding: 1px 6px; border-radius: 999px; font-size: 11.5px; font-weight: 500; line-height: 1.25; font-variant-numeric: tabular-nums; opacity: 1; }
+        .agy-ssh-sec { margin-top: 12px; font-size: 13px; color: var(--foreground); }
+        .agy-ssh-sec-head { display: flex; align-items: center; gap: 2px; height: 28px; padding: 0 2px 0 8px; color: var(--muted-foreground); font-size: 12px; font-weight: 500; }
+        .agy-ssh-sec-title { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+        .agy-ssh-sec-title > span:last-child { font-weight: 400; opacity: 0.8; }
+        html[data-agy-sidebar-drawers="1"] .agy-ssh-sec-title-ico { display: none; }
+        html[data-agy-sidebar-uniform="1"] [data-agy-powertools-root="ssh-servers"] { margin: 0 !important; padding: 0 !important; }
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec { margin: 0; padding: 0 8px; border-top: 0; font-size: 13px; color: var(--foreground); }
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec:has(.agy-ssh-list, .agy-ssh-sec-search) { padding-bottom: 6px; }
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec-head { display: flex; align-items: center; gap: 2px; height: 36px; min-height: 36px; padding: 0 2px; box-sizing: border-box; font-family: inherit; font-size: 14px; font-weight: 400; line-height: 20px; letter-spacing: 0; color: var(--foreground); }
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec-title { display: inline-flex; align-items: center; gap: 6px; padding: 0; margin: 0; border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; line-height: inherit; cursor: pointer; }
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec-title-ico { flex: none; margin-right: 3px; width: 16px; height: 16px; opacity: 0.88; }
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec-title > span:last-child { background: color-mix(in srgb, var(--foreground) 7%, transparent); color: var(--muted-foreground); padding: 1px 6px; border-radius: 999px; font-size: 11.5px; font-weight: 500; line-height: 1.25; font-variant-numeric: tabular-nums; opacity: 1; }
         /* Server rows sit on the sidebar icon/title plumb line; scoped to .agy-ssh-sec so the switcher popover keeps its layout. */
-        .agy-ssh-sec .agy-ssh-row { margin-left: 17px; width: calc(100% - 17px); gap: 6px; }
-        .agy-ssh-sec .agy-ssh-row-ico { width: 16px; height: 16px; margin-top: 2px; border: 0; border-radius: 0; background: none; }
-        .agy-ssh-sec .agy-ssh-row-ico > svg { width: 16px; height: 16px; }
-        .agy-ssh-sec .agy-ssh-row-ico > :is(.agy-ssh-tab-dot, .agy-ssh-tab-spinner) { right: -2px; bottom: -2px; }
-        .agy-ssh-sec .agy-ssh-row-name { font-size: 14px; font-weight: inherit; line-height: 20px; }
-        .agy-ssh-sec > .agy-ssh-foot-link { margin-left: 39px; }
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec .agy-ssh-row { margin-left: 17px; width: calc(100% - 17px); gap: 6px; }
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec .agy-ssh-row-ico { width: 16px; height: 16px; margin-top: 2px; border: 0; border-radius: 0; background: none; }
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec .agy-ssh-row-ico > svg { width: 16px; height: 16px; }
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec .agy-ssh-row-ico > :is(.agy-ssh-tab-dot, .agy-ssh-tab-spinner) { right: -2px; bottom: -2px; }
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec .agy-ssh-row-name { font-size: 14px; font-weight: inherit; line-height: 20px; }
+        html:not([data-agy-sidebar-drawers="1"]) .agy-ssh-sec > .agy-ssh-foot-link { margin-left: 39px; }
         .agy-ssh-sp { flex: 1; }
         .agy-ssh-icon-btn { display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted-foreground); cursor: pointer; }
         .agy-ssh-icon-btn:hover, .agy-ssh-icon-btn[aria-expanded="true"] { background: color-mix(in srgb, var(--foreground) 7%, transparent); color: var(--foreground); }
@@ -1556,7 +1561,7 @@
               setCollapsed(!listCollapsed);
               emit();
             }
-          }, h('span', { className: 'agy-ssh-sec-label' }, h(ServersHeaderIcon), uiText('服务器', 'Servers')), h('span', null, `${1 + rows.filter(row => row.open).length} / ${rows.length}`)),
+          }, h(ServersHeaderIcon), uiText('服务器', 'Servers'), h('span', null, `${1 + rows.filter(row => row.open).length} / ${rows.length}`)),
           h('span', { className: 'agy-ssh-sp' }),
           h('button', { type: 'button', className: 'agy-ssh-icon-btn', 'aria-label': uiText('搜索服务器', 'Search servers'), 'aria-expanded': String(!listCollapsed && listSearchOpen), onClick: toggleSearch }, svg(ICON.search, 13, 2.2)),
           h('button', {
