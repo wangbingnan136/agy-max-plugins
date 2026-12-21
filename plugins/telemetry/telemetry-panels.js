@@ -673,7 +673,7 @@ function Overview({dashboard,active=true,loading=false,loadError='',jumpTarget=n
     h(OverviewQuotaBanner,{jumpSeq:quotaJumpSeq}),
     h('div',{className:'pt-toolbar'},
       h(Select,{value:preset,onChange:setPreset,label:text('时间范围','Time range'),testId:'agy-range',items:overviewRangeItems(true)}),
-      activeEmail&&h('span',{className:'pt-acct-pill','data-testid':'agy-overview-current-account',style:{height:30,padding:'0 11px',fontSize:12.5}},activeEmail),
+      activeEmail&&h('span',{className:'pt-acct-pill','data-testid':'agy-overview-current-account',style:{height:30,padding:'0 11px',fontSize:12.5}},hide(activeEmail)),
       preset==='custom'&&h(DateRangePicker,{start,end,onChange:(a,b)=>{setStart(a);setEnd(b);}}),
       preset!=='custom'&&h('span',{className:'pt-muted','data-testid':'agy-range-summary',title:preset==='weeklyQuota'?weeklyTitle:undefined},preset==='weeklyQuota'?weeklyLabel:preset==='all'?text('全部时间','All time'):preset==='today'?`${new Date(range.start).toLocaleDateString(lang)} 00:00 - ${text('现在','Now')}`:`${new Date(range.start).toLocaleDateString(lang)} - ${new Date(range.end).toLocaleDateString(lang)}`)),
     liveMetricsNode||h('div',{className:'pt-metrics'},
