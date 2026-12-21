@@ -1489,15 +1489,16 @@
           // - Without /btw gutter, indent the outer vRow by +25px (+45px for .pl-5).
           // - With chat-flow /btw active (+18px already on inner selectors), leave vRow untouched and bump those inner selectors by the exact remaining +7px so alignment never depends on vRow wrappers or script load order.
           + (() => {
-            const btwInner = '[data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]),[data-agy-btw-child="1"]:not([data-agy-btw-project-row="1"]),[data-agy-btw-gutter="1"]';
+            // Pinned /btw rows keep no gutter, so they take the plain +25px vRow inset like their siblings.
+            const btwInner = '[data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]):not([data-agy-btw-pinned="1"]),[data-agy-btw-child="1"]:not([data-agy-btw-project-row="1"]):not([data-agy-btw-pinned="1"]),[data-agy-btw-gutter="1"]';
             const plainRow = `:not(:is(${btwInner})):not(:has(${btwInner}))`;
             return `${headerScope} :is([data-agy-proj-indent="1"],[data-agy-pinned-indent="1"])${plainRow}:not(.pl-5){padding-left:25px!important;box-sizing:border-box!important}`
               + `${headerScope} :is([data-agy-proj-indent="1"],[data-agy-pinned-indent="1"])${plainRow}.pl-5{padding-left:45px!important;box-sizing:border-box!important}`
-              + `${headerScope} [data-testid="conversation-list-sidebar"] :is([data-sidebar-row-id][data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]) .agy-sidebar-row,[data-sidebar-row-id][data-agy-btw-gutter="1"] .agy-sidebar-row){padding-left:33px!important}`
+              + `${headerScope} [data-testid="conversation-list-sidebar"] :is([data-sidebar-row-id][data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]):not([data-agy-btw-pinned="1"]) .agy-sidebar-row,[data-sidebar-row-id][data-agy-btw-gutter="1"] .agy-sidebar-row){padding-left:33px!important}`
               + `${headerScope} [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-parent="1"]:not([data-agy-btw-project-parent="1"]) .agy-btw-fold-btn{left:12px!important}`
-              // Pinned /btw parents keep no gutter: the chevron sits on the chat icon (33px inset + 8px icon center - 9px half button).
+              // Pinned /btw parents: the chevron sits on the chat icon (25px vRow inset + 8px row padding + 8px icon center - 9px half button).
               + `${headerScope} [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-parent="1"][data-agy-btw-pinned="1"] .agy-btw-fold-btn{left:32px!important}`
-              + `${headerScope} [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-child="1"]:not(.pl-5):not([data-agy-btw-project-row="1"]) .agy-sidebar-row{margin-left:45px!important;width:calc(100% - 45px)!important}`
+              + `${headerScope} [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-child="1"]:not(.pl-5):not([data-agy-btw-project-row="1"]):not([data-agy-btw-pinned="1"]) .agy-sidebar-row{margin-left:45px!important;width:calc(100% - 45px)!important}`
               + `${headerScope} [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-child="1"]:not(.pl-5):not([data-agy-btw-project-row="1"])::before,${headerScope} [data-testid="conversation-list-sidebar"] [data-sidebar-row-id][data-agy-btw-child="1"][data-agy-btw-child-more="1"]:not(.pl-5):not([data-agy-btw-project-row="1"])::after{left:40px!important}`;
           })()
           + `${headerScope} .agy-priority-head{height:36px!important;min-height:36px!important;padding:0 4px 0 2px!important;box-sizing:border-box!important;font-family:inherit!important;font-size:14px!important;font-weight:400!important;line-height:20px!important;letter-spacing:0!important;color:${secFg}!important}`
@@ -1507,6 +1508,13 @@
           + `${headerScope} .agy-ssh-sec:has(.agy-ssh-list,.agy-ssh-sec-search){padding-bottom:6px!important}`
           + `${headerScope} .agy-ssh-sec-head{height:36px!important;min-height:36px!important;padding:0 2px!important;box-sizing:border-box!important;font-family:inherit!important;font-size:14px!important;font-weight:400!important;line-height:20px!important;letter-spacing:0!important;color:${secFg}!important}`
           + `${headerScope} .agy-ssh-sec-title{padding:0!important;margin:0!important;gap:6px!important;font-family:inherit!important;font-size:14px!important;font-weight:400!important;line-height:20px!important;letter-spacing:0!important;color:${secFg}!important}`
+          // Server rows sit on the Pinned / Projects plumb line: row at +25px, 16px glyph at 41px, name at 63px.
+          + `${headerScope} .agy-ssh-sec .agy-ssh-row{margin-left:17px!important;width:calc(100% - 17px)!important;gap:6px!important}`
+          + `${headerScope} .agy-ssh-sec .agy-ssh-row-ico{width:16px!important;height:16px!important;margin-top:2px!important;border:0!important;border-radius:0!important;background:none!important}`
+          + `${headerScope} .agy-ssh-sec .agy-ssh-row-ico>svg{width:16px!important;height:16px!important}`
+          + `${headerScope} .agy-ssh-sec .agy-ssh-row-ico>:is(.agy-ssh-tab-dot,.agy-ssh-tab-spinner){right:-2px!important;bottom:-2px!important}`
+          + `${headerScope} .agy-ssh-sec .agy-ssh-row-name{font-size:14px!important;font-weight:inherit!important;line-height:20px!important}`
+          + `${headerScope} .agy-ssh-sec>.agy-ssh-foot-link{margin-left:39px!important}`
           + `${headerScope} .agy-ssh-sec-title>span:last-child{background:${secCountBg}!important;color:var(--muted-foreground)!important;padding:1px 6px!important;border-radius:999px!important;font-size:11.5px!important;font-weight:500!important;opacity:1!important}`
           + `${headerScope} [data-testid="pinned-section-header"]{margin:0!important;height:36px!important;min-height:36px!important;padding:0 10px 0 8px!important;border-top:0!important;display:flex!important;align-items:center!important;box-sizing:border-box!important;font-family:inherit!important;font-size:14px!important;font-weight:400!important;line-height:20px!important;letter-spacing:0!important;color:${secFg}!important}`
           + `${headerScope} [data-testid="section-header"]{margin:0!important;height:36px!important;min-height:36px!important;padding:0 10px 0 2px!important;border-top:0!important;display:flex!important;align-items:center!important;box-sizing:border-box!important;font-family:inherit!important;font-size:14px!important;font-weight:400!important;line-height:20px!important;letter-spacing:0!important;color:${secFg}!important}`
