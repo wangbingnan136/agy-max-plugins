@@ -2804,11 +2804,22 @@
       return !v.hasTelemetry && v.hasConversation;
     }
 
+    const hiddenIndicators = new Set();
+    function setIndicatorHidden(el, hide) {
+      if (hide === hiddenIndicators.has(el)) return;
+      if (hide) hiddenIndicators.add(el); else hiddenIndicators.delete(el);
+      el.style.display = hide ? 'none' : '';
+    }
+    function restoreIndicators() {
+      for (const el of [...hiddenIndicators]) setIndicatorHidden(el, false);
+    }
+
     function syncConversation(ctx = {}) {
       if (disposed) return;
       const activeId = ctx.activeId || currentId();
       if (!options.enabled) {
         restoreLabels();
+        restoreIndicators();
         dropRoots(['progress', 'overview-quota', 'composer-quota', 'subagent-badge', 'subagent-composer', 'completion']);
         return;
       }
@@ -2818,6 +2829,7 @@
       // Reuse the management page's helper kit when the host exposes it so cached degraded state is shared.
       const panelsApi = globalThis.__agyTelemetryPanelsApi?.(kit.panelsKit || panelsKit) || {};
 
+      for (const el of hiddenIndicators) if (!el.isConnected) hiddenIndicators.delete(el);
       for (const model of document.querySelectorAll('[data-testid="model-selector-trigger"]')) {
         const card = model.closest('.surface-composer-card');
         if (!card) continue;
@@ -2830,6 +2842,10 @@
         } else if (qKey) {
           if (kit.dropRoot?.(qKey)) quotaRingKeys.delete(model);
         }
+        // The native "Context and quota indicator" is redundant only while both of ours are on screen.
+        const nativeIndicator = card.querySelector('[data-testid="context-usage-indicator"]');
+        if (nativeIndicator) setIndicatorHidden(nativeIndicator, Boolean(inlineQuotaAnchor && options.contextRing
+          && card.closest('[data-testid="agent-input-box"]')?.querySelector('[data-testid="agy-context-ring-trigger"]')));
       }
       if (!options.composerQuota) dropRoots(['composer-quota']);
 
@@ -2906,6 +2922,7 @@
     function cleanup() {
       disposed = true;
       restoreLabels();
+      restoreIndicators();
       clearTimeout(keepAliveRetryTimer);
       keepAliveQueueBusy = false;
       cacheKeepAliveSessions.clear();

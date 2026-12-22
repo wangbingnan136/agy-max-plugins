@@ -737,11 +737,13 @@ test('Inline Codex-style quota ring mounts beside model-selector-trigger with pu
     insertBefore(m) { m.isConnected = true; this.children.push(m); },
     contains: el => el === modelTrigger
   };
+  const nativeIndicator = { isConnected: true, style: {} };
   const composerCard = {
     isConnected: true,
     parentElement: { insertBefore(m) { m.isConnected = true; } },
     nextSibling: null,
-    querySelector: () => null
+    querySelector: s => (s === '[data-testid="context-usage-indicator"]' ? nativeIndicator : null),
+    closest: () => ({ querySelector: s => (s === '[data-testid="agy-context-ring-trigger"]' ? {} : null) })
   };
   leftControls.parentElement = composerCard;
   const modelTrigger = {
@@ -912,15 +914,18 @@ test('Inline Codex-style quota ring mounts beside model-selector-trigger with pu
   const underTree = expand(underMount.tree);
   assert.equal(findByTestId(underTree, 'agy-composer-quota-trigger'), null, 'must not duplicate quota trigger in under-strip');
 
+  assert.equal(nativeIndicator.style.display, 'none', 'the native indicator repeats our quota ring and context row');
   uiCtx.__agyPowertools.dispose();
+  assert.equal(nativeIndicator.style.display, '', 'the native indicator comes back with the plugin gone');
 
   // Dual-ring window also applies to the inline ring.
   delete uiCtx.__agyPowertools;
   mounted.length = 0;
-  uiCtx.__agyInitialSettings = { ...uiCtx.__agyInitialSettings, composerQuotaWindow: 'both' };
+  uiCtx.__agyInitialSettings = { ...uiCtx.__agyInitialSettings, composerQuotaWindow: 'both', contextRing: false };
   loadTelemetryClient(uiCtx);
   vm.runInContext(nativeUiSource, uiCtx);
   await new Promise(r => setTimeout(r, 30));
+  assert.notEqual(nativeIndicator.style.display, 'none', 'without our context row the native indicator stays');
   const dualInline = expand(mounted.find(m => m.mount.dataset.agyPowertoolsRoot === 'composer-quota').tree);
   const dualInlineTrigger = findByTestId(dualInline, 'agy-composer-quota-trigger');
   assert.equal(dualInlineTrigger.props['data-window'], 'both');
