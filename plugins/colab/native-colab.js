@@ -9,8 +9,10 @@
     return legacy ? (method, ...args) => request(method.replace(/^colab\./, 'colabGpu.'), ...args) : request;
   }
 
-  // The Colab account follows Antigravity's Hide name and email switch (core kit.privacy); older cores never hide.
+  // The Colab account and server names follow Antigravity's Hide name and email switch (core kit.privacy); older cores never hide.
   const hideIdentity = value => globalThis.__agyNativeAdapter?.kit?.privacy?.mask?.(value) ?? value;
+  // The server name inside a sentence, an error or the Drive folder named after it.
+  const hideHost = (text, host) => (text && host ? String(text).replaceAll(host, () => hideIdentity(host)) : text);
   const formatCu = value => Math.max(0, Math.round(Number(value) || 0)).toLocaleString();
   const formatBytes = bytes => {
     const n = Number(bytes);
@@ -538,7 +540,7 @@
     const uiText = env.uiText;
     const [gpu, setGpu] = R.useState(info.gpu || 'T4');
     const [highMem, setHighMem] = R.useState(Boolean(info.highMem));
-    const title = uiText(`启动 ${info.host}`, `Start ${info.host}`);
+    const title = uiText(`启动 ${hideIdentity(info.host)}`, `Start ${hideIdentity(info.host)}`);
     const scarceHighMem = (gpu === 'A100' || gpu === 'H100') && highMem;
     const driveLabel = info.rcloneRemote
       ? uiText(`独立 Drive (rclone: ${info.rcloneRemote})`, `Independent Drive (rclone: ${info.rcloneRemote})`)
@@ -611,10 +613,12 @@
     const uiText = env.uiText;
     const [working, setWorking] = R.useState(false);
     const [error, setError] = R.useState('');
-    const title = uiText(`Colab 机器 ${info.host}`, `Colab runtime ${info.host}`);
+    const title = uiText(`Colab 机器 ${hideIdentity(info.host)}`, `Colab runtime ${hideIdentity(info.host)}`);
+    // The default folder is named after the server.
+    const driveFolder = hideHost(runtime.driveFolder || `agy-max/${info.host}`, info.host);
     const driveDesc = runtime.rcloneRemote
-      ? `${uiText('独立 Drive', 'Independent')} (rclone: ${runtime.rcloneRemote}) · /content/drive/MyDrive/${runtime.driveFolder || `agy-max/${info.host}`}`
-      : `${uiText('官方挂载', 'Official')} · /content/drive/MyDrive/${runtime.driveFolder || `agy-max/${info.host}`}`;
+      ? `${uiText('独立 Drive', 'Independent')} (rclone: ${runtime.rcloneRemote}) · /content/drive/MyDrive/${driveFolder}`
+      : `${uiText('官方挂载', 'Official')} · /content/drive/MyDrive/${driveFolder}`;
     const rows = [
       ['GPU', `${runtime.activeGpu || runtime.gpu || '—'}${runtime.highMem ? uiText(' · 大内存', ' · High-RAM') : ''}`],
       [uiText('状态', 'State'), runtime.uncertain ? uiText('待核对', 'Unconfirmed') : runtime.running ? uiText('运行中', 'Running') : uiText('未连接', 'Not connected')],
@@ -754,19 +758,19 @@
       h('div', { className: 'agy-colab-modal', role: 'dialog', 'aria-modal': 'true' },
         h('div', { className: 'agy-colab-modal-head' },
           h('div', null,
-            h('strong', { style: { fontSize: 14 } }, uiText(`${host} 一键体检`, `Diagnose ${host}`)),
-            h('div', { className: 'agy-colab-sub' }, loading ? uiText('只读体检中，不会自动开机扣费…', 'Running read-only checks…') : report?.summary || '')),
+            h('strong', { style: { fontSize: 14 } }, uiText(`${hideIdentity(host)} 一键体检`, `Diagnose ${hideIdentity(host)}`)),
+            h('div', { className: 'agy-colab-sub' }, loading ? uiText('只读体检中，不会自动开机扣费…', 'Running read-only checks…') : hideHost(report?.summary, host) || '')),
           h('button', { type: 'button', className: 'agy-colab-btn', style: { border: 0 }, disabled: Boolean(busy), onClick: onClose }, '×')),
         h('div', { className: 'agy-colab-modal-body' },
-          errMsg && h('div', { className: 'agy-colab-err', role: 'alert' }, errMsg),
+          errMsg && h('div', { className: 'agy-colab-err', role: 'alert' }, hideHost(errMsg, host)),
           !loading && (report?.items || []).map(item => h('div', { key: item.id, className: 'agy-colab-diag-item' },
             h('span', { className: 'agy-colab-diag-ico', 'data-status': item.status }, ico(item.status)),
             h('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 } },
               h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 8 } },
-                h('b', null, item.label), h('span', null, item.value)),
-              item.detail && h('div', { className: 'agy-colab-sub' }, item.detail),
+                h('b', null, item.label), h('span', null, hideHost(item.value, host))),
+              item.detail && h('div', { className: 'agy-colab-sub' }, hideHost(item.detail, host)),
               item.fix && h('div', { className: 'agy-colab-sub', style: { color: 'var(--foreground)' } },
-                `${uiText('建议：', 'Fix: ')}${item.fix} `,
+                `${uiText('建议：', 'Fix: ')}${hideHost(item.fix, host)} `,
                 item.copyText && h('button', {
                   type: 'button', className: 'agy-colab-btn', style: { height: 22, padding: '0 6px', fontSize: 11 },
                   onClick: () => void Promise.resolve(globalThis.navigator?.clipboard?.writeText?.(item.copyText))
@@ -833,8 +837,8 @@
         await loadAll();
       } catch (err) {
         const msg = err?.message || String(err);
-        setErrMsg(`${host}: ${msg}`);
-        notify?.({ title: uiText(`连不上 ${host}`, `Couldn't connect to ${host}`), message: msg.split('\n')[0].slice(0, 160) });
+        setErrMsg(hideHost(`${host}: ${msg}`, host));
+        notify?.({ title: uiText(`连不上 ${hideIdentity(host)}`, `Couldn't connect to ${hideIdentity(host)}`), message: hideHost(msg.split('\n')[0], host).slice(0, 160) });
       } finally {
         setBusyHost('');
       }
@@ -849,7 +853,7 @@
         if (res?.mounted) { await connectHost(host); return; }
         throw Error(res?.failed || uiText('挂载 Drive 未完成', 'Drive mount did not finish'));
       } catch (err) {
-        setErrMsg(`${host}: ${err?.message || String(err)}`);
+        setErrMsg(hideHost(`${host}: ${err?.message || String(err)}`, host));
       } finally {
         setBusyHost('');
       }
@@ -861,10 +865,10 @@
       try {
         const result = await request('colab.stop', { host }, 600000);
         if (!result?.ok) throw Error(uiText('未确认关机结果', 'Shutdown not confirmed'));
-        notify?.({ title: uiText(`已释放 ${host}`, `Released ${host}`), message: uiText('Drive 已刷盘卸载并关机', 'Drive flushed and runtime stopped') });
+        notify?.({ title: uiText(`已释放 ${hideIdentity(host)}`, `Released ${hideIdentity(host)}`), message: uiText('Drive 已刷盘卸载并关机', 'Drive flushed and runtime stopped') });
         await loadAll();
       } catch (err) {
-        setErrMsg(`${host}: ${err?.message || String(err)}`);
+        setErrMsg(hideHost(`${host}: ${err?.message || String(err)}`, host));
       } finally {
         setBusyHost('');
       }
@@ -875,10 +879,10 @@
       setErrMsg('');
       try {
         await request('colab.clearPending', { host }, 180000);
-        notify?.({ title: uiText(`已解除 ${host} 锁定`, `Unlocked ${host}`), message: uiText('云端确认 0 台新增机器', 'Verified no untracked runtime') });
+        notify?.({ title: uiText(`已解除 ${hideIdentity(host)} 锁定`, `Unlocked ${hideIdentity(host)}`), message: uiText('云端确认 0 台新增机器', 'Verified no untracked runtime') });
         await loadAll();
       } catch (err) {
-        setErrMsg(`${host}: ${err?.message || String(err)}`);
+        setErrMsg(hideHost(`${host}: ${err?.message || String(err)}`, host));
       } finally {
         setBusyHost('');
       }
@@ -942,7 +946,7 @@
           return h('div', { key: item.alias, className: 'agy-colab-card', 'data-testid': 'agy-colab-tab-row', 'data-host': item.alias },
             h('div', { className: 'agy-colab-card-head' },
               colabMark(15),
-              h('span', { className: 'agy-colab-card-title' }, item.alias),
+              h('span', { className: 'agy-colab-card-title' }, hideIdentity(item.alias)),
               h('span', { className: 'agy-colab-pill' }, `${item.activeGpu || item.gpu}${item.highMem ? uiText(' · 大内存', ' · High-RAM') : ''}`),
               h('span', { className: 'agy-colab-pill', 'data-on': item.running ? '' : undefined },
                 busy ? uiText('连接中…', 'Connecting…') : item.uncertain ? uiText('待核对', 'Unconfirmed') : item.running ? uiText('运行中', 'Running') : uiText('未连接', 'Not connected')),
@@ -974,8 +978,8 @@
                   }, uiText('开机并连接', 'Start'))
               )
             ),
-            h('div', { className: 'agy-colab-sub' }, `Drive: /content/drive/MyDrive/${item.driveFolder || `agy-max/${item.alias}`}`),
-            item.lastError?.message && h('div', { className: 'agy-colab-err' }, `${uiText('最近报错：', 'Last error: ')}${item.lastError.message.split('\n')[0]}`)
+            h('div', { className: 'agy-colab-sub' }, `Drive: /content/drive/MyDrive/${hideHost(item.driveFolder || `agy-max/${item.alias}`, item.alias)}`),
+            item.lastError?.message && h('div', { className: 'agy-colab-err' }, `${uiText('最近报错：', 'Last error: ')}${hideHost(item.lastError.message.split('\n')[0], item.alias)}`)
           );
         })),
       dialogHost !== null && h(ColabDialog, {
@@ -1030,7 +1034,7 @@
       if (!Array.isArray(items) || !items.length) return;
       env.notify?.({
         title: uiText('Colab 运行时已结束', 'Colab runtime ended'),
-        message: items.map(({ alias, driveFolder }) => `${alias}: Drive / ${driveFolder}`).join('\n')
+        message: items.map(({ alias, driveFolder }) => hideHost(`${alias}: Drive / ${driveFolder}`, alias)).join('\n')
       });
       void refresh();
     };
@@ -1066,7 +1070,7 @@
           onClick: () => env.openManagementTab?.('colab')
         },
           colabMark(13),
-          h('span', { style: { flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.alias),
+          h('span', { style: { flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, hideIdentity(item.alias)),
           h('span', { className: 'agy-colab-sub' }, item.running ? uiText('运行中', 'On') : item.gpu)
         ))
       );

@@ -52,10 +52,26 @@
       const scope = serverNeeds && maxNeeds ? 'all' : serverNeeds ? 'server' : maxNeeds ? 'max' : 'none';
       return { serverNeeds, maxNeeds, maxDisabled, scope, localMax };
     };
-    const maskEmail = email => String(email || '').replace(/^(.{1,3})[^@]*(@.*)$/, '$1•••$2');
-    // The always-visible server list follows Antigravity's Hide name and email switch (core kit.privacy); older cores never hide.
-    // shortcut: cards and dialogs opened from a row still spell the server name, mask them too if recordings show them.
+    // Server names, addresses and accounts follow Antigravity's Hide name and email switch (core kit.privacy); older cores never hide.
+    // Forms the user types into and native confirm() prompts keep the real name: there it must be checked, not hidden.
     const hideIdentity = value => globalThis.__agyNativeAdapter?.kit?.privacy?.mask?.(value) ?? value;
+    const maskEmail = email => hideIdentity(String(email || '').replace(/^(.{1,3})[^@]*(@.*)$/, '$1•••$2'));
+    // For sentences and SSH errors: masks every known server name and address in them, then any other user@host or IPv4.
+    const hideText = (text, ...rows) => {
+      if (!text || !globalThis.__agyNativeAdapter?.kit?.privacy?.hidden?.()) return text;
+      const names = new Set();
+      for (const row of [...rows, ...data.tabs, ...data.availableHosts]) {
+        names.add(row?.host).add(String(row?.detail || '').match(/^(?:[^@\s]+@)?([^@\s:]+)(?::\d+)?$/)?.[1]);
+      }
+      let out = String(text);
+      for (const name of [...names].filter(Boolean).sort((a, b) => b.length - a.length)) {
+        const literal = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        out = out.replace(new RegExp(`(?<![\\w.@-])${literal}(?![\\w-])`, 'g'), hideIdentity);
+      }
+      return out.replace(/[\w.+-]+@[\w.-]+|\b(?!127\.)(?:\d{1,3}\.){3}\d{1,3}\b/g, hideIdentity);
+    };
+    const hostEnv = env;
+    env = Object.create(hostEnv, { notify: { value: note => hostEnv.notify?.({ ...note, title: hideText(note.title), message: hideText(note.message) }) } });
     // Account / sign-in first: models follow the signed-in account, so it explains more than an old server.
     // Colab hosts deliberately allow an independent Antigravity account decoupled from both local Antigravity and Colab compute accounts.
     const tabIssue = tab => {
@@ -713,8 +729,8 @@
         failedReasons.set(normTarget, message);
         card = { host: normTarget, kind: 'error', configFile, gpu, highMem, message, rect: anchorRect(normTarget) };
         env.notify?.({
-          title: normTarget ? env.uiText(`连不上 ${normTarget}`, `Couldn't connect to ${normTarget}`) : env.uiText('连接失败', 'Connection failed'),
-          message: message.split('\n')[0].replace(`连不上 ${normTarget}：`, '').slice(0, 160)
+          title: normTarget ? env.uiText(`连不上 ${hideIdentity(normTarget)}`, `Couldn't connect to ${hideIdentity(normTarget)}`) : env.uiText('连接失败', 'Connection failed'),
+          message: hideText(message.split('\n')[0].replace(`连不上 ${normTarget}：`, ''), { host: normTarget }).slice(0, 160)
         });
         void refreshData();
       } finally {
@@ -752,7 +768,7 @@
         failedReasons.set(host, message);
         card = { host, kind: 'error', message, rect: anchorRect(host) };
         env.notify?.({
-          title: env.uiText(`${host} 挂载 Drive 失败`, `Failed to mount Drive on ${host}`),
+          title: env.uiText(`${hideIdentity(host)} 挂载 Drive 失败`, `Failed to mount Drive on ${hideIdentity(host)}`),
           message: message.split('\n')[0].slice(0, 160)
         });
         emit();
@@ -805,7 +821,7 @@
         const res = await env.request('sshTabs.close', { host, mode, keepPinnedTab }, 20000);
         if (mode === 'window' && res?.closedWindow) {
           env.notify?.({
-            title: env.uiText(`已关闭 ${host} 本地窗口`, `Closed ${host} window`),
+            title: env.uiText(`已关闭 ${hideIdentity(host)} 本地窗口`, `Closed ${hideIdentity(host)} window`),
             message: env.uiText('远端 Antigravity 对话仍在服务器后台继续运行', 'Remote Antigravity sessions keep running on the server')
           });
         }
@@ -978,8 +994,8 @@
                   'data-state': item.open ? 'open' : failedHost === item.host ? 'failed' : 'closed'
                 }),
                 item.colab && colabUi()?.mark?.(13),
-                h('span', { style: { fontWeight: 500, flexShrink: 0, maxWidth: '62%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: item.host }, item.host),
-                item.detail && h('span', { style: { minWidth: 0, color: 'var(--muted-foreground)', fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: item.detail }, item.detail)
+                h('span', { style: { fontWeight: 500, flexShrink: 0, maxWidth: '62%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: hideIdentity(item.host) }, hideIdentity(item.host)),
+                item.detail && h('span', { style: { minWidth: 0, color: 'var(--muted-foreground)', fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: hideText(item.detail, item) }, hideText(item.detail, item))
               ),
               h('span', { className: 'agy-ssh-chip', 'data-open': item.open ? '' : undefined },
                 item.open ? uiText('已打开', 'Open')
@@ -1187,7 +1203,7 @@
               h('option', { value: '' }, uiText('不使用，直接连接', 'None, connect directly')),
               // A pasted command may name a jump host that is not in the list.
               form.jump && !knownHosts.some(item => item.host === form.jump) && h('option', { value: form.jump }, form.jump),
-              knownHosts.map(item => h('option', { key: item.host, value: item.host }, item.detail ? `${item.host} (${item.detail})` : item.host))
+              knownHosts.map(item => h('option', { key: item.host, value: item.host }, item.detail ? `${hideIdentity(item.host)} (${hideText(item.detail, item)})` : hideIdentity(item.host)))
             ), { wide: true }),
             errMsg && h('div', { className: 'agy-ssh-field', 'data-wide': '', role: 'alert', style: { color: 'var(--error, #ef4444)' } }, errMsg)
           ),
@@ -1387,7 +1403,7 @@
       const badgeTitle = issue === 'account'
         ? uiText('远端登录的 Google 账号和本机不同', 'The server is signed in to another Google account')
         : issue === 'signin'
-          ? (tab.signInError || uiText('远端尚未登录 Google，点开先测 37845 隧道再登录', 'Server is not signed in to Google yet; click to check tunnel & sign in'))
+          ? (hideText(tab.signInError, tab) || uiText('远端尚未登录 Google，点开先测 37845 隧道再登录', 'Server is not signed in to Google yet; click to check tunnel & sign in'))
           : plan.scope === 'max'
             ? uiText(`远端 Antigravity Max (${tab.maxVersion}) 比本机 (${plan.localMax}) 旧，可单独更新且不重启远端服务`, `Remote Antigravity Max (${tab.maxVersion}) is behind local (${plan.localMax}); update without restarting the server`)
             : plan.scope === 'server'
@@ -1434,7 +1450,7 @@
           : uiText('重连自愈中…', 'Reconnecting…'))];
       }
       if (failedHost === row.host) {
-        const reason = (failedReasons.get(row.host) || row.colab?.lastError?.message || '').split('\n')[0].trim();
+        const reason = hideText((failedReasons.get(row.host) || row.colab?.lastError?.message || '').split('\n')[0].trim(), row);
         const brief = reason ? (reason.length > 26 ? `${reason.slice(0, 26)}…` : reason) : '';
         return [h('span', { key: 's', title: reason || undefined }, brief
           ? uiText(`失败：${brief}`, `Failed: ${brief}`)
@@ -1467,7 +1483,7 @@
         const [, zh, en] = SERVER_STATUS[check.status] || SERVER_STATUS.error;
         return [h('span', { key: 's' }, uiText(`${zh}（${ago(ageSec)}检测）`, `${en} (checked ${ago(ageSec)})`))];
       }
-      return [h('span', { key: 's' }, row.detail ? hideIdentity(row.detail) : uiText('未连接', 'Not connected'))];
+      return [h('span', { key: 's' }, row.detail ? hideText(row.detail, row) : uiText('未连接', 'Not connected'))];
     }
 
     function ServerRow({ row, index, curHost, inSwitcher = false, highlighted = false, onPick }) {
@@ -1489,7 +1505,7 @@
         'data-off': off ? '' : undefined,
         'data-hi': highlighted ? '' : undefined,
         'aria-current': current ? 'true' : undefined,
-        title: row.local ? [uiText('本机窗口', 'Local window'), maskEmail(data.localEmail)].filter(Boolean).join('\n') : [row.host, row.detail].filter(Boolean).map(hideIdentity).join('\n'),
+        title: row.local ? [uiText('本机窗口', 'Local window'), maskEmail(data.localEmail)].filter(Boolean).join('\n') : [hideIdentity(row.host), hideText(row.detail, row)].filter(Boolean).join('\n'),
         onClick: pick,
         onKeyDown: ev => { if (ev.target === ev.currentTarget && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); pick(); } },
         onAuxClick: ev => {
@@ -1631,7 +1647,7 @@
         }
       },
         busy ? h('span', { className: 'agy-ssh-tab-spinner' }) : h('span', { className: 'agy-ssh-tab-dot', 'data-state': 'open' }),
-        h('span', null, curHost || uiText('本机', 'Local')),
+        h('span', null, hideIdentity(curHost) || uiText('本机', 'Local')),
         svg(ICON.chevron, 11, 2.2));
     }
 
@@ -1709,7 +1725,7 @@
           'aria-valuemin': 0,
           'aria-valuemax': 100,
           'aria-valuenow': barPercent,
-          'aria-valuetext': shown ? `${shown.host}: ${uiText(PROGRESS_STAGES[shown.stage][2], PROGRESS_STAGES[shown.stage][3])}` : `Skill ${skillJob.host}`
+          'aria-valuetext': shown ? `${hideIdentity(shown.host)}: ${uiText(PROGRESS_STAGES[shown.stage][2], PROGRESS_STAGES[shown.stage][3])}` : `Skill ${hideIdentity(skillJob.host)}`
         }, h('div', { className: 'agy-ssh-progress-bar', style: { width: `${barPercent}%` } })),
         globalThis.ReactDOM.createPortal(h(R.Fragment, null,
           managerOpen && h('div', {
@@ -1810,8 +1826,8 @@
       if (info.kind === 'error') {
         const [summary, ...detail] = String(info.message || '').split('\n');
         const colabRow = [...data.availableHosts, ...data.tabs].find(item => item.host === info.host && item.colab);
-        const title = info.title || (info.host
-          ? uiText(`连不上 ${info.host}`, `Couldn't connect to ${info.host}`)
+        const title = hideText(info.title, info) || (info.host
+          ? uiText(`连不上 ${hideIdentity(info.host)}`, `Couldn't connect to ${hideIdentity(info.host)}`)
           : uiText('没能切换到本机窗口', 'Couldn\'t switch to the local window'));
         const top = (info.rect?.bottom || TOP) + 8;
         const left = (info.rect?.left || 12) - 8;
@@ -1826,9 +1842,9 @@
             onKeyDown: event => { if (event.key === 'Escape' && !working) close(); }
           },
             h('strong', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, color: 'var(--error, #ef4444)' } }, svg(ICON.alert, 14, 2.6), title),
-            h('div', { style: { lineHeight: 1.5 } }, summary.replace(`连不上 ${info.host}：`, '')),
-            detail.length > 0 && h('pre', { className: 'agy-ssh-card-detail' }, detail.join('\n')),
-            error && h('div', { role: 'alert', style: { color: 'var(--error, #ef4444)', fontSize: 11.5 } }, error),
+            h('div', { style: { lineHeight: 1.5 } }, hideText(summary.replace(`连不上 ${info.host}：`, ''), info)),
+            detail.length > 0 && h('pre', { className: 'agy-ssh-card-detail' }, hideText(detail.join('\n'), info)),
+            error && h('div', { role: 'alert', style: { color: 'var(--error, #ef4444)', fontSize: 11.5 } }, hideText(error, info)),
             h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' } },
               h('button', { type: 'button', className: 'agy-ssh-btn-ghost', disabled: working, onClick: close }, uiText('知道了', 'Dismiss')),
               info.host && (!curHost || curHost === info.host) && h('button', {
@@ -1953,7 +1969,7 @@
             if (scope === 'max') {
               const ver = result.version || plan.localMax || '';
               env.notify?.({
-                title: uiText(`已升级 ${info.host} 的 Antigravity Max`, `Updated Antigravity Max on ${info.host}`),
+                title: uiText(`已升级 ${hideIdentity(info.host)} 的 Antigravity Max`, `Updated Antigravity Max on ${hideIdentity(info.host)}`),
                 message: ver
                   ? uiText(`Antigravity Max ${ver}（远端服务未重启，正在跑的任务不受影响）`, `Antigravity Max ${ver} (remote service kept running)`)
                   : uiText('远端 Antigravity Max 已同步完成', 'Remote Antigravity Max synced')
@@ -1961,7 +1977,7 @@
               void refreshData();
             } else if (result.cancelled && scope === 'all') {
               env.notify?.({
-                title: uiText(`已同步 ${info.host} 的 Antigravity Max`, `Synced Antigravity Max on ${info.host}`),
+                title: uiText(`已同步 ${hideIdentity(info.host)} 的 Antigravity Max`, `Synced Antigravity Max on ${hideIdentity(info.host)}`),
                 message: uiText('已取消重启远端 Antigravity 服务，服务版本暂未变更', 'Skipped restarting the remote Antigravity service')
               });
               void refreshData();
@@ -2123,7 +2139,8 @@
           : null,
         secondary: [uiText('忽略这台', 'Ignore'), () => void act('sshTabs.ignoreAccount', { host: info.host, ignore: true }, 10000)]
       } : upgradeView);
-      const { title, rows, note, primary, secondary, extra } = view;
+      const { rows, primary, secondary, extra } = view;
+      const title = hideText(view.title, info), note = hideText(view.note, info);
       const top = Math.min((win?.innerHeight || 800) - 260, (info.rect?.bottom || TOP) + 8);
       const left = (info.rect?.left || 12) - 8;
       return h(R.Fragment, null,
@@ -2152,7 +2169,7 @@
           ),
           h('div', { className: 'agy-ssh-card-note' }, note),
           !canAct && h('div', { className: 'agy-ssh-card-note' }, uiText('请在本机窗口或这台服务器自己的窗口里操作。', 'Act from the local window or this server\'s own window.')),
-          error && h('div', { role: 'alert', style: { color: 'var(--error, #ef4444)', fontSize: 11.5 } }, error),
+          error && h('div', { role: 'alert', style: { color: 'var(--error, #ef4444)', fontSize: 11.5 } }, hideText(error, info)),
           h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' } },
             h('button', { type: 'button', className: 'agy-ssh-tab', disabled: working || Boolean(secondary[2]), onClick: secondary[1] }, secondary[0]),
             extra && h('button', { type: 'button', className: 'agy-ssh-btn-ghost', disabled: working, onClick: extra[1] }, extra[0]),
@@ -2182,8 +2199,8 @@
             `Syncing ${job.totalCount} skills to ${job.host}: connecting (${seconds}s)`
           ),
           dialogText: uiText(
-            `正在连接 ${job.host} 准备上传 ${job.totalCount} 个 Skill（${fmtSize(job.totalBytes)}，${seconds} 秒）…`,
-            `Connecting to ${job.host} to upload ${job.totalCount} skills (${fmtSize(job.totalBytes)}, ${seconds}s)…`
+            `正在连接 ${hideIdentity(job.host)} 准备上传 ${job.totalCount} 个 Skill（${fmtSize(job.totalBytes)}，${seconds} 秒）…`,
+            `Connecting to ${hideIdentity(job.host)} to upload ${job.totalCount} skills (${fmtSize(job.totalBytes)}, ${seconds}s)…`
           )
         };
       }
@@ -2246,7 +2263,7 @@
         'data-testid': 'agy-skill-prompt',
         style: { top: `${TOP + 8}px`, right: '16px', left: 'auto' }
       },
-        h('strong', { style: { fontSize: 13 } }, uiText(`${info.host} 上还没有你本机的 ${info.missing} 个 skill`, `${info.host} lacks ${info.missing} of your local skills`)),
+        h('strong', { style: { fontSize: 13 } }, uiText(`${hideIdentity(info.host)} 上还没有你本机的 ${info.missing} 个 skill`, `${hideIdentity(info.host)} lacks ${info.missing} of your local skills`)),
         h('div', { className: 'agy-ssh-card-note' }, uiText(`本机共 ${info.total} 个。可以挑几个复制过去，新开的对话就能用。`, `You have ${info.total}. Copy the ones you want; new conversations there can use them.`)),
         h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' } },
           h('button', { type: 'button', className: 'agy-ssh-link-btn', style: { color: 'var(--muted-foreground)' }, onClick: () => { onClose(); void env.request('sshSkills.mute', { host: info.host }, 10000).catch(() => {}); } }, uiText('这台不再提醒', 'Don\'t ask for this server')),
@@ -2343,7 +2360,7 @@
         h('div', { className: 'agy-ssh-dialog agy-skill-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'agy-skill-title' },
           h('div', { className: 'agy-ssh-dialog-head' },
             h('div', null,
-              h('h2', { id: 'agy-skill-title', className: 'agy-ssh-dialog-title' }, uiText(`同步 Skill 到 ${host}`, `Sync skills to ${host}`)),
+              h('h2', { id: 'agy-skill-title', className: 'agy-ssh-dialog-title' }, uiText(`同步 Skill 到 ${hideIdentity(host)}`, `Sync skills to ${hideIdentity(host)}`)),
               h('p', { className: 'agy-ssh-dialog-sub' }, state.loading
                 ? uiText('正在对比本机和服务器上的 skill…', 'Comparing local and server skills…')
                 : uiText(`本机 ${state.skills.length} 个，服务器上缺 ${missing} 个`, `${state.skills.length} local, ${missing} missing on the server`))),
@@ -2449,7 +2466,7 @@
         h('div', { className: 'agy-ssh-dialog agy-diag-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'agy-diag-title' },
           h('div', { className: 'agy-ssh-dialog-head' },
             h('div', null,
-              h('h2', { id: 'agy-diag-title', className: 'agy-ssh-dialog-title' }, uiText(`${host} 一键体检`, `Diagnose ${host}`)),
+              h('h2', { id: 'agy-diag-title', className: 'agy-ssh-dialog-title' }, uiText(`${hideIdentity(host)} 一键体检`, `Diagnose ${hideIdentity(host)}`)),
               h('p', { className: 'agy-ssh-dialog-sub' }, loadingDiag
                 ? uiText('正在检查 SSH 连通性、Fake-IP 代理劫持、磁盘、37845 隧道与服务端版本…', 'Checking SSH, Fake-IP proxy hijacking, disk, 37845 tunnel and server versions…')
                 : report
@@ -2460,20 +2477,20 @@
             loadingDiag && h('div', { className: 'agy-ssh-card-note', style: { display: 'flex', alignItems: 'center', gap: 8, padding: '14px 4px' } },
               h('span', { className: 'agy-ssh-tab-spinner' }),
               uiText('体检进行中，通常需要 2 到 4 秒…', 'Running checks (usually 2–4 seconds)…')),
-            errMsg && h('div', { role: 'alert', style: { color: 'var(--error, #ef4444)', fontSize: 12 } }, errMsg),
+            errMsg && h('div', { role: 'alert', style: { color: 'var(--error, #ef4444)', fontSize: 12 } }, hideText(errMsg, { host })),
             !loadingDiag && report && h(R.Fragment, null,
               h('div', { className: 'agy-diag-banner', 'data-overall': report.overall, 'data-testid': 'agy-diag-summary' },
                 h('span', null, icoGlyph(report.overall === 'healthy' ? 'ok' : report.overall)),
-                h('span', null, report.summary)),
+                h('span', null, hideText(report.summary, { host }))),
               h('div', { className: 'agy-diag-list' }, (report.items || []).map(item => h('div', { key: item.id, className: 'agy-diag-item', 'data-testid': `agy-diag-item-${item.id}`, 'data-status': item.status },
                 h('span', { className: 'agy-diag-ico', 'data-status': item.status, 'aria-hidden': true }, icoGlyph(item.status)),
                 h('div', { className: 'agy-diag-main' },
                   h('div', { className: 'agy-diag-row' },
                     h('span', { className: 'agy-diag-label' }, item.label),
-                    h('span', { className: 'agy-diag-val' }, item.value)),
-                  item.detail && h('div', { className: 'agy-diag-detail' }, item.detail),
+                    h('span', { className: 'agy-diag-val' }, hideText(item.value, { host }))),
+                  item.detail && h('div', { className: 'agy-diag-detail' }, hideText(item.detail, { host })),
                   item.fix && h('div', { className: 'agy-diag-fix' },
-                    h('span', null, `${uiText('怎么修：', 'Fix: ')}${item.fix}`),
+                    h('span', null, `${uiText('怎么修：', 'Fix: ')}${hideText(item.fix, { host })}`),
                     item.copyText && h('button', { type: 'button', className: 'agy-ssh-link-btn', style: { flexShrink: 0 }, onClick: () => copyRule(item.copyText) }, uiText('复制规则', 'Copy rule')))))))
             )),
           h('div', { className: 'agy-ssh-dialog-foot', style: { alignItems: 'center' } },
@@ -2673,7 +2690,7 @@
         return h('div', { className: 'agy-srv-row', key: row.host, 'data-testid': 'agy-srv-row', 'data-host': row.host, 'data-dim': row.hidden ? '' : undefined },
           h('div', { className: 'agy-srv-head' },
             busy ? h('span', { className: 'agy-ssh-tab-spinner' }) : h('span', { className: 'agy-ssh-tab-dot', 'data-state': dot }),
-            h('span', { className: 'agy-srv-name', title: row.host }, row.host),
+            h('span', { className: 'agy-srv-name', title: hideIdentity(row.host) }, hideIdentity(row.host)),
             row.wsl && h('span', { className: 'agy-ssh-chip' }, row.wsl.running ? uiText('WSL 运行中', 'WSL Running') : 'WSL'),
             row.note && h('span', { className: 'agy-ssh-chip', title: row.note }, row.note),
             row.open && h('span', { className: 'agy-ssh-chip', 'data-open': '' }, uiText('窗口已开', 'Window open')),
@@ -2713,8 +2730,8 @@
               h('button', { type: 'button', className: 'agy-ssh-link-btn', onClick: () => void setHidden([row.host], !row.hidden) }, row.hidden ? uiText('恢复', 'Restore') : uiText('隐藏', 'Hide'))
             )
           ),
-          h('div', { className: 'agy-srv-sub', title: check?.message || undefined }, [row.detail, statusText].filter(Boolean).join('    ')),
-          check && check.status !== 'online' && check.message && h('div', { className: 'agy-srv-sub' }, check.message.split('\n').at(-1)),
+          h('div', { className: 'agy-srv-sub', title: hideText(check?.message, row) || undefined }, [hideText(row.detail, row), statusText].filter(Boolean).join('    ')),
+          check && check.status !== 'online' && check.message && h('div', { className: 'agy-srv-sub' }, hideText(check.message.split('\n').at(-1), row)),
           check?.status === 'online' && resources(check),
           check?.status === 'online' && h(R.Fragment, null,
             h('div', { className: 'agy-srv-sub' }, check.convs?.length
@@ -2864,7 +2881,7 @@
         if (update?.notify) {
           const count = Number(update?.totalCount || synced.length) || 0;
           env.notify?.({
-            title: env.uiText(`已同步 ${count} 个 skill 到 ${host}`, `Synced ${count} skills to ${host}`),
+            title: env.uiText(`已同步 ${count} 个 skill 到 ${hideIdentity(host)}`, `Synced ${count} skills to ${hideIdentity(host)}`),
             message: env.uiText('在这台服务器上新开的对话里生效', 'New conversations on that server can use them')
           });
         }
@@ -2877,7 +2894,7 @@
         if (errMsg) skillSyncErrors.set(host, errMsg);
         if (update?.notify) {
           env.notify?.({
-            title: env.uiText(`同步 Skill 到 ${host} 失败`, `Failed to sync skills to ${host}`),
+            title: env.uiText(`同步 Skill 到 ${hideIdentity(host)} 失败`, `Failed to sync skills to ${hideIdentity(host)}`),
             message: errMsg || env.uiText('请检查服务器连接后重试', 'Check the server connection and try again')
           });
         }
