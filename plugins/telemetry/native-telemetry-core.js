@@ -26,7 +26,7 @@
     return false;
   }
   function isConversationIdleForKeepAlive(cascadeId=''){
-    if(!cascadeId||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(cascadeId))return false;
+    if(!cascadeId||!/^[a-zA-Z0-9][a-zA-Z0-9_~-]{0,127}$/.test(cascadeId))return false;
     if(keepAliveInFlightCid||hasPendingUserSteerForCascade(cascadeId))return false;
     if(kit.hasComposerDraftOrMedia(cascadeId)||kit.hasVisibleStopButtonForCascade(cascadeId))return false;
     const summary=kit.store()?.getState?.()?.trajectorySummaries?.summaries?.[cascadeId];

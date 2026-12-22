@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 const HOOK_HTTP_TIMEOUT_MS = 1200;
 const DEFAULT_PET_NAME = '旺财';
 const MAX_PERSONA_SECTION_CHARS = 3600;
-const SAFE_CONVERSATION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{7,127}$/;
+const SAFE_CONVERSATION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_~-]{7,127}$/;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
 const WORKSPACE_READ_TOOLS = new Set([

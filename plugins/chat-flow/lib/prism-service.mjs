@@ -38,7 +38,7 @@ export function createPrismService({ settings, dataDir, workspaceOf }) {
         case 'diff.inline': {
           if (!opts.inlineStepDiff || remoteWindow) throw new Error('当前窗口不支持行内差异');
           const { conversationId, path } = payload;
-          if (typeof conversationId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(conversationId) || typeof path !== 'string' || !path || path.length > 4096) throw new Error('会话或文件路径无效');
+          if (typeof conversationId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_~-]{0,127}$/.test(conversationId) || typeof path !== 'string' || !path || path.length > 4096) throw new Error('会话或文件路径无效');
           const workspace = workspaceOf(conversationId);
           if (typeof workspace !== 'string' || !/^file:\/\/\//i.test(workspace)) throw new Error('未找到本地工作区');
           let rootPath;

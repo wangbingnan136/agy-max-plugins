@@ -1,4 +1,20 @@
 (() => {
+  const SAFE_CONVERSATION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_~-]{0,127}$/;
+  const extractConversationIdFromPath = (raw, { allowComposite = true } = {}) => {
+    if (typeof raw !== 'string' || !raw) return '';
+    const match = raw.match(/^\/c\/([^/?#]+)(?:[/?#]|$)/);
+    if (!match) return '';
+    const parts = allowComposite ? match[1].split('+') : [match[1]];
+    let first = '';
+    for (let i = 0; i < parts.length; i++) {
+      if (!parts[i]) return '';
+      let decoded;
+      try { decoded = decodeURIComponent(parts[i]); } catch { return ''; }
+      if (!SAFE_CONVERSATION_ID_RE.test(decoded)) return '';
+      if (i === 0) first = decoded;
+    }
+    return first;
+  };
   globalThis.__agyCreateChatTree = function createChatTree(env) {
     const h = globalThis.React?.createElement;
     const OUTSIDE = 'outside-of-project';
@@ -1262,9 +1278,7 @@
       let id = rowWithId?.getAttribute?.('data-sidebar-row-id') || '';
       if (!id) {
         const link = row.matches?.('a[href^="/c/"]') ? row : row.querySelector?.('a[href^="/c/"]');
-        const href = link?.getAttribute?.('href') || '';
-        const m = href.match(/^\/c\/([^/?#]+)/);
-        if (m) id = decodeURIComponent(m[1]);
+        id = extractConversationIdFromPath(link?.getAttribute?.('href') || '');
       }
       if (!id) {
         id = row.getAttribute?.('data-conversation-id') || row.dataset?.conversationId || row.getAttribute?.('data-id') || '';

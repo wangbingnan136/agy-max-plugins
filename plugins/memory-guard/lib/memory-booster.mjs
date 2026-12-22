@@ -432,7 +432,7 @@ export function inspectConversationWals(appDir, {
   for (const name of entries) {
     if (!name.endsWith('.db-wal')) continue;
     const id = name.slice(0, -7);
-    if (!/^[\w-]+$/.test(id)) continue;
+    if (!/^[\w~-]+$/.test(id)) continue;
     const walPath = join(convDir, name);
     const dbPath = join(convDir, `${id}.db`);
     try {

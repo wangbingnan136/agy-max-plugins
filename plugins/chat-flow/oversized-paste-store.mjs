@@ -9,8 +9,8 @@ const MAX_DIR_BYTES = 256 * 1024 * 1024;
 const MAX_CHUNK_BASE64 = 4 * Math.ceil(MAX_UPLOAD_CHUNK_BYTES / 3);
 const UPLOAD_TTL_MS = 5 * 60 * 1000;
 const RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
-const CONVERSATION_ID = /^[a-zA-Z0-9_-]{1,128}$/;
-const CONVERSATION_DIRECTORY = /^[a-zA-Z0-9_-]{1,133}$/;
+const CONVERSATION_ID = /^[a-zA-Z0-9_-][a-zA-Z0-9_~-]{0,127}$/;
+const CONVERSATION_DIRECTORY = /^[a-zA-Z0-9_-][a-zA-Z0-9_~-]{0,132}$/;
 const PASTE_FILE_NAME = /^pasted_\d{8}_\d{6}_[\da-f-]{6,36}\.txt$/;
 
 function privateChild(parent, name, create = false) {

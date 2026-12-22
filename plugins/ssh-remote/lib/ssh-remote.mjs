@@ -298,7 +298,7 @@ const { getAppDataDir, parseSessionData, formatConversationMarkdown } = __req('.
 const { usageDashboard } = __req('./analytics.mjs');
 const WORKSPACE_OPS = { recent: 'recentWorkspaces', mount: 'mountWorkspace', listDir: 'listDir', searchFiles: 'searchFiles', readFile: 'readFilePreview', writeFile: 'writeTextFile' };
 let explorer = null;
-const VALID_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+const VALID_ID = /^[a-zA-Z0-9][a-zA-Z0-9_~-]{0,127}$/;
 const sendLine = json => {
   try {
     process.stdout.write(PREFIX + json + '\\n');

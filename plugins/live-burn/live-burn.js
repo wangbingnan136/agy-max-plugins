@@ -27,7 +27,7 @@
   const FLOAT_BADGE_MAX = 10;
   const CACHE_DROP_HIT_MAX = 20;
   const CACHE_DROP_MIN_INPUT = 16000;
-  const VALID_CID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+  const VALID_CID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_~-]{0,127}$/;
 
   function isStepInFlight(status) {
     if (typeof status === 'string') {

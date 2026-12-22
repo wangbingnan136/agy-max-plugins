@@ -34,7 +34,7 @@ const MAX_JSONL_HEADERS = 200;
 const MAX_CHAT_FOLDERS = 100;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-const VALID_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+const VALID_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_~-]{0,127}$/;
 const ALLOWED_ORIGIN_RE = /^(?:null|https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?)$/i;
 // Antigravity 2.40+ serves the window from http://127.0.0.1, so its media and iframe requests here are same-site.
 const ALLOWED_FETCH_SITES = new Set(['none', 'same-origin', 'same-site', 'cross-site']);

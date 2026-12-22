@@ -88,6 +88,12 @@ export async function registerModule(bus, ctx) {
     importCoreLib('session-parser.mjs')
   ]);
 
+  // Remote Control conversations have no local files; the core state API keeps the page's snapshot and parses it.
+  const SESSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_~-]{0,127}$/;
+  const readRemoteControlSession = (conversationId, remoteTrajectory) => readConversationState(bus, ctx, {
+    conversationId, ...(remoteTrajectory && typeof remoteTrajectory === 'object' ? { remoteTrajectory } : {})
+  }, '');
+
   const { createPricingStore, estimateCost } = pricingApi;
   // The live-burn meter prices the same requests; it gets the same tables through the bus service.
   ctx.provide?.('pricing', pricingApi);
@@ -338,13 +344,15 @@ export async function registerModule(bus, ctx) {
   });
 
   bus.registerRpc('telemetry', 'turn.details', async (request, rpcCtx) => {
-    const cid = typeof request.conversationId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(request.conversationId) ? request.conversationId : '';
+    const cid = typeof request.conversationId === 'string' && SESSION_ID_RE.test(request.conversationId) ? request.conversationId : '';
     const turnNumber = Number(request.turnNumber);
     if (!cid || !Number.isInteger(turnNumber) || turnNumber < 1) throw new Error('无效的轮次参数');
     const sshHost = await ensureResolvedHost(rpcCtx);
     const parsed = sshHost
       ? await ctx.remote.state(sshHost, { conversationId: cid })
-      : ctx.parseSessionData(cid, { includeSessions: false, strict: true });
+      : cid.startsWith('rc~')
+        ? await readRemoteControlSession(cid)
+        : ctx.parseSessionData(cid, { includeSessions: false, strict: true });
     const turn = (parsed?.turns || []).find(t => t.turnNumber === turnNumber);
     if (parsed?._degraded || !turn) {
       return { found: false, degraded: Boolean(parsed?._degraded), conversationId: cid, turnNumber, toolCalls: [], toolGroups: [] };
@@ -360,7 +368,7 @@ export async function registerModule(bus, ctx) {
 
   bus.registerRpc('telemetry', 'subagents.stats', async (request, rpcCtx) => {
     const ids = Array.isArray(request.conversationIds)
-      ? [...new Set(request.conversationIds.filter(id => typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(id)))].slice(0, 32)
+      ? [...new Set(request.conversationIds.filter(id => typeof id === 'string' && SESSION_ID_RE.test(id)))].slice(0, 32)
       : [];
     const rates = pricing.get().rates;
     const ratesStamp = shortHash(JSON.stringify(rates));
@@ -372,6 +380,8 @@ export async function registerModule(bus, ctx) {
         let summary = null;
         if (remoteSessions) {
           summary = summarizeSubagentSession(remoteSessions[id], rates);
+        } else if (id.startsWith('rc~')) {
+          summary = summarizeSubagentSession(await readRemoteControlSession(id, request.remoteTrajectories?.[id]), rates);
         } else {
           const inputStamp = computeSessionInputStamp(ctx.appDir, id, null);
           const cacheKey = `${ctx.appDir}\0${id}`;
