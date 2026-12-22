@@ -73,7 +73,6 @@
       return adapter.fetchRemoteTrajectory(cid, { timeoutMs: 2500 }).catch(() => null);
     };
 
-    const toResetMs = ts => ts && ts.seconds != null ? Number(ts.seconds) * 1000 + Math.floor((Number(ts.nanos) || 0) / 1e6) : null;
     function clientComposerConversationId(model, card) {
       return adapter.composerCascadeId?.(model) || adapter.composerCascadeId?.(card) || currentId();
     }
@@ -871,11 +870,15 @@
 
     function readQuotaResetMs(b, frac) {
       if (frac != null && frac >= 1 && b?.description === '') return null;
+      const ts = b?.resetTime;
       const D = globalThis.__agyDashboard;
-      if (D?.timestampToMs) return D.timestampToMs(b?.resetTime ?? b?.resetTimeMs);
-      if (Number.isFinite(b?.resetTimeMs)) return b.resetTimeMs;
-      if (b?.resetTime?.seconds != null) return Number(b.resetTime.seconds) * 1000 + Math.floor((Number(b.resetTime.nanos) || 0) / 1e6);
-      return null;
+      if (D?.timestampToMs) return D.timestampToMs(ts) ?? D.timestampToMs(b?.resetTimeMs);
+      if (Number.isFinite(ts)) return ts;
+      if (ts?.seconds != null) {
+        const ms = Number(ts.seconds) * 1000 + Math.floor((Number(ts.nanos) || 0) / 1e6);
+        if (Number.isFinite(ms)) return ms;
+      }
+      return Number.isFinite(b?.resetTimeMs) ? b.resetTimeMs : null;
     }
 
     function formatCompactQuotaReset(ms, now = Date.now()) {
@@ -2296,7 +2299,7 @@
             : (/claude|anthropic|opus|sonnet|haiku|fable|gpt|openai|\bo[134](?:[-_\s]|$)|\b3p\b/i.test(label) ? 'claude'
               : /carbon/i.test(label) ? 'carbon'
               : /argon/i.test(label) ? 'argon' : 'gemini');
-          const resetMs = toResetMs(cfg?.quotaInfo?.resetTime) ?? (Number.isFinite(cfg?.quotaInfo?.resetTimeMs) ? cfg.quotaInfo.resetTimeMs : null);
+          const resetMs = readQuotaResetMs(cfg.quotaInfo);
           if (resetMs != null && liveNow >= resetMs) continue;
           const prev = byPool.get(poolKey);
           const newerWindow = resetMs != null && (prev?.resetTimeMs == null || resetMs > prev.resetTimeMs);
@@ -2349,7 +2352,7 @@
       for (const g of Array.isArray(resp?.groups) ? resp.groups : []) {
         for (const b of Array.isArray(g?.buckets) ? g.buckets : []) {
           if (!b || b.disabled === true) continue;
-          const ms = toResetMs(b.resetTime) ?? (Number.isFinite(b.resetTimeMs) ? b.resetTimeMs : null);
+          const ms = readQuotaResetMs(b);
           if (Number.isFinite(ms) && ms > 0 && (earliest == null || ms < earliest)) earliest = ms;
         }
       }
@@ -2363,14 +2366,9 @@
         const value = bucket?.remaining?.case === 'remainingFraction' ? bucket.remaining.value : bucket?.remainingFraction;
         return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : null;
       };
-      const resetOf = bucket => {
-        if (Number.isFinite(bucket?.resetTimeMs)) return bucket.resetTimeMs;
-        const seconds = Number(bucket?.resetTime?.seconds);
-        return Number.isFinite(seconds) ? seconds * 1000 + Math.floor((Number(bucket?.resetTime?.nanos) || 0) / 1e6) : null;
-      };
       const weekly = bucket => bucket?.window === 'weekly' || /weekly/i.test(String(bucket?.bucketId || ''));
       const expired = bucket => {
-        const resetMs = resetOf(bucket);
+        const resetMs = readQuotaResetMs(bucket);
         return resetMs != null && now >= resetMs;
       };
       // The registry can supply an empty summary on the first poll. The
@@ -2383,7 +2381,7 @@
           if (!bucket || bucket.disabled === true || weekly(bucket) || expired(bucket)) continue;
           const fraction = fractionOf(bucket);
           if (fraction == null) continue;
-          const resetMs = resetOf(bucket), prev = liveByPool.get(pool);
+          const resetMs = readQuotaResetMs(bucket), prev = liveByPool.get(pool);
           const newerWindow = resetMs != null && (prev?.resetTimeMs == null || resetMs > prev.resetTimeMs);
           if (!prev || newerWindow || (resetMs === prev.resetTimeMs && fraction < prev.fraction)) {
             liveByPool.set(pool, { fraction, resetTimeMs: resetMs, resetTime: bucket.resetTime ?? null });
@@ -2399,7 +2397,7 @@
         let groupChanged = false;
         const buckets = group.buckets.map(bucket => {
           if (!bucket || bucket.disabled === true || weekly(bucket)) return bucket;
-          const current = fractionOf(bucket), resetMs = resetOf(bucket);
+          const current = fractionOf(bucket), resetMs = readQuotaResetMs(bucket);
           if (resetMs != null && (resetMs <= now ? live.resetTimeMs == null
             : live.resetTimeMs != null && resetMs !== live.resetTimeMs)) return bucket;
           const updateFraction = current == null || Math.abs(current - live.fraction) > 1e-6;
@@ -2424,6 +2422,20 @@
       });
       if (!changed) return resp;
       return { ...resp, groups: mergedGroups };
+    }
+    function matchingEstimates(items, fresh = false) {
+      if (!items.length) return items;
+      const now = Date.now();
+      const resets = new Map();
+      for (const group of account?.groups || []) {
+        for (const bucket of group?.buckets || []) {
+          if (!bucket?.bucketId || bucket.disabled === true) continue;
+          const reset = readQuotaResetMs(bucket);
+          // A missing reset can be used for this observation, never across snapshots.
+          if (reset > now || (fresh && reset == null)) resets.set(bucket.bucketId, reset);
+        }
+      }
+      return items.filter(e => resets.has(e?.bucketId) && resets.get(e.bucketId) === e.resetTimeMs);
     }
     const quotaEmail = () => String(adapter.capabilities?.()?.email || '').trim().toLowerCase();
     function syncQuotaIdentity() {
@@ -2462,7 +2474,10 @@
           changed = true;
         }
       }
-      if (changed) { emit(); kit.remount?.(); }
+      if (changed) {
+        estimates = matchingEstimates(estimates);
+        emit(); kit.remount?.();
+      }
       return { curEmail, signals, now };
     }
     function shouldPassiveSyncQuota(now = Date.now()) {
@@ -2517,15 +2532,19 @@
         needsFreshQuota = false;
         if (signals.sig5h) lastQuota5hSig = signals.sig5h;
         if (signals.activitySig) lastQuotaActivitySig = signals.activitySig;
-        account = applyLive5hOverlay(response, signals.liveGroups);
+        const snapshot = applyLive5hOverlay(response, signals.liveGroups);
+        account = snapshot;
         accountFetchedAt = replyAt;
+        estimates = matchingEstimates(estimates);
         emit(); kit.remount?.();
-        if (!current()) return;
-        const groups = (account?.groups || []).map(g => ({ displayName: g.displayName, buckets: (g.buckets || []).map(b => ({ bucketId: b.bucketId, window: b.window, disabled: b.disabled === true, remainingFraction: b.remaining?.case === 'remainingFraction' ? b.remaining.value : (typeof b.remainingFraction === 'number' ? b.remainingFraction : null), resetTimeMs: toResetMs(b.resetTime) ?? (Number.isFinite(b.resetTimeMs) ? b.resetTimeMs : null) })) }));
+        if (!current() || account !== snapshot) return;
+        const groups = (account?.groups || []).map(g => ({ displayName: g.displayName, buckets: (g.buckets || []).map(b => ({ bucketId: b.bucketId, window: b.window, disabled: b.disabled === true, remainingFraction: b.remaining?.case === 'remainingFraction' ? b.remaining.value : (typeof b.remainingFraction === 'number' ? b.remainingFraction : null), resetTimeMs: readQuotaResetMs(b) })) }));
         alertLowQuota(groups);
-        return request('quota.observe', { groups, accountKey: cap.email || '', planKey: cap.planId || cap.plan || '' });
-      }).then(reply => {
-        if (current() && reply?.estimates) { estimates = reply.estimates; emit(); }
+        const observed = await request('quota.observe', { groups, accountKey: cap.email || '', planKey: cap.planId || cap.plan || '' });
+        if (current() && account === snapshot && observed?.skipped !== true && Array.isArray(observed?.estimates)) {
+          estimates = matchingEstimates(observed.estimates, true);
+          emit();
+        }
       }).catch(error => {
         if (current()) throw error;
       }).finally(() => {

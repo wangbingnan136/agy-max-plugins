@@ -14,8 +14,18 @@ const PING_PONG_MIN_RUN = 6;
 const LONG_IDLE_GAP_MS = 20 * 60_000;
 const SETTLEMENT_LAG_MAX_MS = 15 * 60_000;
 const RESET_TIME_JITTER_MS = 60_000;
+const WEEKLY_DRIFT_MS = 6 * 3600_000;
+const RESET_REBOUND_THRESHOLD = 0.01;
 const CYCLE_START_OVERLAP_MS = 15 * 60_000;
 const QUOTA_HEARTBEAT_FLUSH_MS = 30 * 60_000;
+
+function matchesReset(record, resetTimeMs, fraction, weekly) {
+  const drift = Math.abs(record.resetTimeMs - resetTimeMs);
+  if (drift <= RESET_TIME_JITTER_MS) return true;
+  if (!weekly || drift >= WEEKLY_DRIFT_MS) return false;
+  const last = Array.isArray(record.checkpoints) ? record.checkpoints.at(-1)?.fraction : null;
+  return Number.isFinite(last) && fraction <= last + RESET_REBOUND_THRESHOLD;
+}
 
 function sameQuotaRecordMaterial(prev, next) {
   if (!prev || !next) return false;
@@ -509,10 +519,28 @@ export function createQuotaTracker(directory) {
           const windowMs = isWeekly ? SEVEN_DAYS_MS : FIVE_HOURS_MS;
           let cycleStartMs = Number.isFinite(resetTimeMs) ? resetTimeMs - windowMs : now - windowMs;
 
+          let existing;
           if (Number.isFinite(resetTimeMs) && fraction < 1) {
-            // Ignore small overlaps with nominal start and minor reset-time jitter within the same cycle.
-            const previous = history
-              .filter(s => s.id === historyId && s.active &&
+            const records = history.filter(s => s.id === historyId && (s.active || s.resetTimeMs === resetTimeMs))
+              .sort((a, b) => b.lastAt - a.lastAt);
+            // Forward drift split old histories. Rebuild from the original prefix, stopping at a refill or an already repaired cycle.
+            let reference = fraction;
+            const sameCycle = [];
+            for (const s of records) {
+              if (!matchesReset(s, resetTimeMs, reference, isWeekly)) break;
+              sameCycle.push(s);
+              if (Number.isFinite(s.calibrationStartMs)) break;
+              const first = s.checkpoints?.[0]?.fraction;
+              if (Number.isFinite(first)) reference = first;
+            }
+            existing = sameCycle.at(-1) ?? records.find(s => s.resetTimeMs === resetTimeMs);
+            if (sameCycle.length > 1) {
+              history = history.filter(s => s === existing || !sameCycle.includes(s));
+              historyMaterialChanged = true;
+              historyDirty = true;
+            }
+            const previous = records.slice(sameCycle.length)
+              .filter(s => s.active && s !== existing &&
                 s.resetTimeMs > cycleStartMs + CYCLE_START_OVERLAP_MS &&
                 s.resetTimeMs < resetTimeMs - RESET_TIME_JITTER_MS &&
                 Number.isFinite(s.lastAt) && s.lastAt > cycleStartMs &&
@@ -521,8 +549,9 @@ export function createQuotaTracker(directory) {
             if (previous) cycleStartMs = previous.lastAt;
           }
 
-          const currentIdx = Number.isFinite(resetTimeMs) ? history.findIndex(s => s.id === historyId && s.resetTimeMs === resetTimeMs) : -1;
-          const existing = currentIdx >= 0 ? history[currentIdx] : null;
+          // Keep one calibration baseline while the displayed window follows the server clock.
+          const calibrationStartMs = isWeekly && Number.isFinite(existing?.calibrationStartMs) ? existing.calibrationStartMs : cycleStartMs;
+          let currentRecord = null;
           let baseEvicted = sanitizeEvictedClean(existing?.evictedClean);
           const rawPrevCheckpoints = Array.isArray(existing?.checkpoints)
             ? existing.checkpoints.filter(cp => cp && Number.isFinite(cp.atMs) && Number.isFinite(cp.fraction) && Number.isFinite(cp.observedCost) && Number.isFinite(cp.observedTokens) && Number.isFinite(cp.observedRequests))
@@ -606,21 +635,17 @@ export function createQuotaTracker(directory) {
               nextCheckpoints = nextCheckpoints.slice(trimCount);
             }
             activeCheckpoints = nextCheckpoints;
-            const record = { id: historyId, resetTimeMs, active: true, lastAt: now, evictedClean: baseEvicted, checkpoints: activeCheckpoints };
-            if (currentIdx >= 0) {
-              if (!sameQuotaRecordMaterial(existing, record)) {
-                historyMaterialChanged = true;
-                historyDirty = true;
-              } else if (existing?.lastAt !== now) {
-                heartbeatAdvanced = true;
-                historyDirty = true;
-              }
-              history[currentIdx] = record;
-            } else {
+            currentRecord = { id: historyId, resetTimeMs, active: true, lastAt: now, evictedClean: baseEvicted, checkpoints: activeCheckpoints };
+            if (isWeekly) currentRecord.calibrationStartMs = calibrationStartMs;
+            if (!sameQuotaRecordMaterial(existing, currentRecord)) {
               historyMaterialChanged = true;
               historyDirty = true;
-              history.push(record);
+            } else if (existing.lastAt !== now) {
+              heartbeatAdvanced = true;
+              historyDirty = true;
             }
+            if (existing) history[history.indexOf(existing)] = currentRecord;
+            else history.push(currentRecord);
           }
 
           let effectiveObservedRequests = count;
@@ -637,12 +662,8 @@ export function createQuotaTracker(directory) {
             }
             seg = evaluateCheckpointSegments(points, baseEvicted, now, poolSafetyEvents);
             if (seg.hadGap) {
-              if (currentIdx >= 0 && history[currentIdx] && !history[currentIdx].evictedClean?.hadGap) {
-                history[currentIdx].evictedClean = { ...sanitizeEvictedClean(history[currentIdx].evictedClean), hadGap: true };
-                historyMaterialChanged = true;
-                historyDirty = true;
-              } else if (currentIdx < 0 && history.length && history[history.length - 1]?.id === historyId && history[history.length - 1]?.resetTimeMs === resetTimeMs) {
-                history[history.length - 1].evictedClean = { ...sanitizeEvictedClean(history[history.length - 1].evictedClean), hadGap: true };
+              if (currentRecord && !currentRecord.evictedClean.hadGap) {
+                currentRecord.evictedClean = { ...baseEvicted, hadGap: true };
                 historyMaterialChanged = true;
                 historyDirty = true;
               }
@@ -710,7 +731,7 @@ export function createQuotaTracker(directory) {
             estimateUsd != null ? intervalsForModels : [],
             matchedReqs,
             tierMismatch ? null : savedPrior?.modelCaps,
-            cycleStartMs
+            calibrationStartMs
           );
 
           let priorEstimateUsd = null;

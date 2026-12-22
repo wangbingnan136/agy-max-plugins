@@ -106,7 +106,11 @@
         toggle('docCompact', text('超大文档无损转写与落盘索引', 'Lossless document compaction & index cards'), text('将拖入的 Word/Excel/PPT/大 PDF 转为本地 Markdown 索引卡防断流。', 'Convert large Office/PDF/CSV files locally into Markdown index cards.'), text('超出直出字数或含内嵌图片/大表时全量落盘原件、Markdown 与分表 CSV，零静默截断；小体积或扫描件 PDF 保留原生上传。', 'Oversized docs or sheets spill intact to local scratch with an index card.')),
         (options.docCompact !== false || isFilteringAll) && h(UP, { label: text('文档直出全文上限', 'Inline document full-text limit'), description: text('未超字数直接发送全文，超出则落盘发目录卡。', 'Send full Markdown inline up to this limit; larger files send an index card.'), 'data-testid': 'agy-setting-row-docCompactInlineChars', rightElement: h(Select, { value: options.docCompactInlineChars ?? 16000, onChange: limit => { void ctx.env.change({ docCompactInlineChars: Number(limit) }); }, label: text('文档直出全文上限', 'Inline document full-text limit'), testId: 'agy-doc-compact-inline-chars', items: [[8000, '8,000'], [16000, text('16,000（推荐）', '16,000 (recommended)')], [32000, '32,000']] }) }),
         toggle('stageUpdates', text('阶段汇报', 'Stage updates'), text('引导 Agent 在执行多步任务时简短同步关键进展。', 'Guide the agent to share concise progress updates during work.')),
-        toggle('efficientIO', text('并行检索与读取', 'Parallel search & read'), text('引导 Agent 同轮合并搜索与文件读取，减少往返轮次。', 'Guide the agent to batch independent searches and file reads.')),
+        toggle('efficientIO', text('并行检索与读取', 'Parallel search & read'), tr5(kit, ctx,
+          '合并独立的搜索和文件读取。启用托管版 agy-fast 时，核心 1.6.6 起会自动暂停本规则；旧版建议关闭此项。',
+          'Batch independent searches and file reads. With managed agy-fast enabled, core 1.6.6+ pauses this rule automatically. On older cores, leave this off.',
+          '独立した検索とファイルの読み取りをまとめます。管理版 agy-fast が有効な場合、コア 1.6.6 以降はこのルールを自動で一時停止します。旧版ではオフにしてください。',
+          '合併獨立嘅搜尋同檔案讀取。開咗託管版 agy-fast 時，核心 1.6.6 起會自動暫停呢條規則；舊版建議關閉呢項。')),
         toggle('pragmaticCoding', text('务实编码模式', 'Pragmatic coding mode'), text('引导 Agent 直奔根因做最小必要改动，不顺手重构无关代码。', 'Guide the agent to make surgical root-cause edits with focused checks.')),
         h(UP, { label: text('当前会话服务端回报上限', 'Reported server window cap'), description: text('最近一次请求由云端回报的上下文窗口上限。', 'Actual context window cap reported by server on latest request.'), 'data-testid': 'agy-setting-row-actualMaxTokens', rightElement: h('span', { className: 'tabular-nums' }, kit.n(ctx.env.state()?.contextWindow.maxTokens)) }))));
   }

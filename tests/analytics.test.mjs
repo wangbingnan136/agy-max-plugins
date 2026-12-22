@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync, mkdirSync, renameSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -77,6 +77,68 @@ test('quota tracker computes full-cycle 100% quota from resetTimeMs minus window
  const est=tracker.observe([{buckets:[{bucketId:'gemini-5h',window:'5h',remainingFraction:.99,resetTimeMs}]}],requests,rates,startMs+10000).estimates[0];
  assert.ok(Math.abs(est.estimateUsd-30)<1e-9);
  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+test('weekly reset drift preserves requests and checkpoints, but a real refill starts a new window', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-weekly-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const hour = 3600_000, start = Date.parse('2026-12-01T00:00:00Z'), reset = start + 168 * hour;
+  const rates = [{ model: 'gemini-4-carbon', input: 4, cache: 0.2, output: 20 }];
+  const requests = [1, 2, 3, 4, 5, 7, 8, 10].map(i => ({ model: 'Gemini 4 Carbon', timestampMs: start + i * hour, inputTokens: 200_000 }));
+  const samples = () => JSON.parse(readFileSync(join(dir, 'quota-samples.json'), 'utf8'));
+  const observe = (h, drift, fraction) => createQuotaTracker(dir).observe([{ buckets: [
+    { bucketId: 'gemini-weekly', remainingFraction: fraction, resetTimeMs: reset + drift }
+  ] }], requests, rates, start + h * hour).estimates[0];
+  assert.equal(observe(6, 0, 0.56).observedRequests, 5);
+  const moved = observe(9, 120_000, 0.55);
+  assert.equal(moved.cycleStartMs, start + 120_000);
+  assert.equal(samples().length, 1);
+  assert.deepEqual(samples()[0].checkpoints.map(cp => cp.observedRequests), [5, 7]);
+  assert.equal(observe(9.5, 120_000, 0.55).observedRequests, 7, 'all requests count once the burst settles');
+  const refill = observe(11, 2 * hour, 0.96);
+  assert.equal(refill.cycleStartMs, start + 9.5 * hour);
+  assert.equal(refill.observedRequests, 1);
+  assert.equal(observe(12, 2 * hour, 0.50).cycleStartMs, refill.cycleStartMs, 'later spending cannot undo a refill');
+  assert.equal(samples().length, 2);
+});
+
+test('reset drift has strict weekly and 5h boundaries and only merges matching history', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-drift-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const hour = 3600_000, now = Date.parse('2026-12-05T00:00:00Z'), reset = now + 3 * hour;
+  const path = join(dir, 'quota-samples.json');
+  const record = (id, resetTimeMs) => ({ id, active: true, lastAt: now, resetTimeMs,
+    checkpoints: [{ atMs: now, fraction: 0.6, observedCost: 0, observedTokens: 0, observedRequests: 0 }] });
+  for (const [window, drift, same] of [['weekly', 6 * hour - 1, true], ['weekly', 6 * hour, false], ['weekly', -2 * hour, true], ['5h', 60_000, true], ['5h', 60_001, false]]) {
+    const id = 'a@example.test::gemini';
+    writeFileSync(path, JSON.stringify([record(id, reset), record('b@example.test::gemini', reset), record(id + '-other', reset)]));
+    const result = createQuotaTracker(dir).observe([{ buckets: [{ bucketId: 'gemini', window, remainingFraction: 0.59, resetTimeMs: reset + drift }] }], [], [], now + 1000, 'a@example.test').estimates[0];
+    assert.equal(result.cycleStartMs, same ? reset + drift - (window === 'weekly' ? 168 : 5) * hour : now, `${window} ${drift}`);
+    const history = JSON.parse(readFileSync(path, 'utf8'));
+    assert.equal(history.length, same ? 3 : 4);
+    assert.equal(history.find(s => s.id === id && s.resetTimeMs === reset + drift).checkpoints.length, same ? 2 : 1);
+  }
+});
+
+test('an upgrade repairs split weekly history without blending the same model spend twice', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-split-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const hour = 3600_000, start = Date.parse('2026-12-01T00:00:00Z'), reset = start + 168 * hour;
+  const id = 'gemini-weekly', path = join(dir, 'quota-samples.json');
+  const sample = (offset, time, fraction, count) => ({ id, resetTimeMs: reset + offset, active: true, lastAt: time,
+    checkpoints: [{ atMs: time, fraction, observedCost: count * 0.2, observedTokens: count * 50_000, observedRequests: count }] });
+  // The old build started over at hour 6 and recorded only the two later requests.
+  writeFileSync(path, JSON.stringify([sample(0, start + 6 * hour, 0.90, 4), sample(120_000, start + 9 * hour, 0.85, 2)]));
+  writeFileSync(join(dir, 'quota-prior-caps.json'), JSON.stringify({ [id]: { modelCaps: { Carbon: { estimateUsd: 100, weight: 3 } } } }));
+  const requests = [3, 4, 5, 6, 7, 8].map(i => ({ model: 'Gemini 4 Carbon', timestampMs: start + i * hour, inputTokens: 50_000 }));
+  const observe = drift => createQuotaTracker(dir).observe([{ buckets: [{ bucketId: id, remainingFraction: 0.85, resetTimeMs: reset + drift }] }],
+    requests, [{ model: 'gemini-4-carbon', input: 4, cache: 0.2, output: 20 }], start + 10 * hour).estimates[0];
+  const repaired = observe(120_000);
+  assert.equal(repaired.observedRequests, 6);
+  assert.equal(repaired.hadGap, false);
+  assert.equal(repaired.modelCaps.length, 1);
+  assert.deepEqual(observe(2 * hour).modelCaps, repaired.modelCaps);
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).length, 1);
 });
 
 test('request cache hit rate counts cached tokens within total input, not output',()=>{

@@ -146,6 +146,7 @@ export async function uninstallModule(ctx, { purgeData }) {
 ```
 
 - **规则文件**：插件启用且对应设置为 `true` 时（不写 `setting` 就是一直开），核心把它复制成 Antigravity 规则 `agy-max-plugin-<id>-<文件名>.md`；关闭、停用或卸载时删除。
+- **规则互斥**（核心 1.6.6 起）：可选的 `unlessSetting` 指向另一个开关。只有已启用的插件在 `settingsKeys` 声明了该键且值为 `true` 时，核心才暂停这条规则。例如 `efficientIO` 声明 `"unlessSetting": "agyFast"`，关闭或卸载托管版 agy-fast 后按原开关恢复。旧核心忽略该字段，规则正文仍应兼容同时启用的情况。
 - **钩子**：核心把它写进 Antigravity 的 `hooks.json`，开关同样跟随设置。钩子脚本从标准输入读事件，`process.argv[2]` 是事件名，往标准输出写 JSON 结果。插件的设置在钩子进程里可以直接读到（`createSettingsStore().get()`）。插件不在或出错时，核心一律回“放行”，钩子不会卡住对话。
 
 ### 8. 访问核心

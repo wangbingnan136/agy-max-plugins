@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import vm from 'node:vm';
+import { pluginRuleFiles, syncRuntimeModuleIntegrations } from '@agy-max/core-src/packages/core/module-registry.mjs';
+import { CHAT_FLOW_DEFAULTS } from '../plugins/chat-flow/settings.mjs';
 
 const settingsSource = readFileSync(new URL('../plugins/chat-flow/native-chat-flow-settings.js', import.meta.url), 'utf8');
 
@@ -111,6 +115,49 @@ test('chat-flow registers its composer/efficiency settings groups with the moved
   h.opts.language = 'en';
   assert.equal(spec.groups[0].label(h.ctx), 'Input & Reading');
   assert.equal(spec.groups[1].label(h.ctx), 'Nav, Cache & Efficiency');
+});
+
+test('parallel search explains managed agy-fast on old and new cores without changing preferences', () => {
+  for (const [language, hint] of [['zh-CN', /agy-fast.*自动暂停.*旧版.*关闭/], ['en', /agy-fast.*pauses.*older cores.*off/]]) {
+    const h = makeHarness({ options: { language, agyFast: true, efficientIO: true } });
+    const tree = h.render(h.registrations.settings.spec.groups[1].render(h.kit, h.ctx));
+    assert.match(h.byTestId(tree, 'agy-setting-row-efficientIO').props.description, hint);
+    assert.deepEqual(h.changes, []);
+  }
+});
+
+test('parallel search yields to active managed agy-fast and resumes with the original preference', t => {
+  const installedPluginDir = mkdtempSync(join(tmpdir(), 'chat-rules-'));
+  t.after(() => rmSync(installedPluginDir, { recursive: true, force: true }));
+  writeFileSync(join(installedPluginDir, 'plugin.json'), '{}');
+  const rules = join(installedPluginDir, 'rules');
+  mkdirSync(rules);
+  const [chat, fast] = ['chat-flow', 'agy-fast'].map(id => {
+    const dir = join(import.meta.dirname, '../plugins', id);
+    return { id, dir, manifest: JSON.parse(readFileSync(join(dir, 'module.json'), 'utf8')) };
+  });
+  assert.equal(CHAT_FLOW_DEFAULTS.efficientIO, false);
+  assert.equal(chat.manifest.rules.find(r => r.setting === 'efficientIO').unlessSetting, 'agyFast');
+  const rule = pluginRuleFiles(chat.id, chat.manifest, chat.dir).find(r => r.setting === 'efficientIO');
+  const target = join(rules, rule.target);
+  const settings = { ...CHAT_FLOW_DEFAULTS, agyFast: true };
+  const sync = (...plugins) => syncRuntimeModuleIntegrations({ installedPluginDir, plugins, settings });
+  sync(chat);
+  assert.equal(existsSync(target), false);
+  settings.efficientIO = true;
+  sync(chat);
+  assert.match(readFileSync(target, 'utf8'), /Follow .*agy-fast/);
+  sync(chat, fast);
+  assert.equal(existsSync(target), !('unlessSetting' in rule), 'only older cores keep both rules');
+  assert.equal(existsSync(join(rules, 'agy-max-plugin-chat-flow-stage-updates.md')), true);
+  settings.agyFast = false;
+  sync(chat, fast);
+  assert.ok(existsSync(target));
+  settings.agyFast = true;
+  sync(chat, fast);
+  sync(chat);
+  assert.ok(existsSync(target), 'an uninstalled provider cannot block the rule');
+  assert.equal(settings.efficientIO, true);
 });
 
 test('chat-flow system section keeps archived-chat grouping, restore, and batch delete', async () => {

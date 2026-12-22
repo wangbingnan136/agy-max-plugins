@@ -590,6 +590,57 @@ test('an account change invalidates the previous quota cache, live signals and i
   assert.equal(reading(), 0.83);
 });
 
+test('quota refresh keeps matching estimates, not skipped, expired or late replacements', async t => {
+  const h = harness(), client = h.context;
+  const now = 1_700_000_000_000;
+  client.Date = class extends Date { static now() { return now; } };
+  const bucketId = 'gemini-weekly', resetTimeMs = now + 86400_000;
+  const estimate = { bucketId, resetTimeMs, cycleStartMs: now - 3600_000, estimateUsd: 80 };
+  const summary = reset => ({ groups: [{ buckets: [{ bucketId, remainingFraction: 0.7, ...reset }] }] });
+  let response = summary({ resetTime: { seconds: resetTimeMs / 1000 } });
+  let cached = { data: response, fulfilledTimeStamp: now - 1 };
+  client.__agyNativeAdapter.store = () => ({ getState: () => ({ modelQuotaApi: { queries: { cached } } }) });
+  client.__agyNativeAdapter.retrieveUserQuotaSummary = async () => ({ response, fetchedAtMs: now });
+  const host = client.__agyPowertoolsHost;
+  let reply;
+  client.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    if (req.method !== 'quota.observe') return host(raw);
+    reply = data => client.__agyPowertoolsReceive(req.id, data);
+  };
+  for (const source of [busSource, telemetryClientSource, nativeUiSource]) vm.runInContext(source, client);
+  t.after(() => client.__agyPowertools.dispose());
+  const dash = client.__agyModuleBus.getService('dashboard');
+  async function refresh(expected, result) {
+    const pending = dash.refreshAccount(true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(dash.estimates()[0]?.cycleStartMs, expected, 'while quota.observe is pending');
+    reply(result);
+    await pending;
+  }
+  await refresh(undefined, { estimates: [estimate] });
+  response = summary({ resetTimeMs });
+  await refresh(estimate.cycleStartMs, { skipped: true, estimates: [] });
+  await refresh(estimate.cycleStartMs, { estimates: 'invalid' });
+  assert.equal(dash.estimates()[0].estimateUsd, 80);
+  response = summary({ resetTimeMs: resetTimeMs + 86400_000 });
+  const next = { ...estimate, resetTimeMs: resetTimeMs + 86400_000, cycleStartMs: now - 1000 };
+  await refresh(undefined, { estimates: [next] });
+  const late = dash.refreshAccount(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(dash.estimates()[0].cycleStartMs, next.cycleStartMs);
+  cached = { data: summary({ resetTimeMs: resetTimeMs + 2 * 86400_000 }), fulfilledTimeStamp: now + 1 };
+  h.intervalFn();
+  assert.equal(dash.estimates().length, 0, 'new passive window drops the old estimate');
+  reply({ estimates: [next] });
+  await late;
+  assert.equal(dash.estimates().length, 0, 'late observation cannot restore an old window');
+  response = summary({ resetTimeMs: now - 1 });
+  client.__agyNativeAdapter.retrieveUserQuotaSummary = async () => ({ response, fetchedAtMs: now + 2 });
+  await refresh(undefined, { estimates: [{ ...estimate, resetTimeMs: now - 1 }] });
+  assert.equal(dash.estimates().length, 0, 'even a fresh response cannot revive expired quota');
+});
+
 test('telemetry ignores an earlier quota response that arrives after a newer fetch', () => verifyQuotaResponseRace(false));
 test('telemetry keeps response race protection without the new core helpers', () => verifyQuotaResponseRace(true));
 

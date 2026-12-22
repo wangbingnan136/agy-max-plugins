@@ -4,7 +4,7 @@ Every extension point the core offers to plugins, with the core file that implem
 
 name | file | plugins get / return | added for
 --- | --- | --- | ---
-module.json rules | packages/core/module-registry.mjs pluginRuleFiles | [{file, setting?}] copied to Antigravity rules/ as agy-max-plugin-<id>-<name>.md while active and setting on | chat-flow prompt rules
+module.json rules | packages/core/module-registry.mjs pluginRuleFiles | `[{file, setting?, unlessSetting?}]` copied to Antigravity `rules/` as `agy-max-plugin-<id>-<name>.md` while active and setting on. Core 1.6.6+ pauses the rule while an active plugin declares `unlessSetting`’s key in `settingsKeys` and its value is `true`; older cores ignore it. | chat-flow prompt rules
 module.json agentHooks | packages/core/module-registry.mjs pluginHookEntries + scripts/plugin-hook.mjs | {name:{setting?, events:{Event:[{matcher?, script, timeout?}]}}} written to hooks.json; script runs with argv[2]=event, plugin settings registered | telemetry hooks Events: SessionStart, PreInvocation, PostInvocation, PreToolUse, PostToolUse, Stop (SessionStart and Stop need a core newer than 1.6.4, older cores skip them; matcher applies to the two ToolUse events only).
 PLUGIN_SETTINGS migrate/exportValue/importValue/portable | lib/settings.mjs registerPluginSettings | see comment there | all plugins
 uninstallModule result | lib/native-host.mjs stopModule | return {credentialFailures, keepDataFiles} | ssh-remote, chat-flow purge

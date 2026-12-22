@@ -1,6 +1,6 @@
 {
   "id": "chat-flow",
-  "version": "3.0.6",
+  "version": "3.0.7",
   "coreApi": 4,
   "order": 20,
   "defaultInstalled": true,
@@ -84,7 +84,8 @@
     },
     {
       "file": "rules/efficient-io.md",
-      "setting": "efficientIO"
+      "setting": "efficientIO",
+      "unlessSetting": "agyFast"
     },
     {
       "file": "rules/pragmatic-coding.md",
