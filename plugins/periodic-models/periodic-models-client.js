@@ -886,7 +886,6 @@
       const liveCw = cid ? adapter?.liveContextUsage?.(cid) : null;
       const reportedMax = Number(convState?.contextWindow?.maxTokens || liveCw?.maxContextTokens) || 0;
       const maxTokens = H.knownPeriodicContextWindowTokens(
-        selectedItem.label,
         selectedItem.familyKey === H.normalizeModelFamilyKey(currentLabel) ? reportedMax
           : Number(selectedItem.defaultOption?.maxContextTokens || selectedItem.defaultOption?.maxTokens)
       );
@@ -975,7 +974,7 @@
                   <div class="agy-pm-model-name">${escapeHtml(selectedItem.label)}</div>
                   <div class="agy-pm-model-sub">${escapeHtml(selectedItem.element ? `No.${selectedItem.element.z} ${selectedItem.element.zh} (${selectedItem.element.en})` : (selectedItem.kind === 'compound' ? uiText('双元素分子编排模型', 'Multi-element orchestrator') : uiText('非元素周期外域模型', 'External model')))}</div>
                   <div class="agy-pm-kpis">
-                    <span class="agy-pm-kpi"><span style="color:var(--pm-faint)">${escapeHtml(uiText('窗口', 'Window'))}</span><strong>${formatWindowCap(maxK)}</strong></span>
+                    <span class="agy-pm-kpi"><span style="color:var(--pm-faint)">${escapeHtml(uiText('原生压缩线', 'Native ceiling'))}</span><strong>${formatWindowCap(maxK)}</strong></span>
                     ${quotaPct != null ? `<span class="agy-pm-kpi">${renderQuotaRingSvg(quotaPct, accent, 17)}<strong>${quotaPct}%</strong><span style="color:var(--pm-faint)">${escapeHtml(uiText('额度', 'Quota'))}</span></span>` : ''}
                   </div>
                 </div>
@@ -1387,7 +1386,7 @@
             testId: 'agy-auto-compact-tokens-setting',
             onCommit: raw => {
               const state = env.state?.();
-              const parsed = H.parseAutoCompactInput(raw, H.knownPeriodicContextWindowTokens(state?.modelName, state?.contextWindow?.maxTokens));
+              const parsed = H.parseAutoCompactInput(raw, H.knownPeriodicContextWindowTokens(state?.contextWindow?.maxTokens));
               const v = parsed == null ? curDefault : parsed;
               if (v !== curDefault) {
                 void env.change(independent

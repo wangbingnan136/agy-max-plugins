@@ -57,12 +57,10 @@ test('model family normalization and catalog grouping support dynamic period exp
   assert.equal(catalog.compounds.length, 1);
   assert.equal(catalog.externals.length, 2);
   assert.deepEqual(catalog.byFamily.get('gemini-4-neon').orderedEfforts, ['high', 'xhigh']);
-  assert.equal(knownPeriodicContextWindowTokens('Gemini 4 Carbon (High)'), 1000000);
-  assert.equal(knownPeriodicContextWindowTokens('Gemini 4 Hydrogen (Medium)'), 1000000);
-  assert.equal(knownPeriodicContextWindowTokens('Gemini 4 Neon (XHigh)'), 1000000);
-  assert.equal(knownPeriodicContextWindowTokens('Claude Opus 5.5 (High)'), 1000000);
-  assert.equal(knownPeriodicContextWindowTokens('Gemini 4 Neon (XHigh)', 786432), 1000000);
-  assert.equal(knownPeriodicContextWindowTokens('Gemini 6 Gold (High)', 2000000), 2000000);
+  assert.equal(knownPeriodicContextWindowTokens(), 1000000);
+  assert.equal(knownPeriodicContextWindowTokens(0), 1000000);
+  assert.equal(knownPeriodicContextWindowTokens(786432), 786432);
+  assert.equal(knownPeriodicContextWindowTokens(2000000), 2000000);
 });
 
 test('per-model auto-compact threshold resolution and input parsing handle all formats and explicit 0 override', () => {
@@ -306,9 +304,11 @@ test('periodic-models intercepts trigger click, renders 18-column matrix, suppor
   const hostEl = h.elementsById.get('agy-periodic-models-host');
   assert.ok(hostEl && hostEl.hidden === false);
   assert.match(hostEl.innerHTML, /agy-periodic-matrix-modal/);
-  assert.match(hostEl.innerHTML, /256K \/ 1M \(26%\)/);
-  assert.match(hostEl.innerHTML, /max="1000"/);
-  assert.match(hostEl.innerHTML, /data-pm-preset="768000"/);
+  // Neon reports a 786,432 ceiling here: readout, slider and presets all follow it instead of a built-in 1M.
+  assert.match(hostEl.innerHTML, /256K \/ 786K \(33%\)/);
+  assert.match(hostEl.innerHTML, /max="786"/);
+  assert.match(hostEl.innerHTML, /data-pm-preset="384000"/);
+  assert.doesNotMatch(hostEl.innerHTML, /data-pm-preset="768000"/);
   assert.match(hostEl.innerHTML, /Claude Opus 5\.5/);
 
   // Selecting Carbon + clicking apply commits to Antigravity Fiber
@@ -460,10 +460,11 @@ const turn = (stepIndexEnd = 4, usedTokens = 300000) => ({
   contextWindow: { usedTokens }, turns: [{ turnNumber: 1, stepIndexEnd }]
 });
 
-test('non-Neon windows use the reported size when converting percentages', () => {
-  assert.equal(parseAutoCompactInput('50%', knownPeriodicContextWindowTokens('Claude Sonnet', 200000)), 100000);
-  assert.equal(knownPeriodicContextWindowTokens('Gemini 4 Carbon', 524288), 524288);
-  assert.equal(knownPeriodicContextWindowTokens('Gemini 4 Neon (High)', 786432), 1000000);
+test('every model uses the ceiling the client reports, Neon included', () => {
+  assert.equal(parseAutoCompactInput('50%', knownPeriodicContextWindowTokens(200000)), 100000);
+  assert.equal(knownPeriodicContextWindowTokens(524288), 524288);
+  // Neon reports a 512,000 ceiling: the picker must not swap in 1M, or it disagrees with the ring.
+  assert.equal(knownPeriodicContextWindowTokens(512000), 512000);
 });
 
 test('prefetch never compacts another conversation, visible split panes still work', async () => {

@@ -710,3 +710,16 @@ test('Swarm uses the same locale on first attach and subsequent sync, including 
     await page.dispose();
   }
 });
+
+test('Antigravity 2.38-2.42 strings read in Chinese',()=>{
+ const document={nodeType:9,createTreeWalker:()=>({nextNode:()=>null}),querySelectorAll:()=>[]};
+ const context=vm.createContext({document,NodeFilter:{SHOW_TEXT:4},MutationObserver:class{observe(){} disconnect(){}}});
+ vm.runInContext(readFileSync('plugins/i18n/native-i18n.js','utf8'),context);const t=context.__agyI18n.t;
+ for(const[en,zh]of[['Needs review','待审查'],['Show tool arguments','显示工具参数'],['Hide name and email','隐藏姓名和邮箱'],
+  ['Fork in Current Folder','在当前文件夹中分支'],['Fork in New Git Worktree','在新的 Git 工作树中分支'],['Forked from','分支自'],
+  ['Forked from Fix the login bug','分支自 Fix the login bug'],['Same conversation each run','每次运行沿用同一会话'],
+  ['Mute Tab','静音标签页'],['Unmute tab','取消标签页静音'],
+  ['Neon that may offload routine steps to Helium. Same Neon-level quality, fewer tokens used.','由 Neon 规划并将常规步骤分流给 Helium 执行，保持同等质量同时减少 Token 消耗。']])
+  assert.equal(t(en,'zh-CN'),zh,en);
+ assert.equal(t('Gemini Helium','zh-CN'),'Gemini Helium');
+});

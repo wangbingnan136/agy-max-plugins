@@ -260,10 +260,11 @@ export function elementBySymbol(sym) {
   return ELEMENT_LOOKUP.bySym.get(String(sym || '').trim().toLowerCase()) || null;
 }
 
-export function knownPeriodicContextWindowTokens(label, reportedMaxTokens = 0) {
+// The client reports each model's auto-compaction ceiling, not its raw capacity. The picker uses that
+// same number as the composer ring, so both show one percentage and no preset sits above the ceiling.
+export function knownPeriodicContextWindowTokens(reportedMaxTokens = 0) {
   const reported = Number.isFinite(reportedMaxTokens) && reportedMaxTokens > 0 ? Math.round(reportedMaxTokens) : 0;
-  // Keep the picker’s 1M minimum for Gemini 4 Neon only.
-  return normalizeModelFamilyKey(label) === 'gemini-4-neon' ? Math.max(1000000, reported) : reported || 1000000;
+  return reported || 1000000;
 }
 
 export function formatAutoCompactK(tok) {
@@ -414,7 +415,7 @@ export function buildPeriodicModelCatalog(modelOptions = [], orchPlanners = []) 
     const item = {
       ...entry,
       orderedEfforts,
-      maxTokens: knownPeriodicContextWindowTokens(entry.label)
+      maxTokens: knownPeriodicContextWindowTokens()
     };
     byFamily.set(entry.familyKey, item);
     if (entry.kind === 'element') elements.push(item);

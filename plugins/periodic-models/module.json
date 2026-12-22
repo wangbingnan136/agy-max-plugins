@@ -1,6 +1,6 @@
 {
   "id": "periodic-models",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "coreApi": 4,
   "order": 45,
   "defaultInstalled": false,
