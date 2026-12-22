@@ -656,7 +656,9 @@ test('sent message pipeline filters duplicate images, renders inline chips, and 
     miniReact.createElement(ctx.symBxc, { media: step.media }),
     miniReact.createElement(ctx.symWwc, { items: step.items })
   );
-  const fakeDJ = props => { lightboxProps = props; return miniReact.createElement('div', { 'data-testid': 'native-dj-lightbox' }); };
+  // Shaped like the Antigravity 2.42 viewer: it reads caption.title and throws on a plain string.
+  const fakeDJ = props => { lightboxProps = props; props.caption?.title.trim(); return miniReact.createElement('div', { 'data-testid': 'native-dj-lightbox' }); };
+  const legacyDJ = props => { lightboxProps = props; return miniReact.createElement('div', { 'data-testid': 'native-dj-lightbox' }, props.caption); };
 
   const ctx = createHarness({
     React: miniReact,
@@ -722,7 +724,7 @@ test('sent message pipeline filters duplicate images, renders inline chips, and 
   assert.ok(lightboxProps);
   assert.equal(lightboxProps.isOpen, true);
   assert.equal(lightboxProps.media, img2);
-  assert.equal(lightboxProps.caption, '图片 2');
+  assert.deepEqual({ ...lightboxProps.caption }, { title: '图片 2', description: '' });
   assert.equal(lightboxProps.src, 'https://local/media_2.png');
   assert.equal(typeof lightboxProps.onPrevious, 'function');
   assert.equal(typeof lightboxProps.onNext, 'function');
@@ -730,11 +732,16 @@ test('sent message pipeline filters duplicate images, renders inline chips, and 
   // Navigating previous switches to Image 1
   lightboxProps.onPrevious();
   assert.equal(lightboxProps.media, img1);
-  assert.equal(lightboxProps.caption, '图片 1');
+  assert.deepEqual({ ...lightboxProps.caption }, { title: '图片 1', description: '' });
 
   // Closing hides lightbox
   lightboxProps.onClose();
   assert.equal(lightboxProps, null);
+
+  // Clients before 2.42 render the caption as text, so they still get the plain string.
+  ctx.__agyNativeBindings.mediaLightbox = legacyDJ;
+  findNodes(tree, n => n.props?.['data-testid'] === 'agy-inline-image-chip')[0].props.onClick({ preventDefault() {}, stopPropagation() {} });
+  assert.equal(lightboxProps.caption, '图片 1');
 });
 
 test('multi-image paste on new chat keeps all images and exact current-turn mapping when clearInput + optimistic bubble run before send', () => {

@@ -9,6 +9,8 @@
     return legacy ? (method, ...args) => request(method.replace(/^colab\./, 'colabGpu.'), ...args) : request;
   }
 
+  // The Colab account follows Antigravity's Hide name and email switch (core kit.privacy); older cores never hide.
+  const hideIdentity = value => globalThis.__agyNativeAdapter?.kit?.privacy?.mask?.(value) ?? value;
   const formatCu = value => Math.max(0, Math.round(Number(value) || 0)).toLocaleString();
   const formatBytes = bytes => {
     const n = Number(bytes);
@@ -285,7 +287,7 @@
       account = h('div', { className: 'agy-colab-banner agy-ssh-acct', 'data-testid': 'agy-colab-account' },
         colabMark(22),
         h('div', { style: { flex: 1, minWidth: 0 } },
-          h('b', null, status.email ? uiText(`Colab 算力账号：${status.email}`, `Colab compute: ${status.email}`) : uiText('已登录 Colab 算力账号', 'Signed in to Colab')),
+          h('b', null, status.email ? uiText(`Colab 算力账号：${hideIdentity(status.email)}`, `Colab compute: ${hideIdentity(status.email)}`) : uiText('已登录 Colab 算力账号', 'Signed in to Colab')),
           h('div', { className: 'agy-colab-sub agy-ssh-hint', style: { marginTop: 3 } }, uiText(
             `剩 ${formatCu(status.balance)} CU，当前消耗 ${Number(status.ratePerHour || 0).toFixed(2)} CU/小时（仅用于开 GPU，独立于 Antigravity / Drive）`,
             `${formatCu(status.balance)} CU left, ${Number(status.ratePerHour || 0).toFixed(2)}/h (compute only; decoupled from Antigravity & Drive)`
@@ -619,7 +621,7 @@
       [uiText('已运行', 'Uptime'), runtime.running && runtime.startedAt ? formatDuration(Date.now() - runtime.startedAt, uiText) : '—'],
       ['Drive', driveDesc],
       [uiText('Colab 算力', 'Colab compute'), usage
-        ? uiText(`${usage.email ? `${usage.email} · ` : ''}剩 ${formatCu(usage.balance)} CU`, `${usage.email ? `${usage.email} · ` : ''}${formatCu(usage.balance)} CU left`)
+        ? uiText(`${usage.email ? `${hideIdentity(usage.email)} · ` : ''}剩 ${formatCu(usage.balance)} CU`, `${usage.email ? `${hideIdentity(usage.email)} · ` : ''}${formatCu(usage.balance)} CU left`)
         : '—'],
       [uiText('Antigravity', 'Antigravity'), runtime.keepSignIn ? uiText('独立账号（关机存钥匙串）', 'Decoupled (saved in Keychain)') : uiText('独立账号（手动登录）', 'Decoupled (manual sign-in)')]
     ];
@@ -908,7 +910,7 @@
           h('div', { className: 'agy-colab-tri-val' },
             status?.supported === false ? uiText('仅支持 macOS', 'macOS only')
               : usage && Number.isFinite(usage.balance)
-                ? (usage.email || uiText('已登录 Colab', 'Signed in'))
+                ? (hideIdentity(usage.email) || uiText('已登录 Colab', 'Signed in'))
                 : status && !status.signedIn ? uiText('未登录', 'Not signed in') : uiText('检查中…', 'Checking…')),
           h('div', { className: 'agy-colab-sub' },
             usage && Number.isFinite(usage.balance)

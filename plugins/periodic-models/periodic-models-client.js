@@ -875,10 +875,11 @@
       };
 
       if (!selectedEffort || (selectedItem.orderedEfforts.length && !selectedItem.orderedEfforts.includes(selectedEffort))) {
-        const parsedCur = H.parsePeriodicModelLabel(currentLabel);
-        selectedEffort = (parsedCur.effort && selectedItem.orderedEfforts.includes(parsedCur.effort))
-          ? parsedCur.effort
-          : (selectedItem.orderedEfforts.includes('high') ? 'high' : (selectedItem.orderedEfforts[0] || ''));
+        let serverDefault = '';
+        try {
+          serverDefault = H.serverDefaultEffort(adapter?.store?.()?.getState?.()?.userStatus?.cascadeModelConfigData?.groupedModels, selectedItem.defaultOption?.modelId);
+        } catch {}
+        selectedEffort = H.resolvePeriodicDefaultEffort(selectedItem.orderedEfforts, H.parsePeriodicModelLabel(currentLabel).effort, serverDefault);
       }
 
       const cid = activeSelector?.conversationId || currentId?.() || '';

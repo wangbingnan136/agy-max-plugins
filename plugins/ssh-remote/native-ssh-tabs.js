@@ -53,6 +53,9 @@
       return { serverNeeds, maxNeeds, maxDisabled, scope, localMax };
     };
     const maskEmail = email => String(email || '').replace(/^(.{1,3})[^@]*(@.*)$/, '$1•••$2');
+    // The always-visible server list follows Antigravity's Hide name and email switch (core kit.privacy); older cores never hide.
+    // shortcut: cards and dialogs opened from a row still spell the server name, mask them too if recordings show them.
+    const hideIdentity = value => globalThis.__agyNativeAdapter?.kit?.privacy?.mask?.(value) ?? value;
     // Account / sign-in first: models follow the signed-in account, so it explains more than an old server.
     // Colab hosts deliberately allow an independent Antigravity account decoupled from both local Antigravity and Colab compute accounts.
     const tabIssue = tab => {
@@ -1464,7 +1467,7 @@
         const [, zh, en] = SERVER_STATUS[check.status] || SERVER_STATUS.error;
         return [h('span', { key: 's' }, uiText(`${zh}（${ago(ageSec)}检测）`, `${en} (checked ${ago(ageSec)})`))];
       }
-      return [h('span', { key: 's' }, row.detail || uiText('未连接', 'Not connected'))];
+      return [h('span', { key: 's' }, row.detail ? hideIdentity(row.detail) : uiText('未连接', 'Not connected'))];
     }
 
     function ServerRow({ row, index, curHost, inSwitcher = false, highlighted = false, onPick }) {
@@ -1486,7 +1489,7 @@
         'data-off': off ? '' : undefined,
         'data-hi': highlighted ? '' : undefined,
         'aria-current': current ? 'true' : undefined,
-        title: row.local ? [uiText('本机窗口', 'Local window'), maskEmail(data.localEmail)].filter(Boolean).join('\n') : [row.host, row.detail].filter(Boolean).join('\n'),
+        title: row.local ? [uiText('本机窗口', 'Local window'), maskEmail(data.localEmail)].filter(Boolean).join('\n') : [row.host, row.detail].filter(Boolean).map(hideIdentity).join('\n'),
         onClick: pick,
         onKeyDown: ev => { if (ev.target === ev.currentTarget && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); pick(); } },
         onAuxClick: ev => {
@@ -1501,7 +1504,7 @@
           busy ? h('span', { className: 'agy-ssh-tab-spinner' }) : h('span', { className: 'agy-ssh-tab-dot', 'data-state': row.local || row.open ? 'open' : failed ? 'failed' : 'closed' })),
         h('span', { className: 'agy-ssh-row-txt' },
           h('span', { className: 'agy-ssh-row-name' },
-            h('span', null, row.local ? uiText('本机', 'Local') : row.host),
+            h('span', null, row.local ? uiText('本机', 'Local') : hideIdentity(row.host)),
             row.pinned && h('span', { className: 'agy-ssh-tab-pin', title: uiText('已固定', 'Pinned') }, svg(ICON.pin, 11, 2)),
             !row.local && !inSwitcher && issueBadge(row),
             !inSwitcher && row.colab && row.open && data.colabUsage && colabUi() && h('button', {
@@ -1519,7 +1522,7 @@
           !inSwitcher && !row.local && h('button', {
             type: 'button',
             className: 'agy-ssh-icon-btn',
-            'aria-label': uiText(`${row.host} 的更多操作`, `More for ${row.host}`),
+            'aria-label': uiText(`${hideIdentity(row.host)} 的更多操作`, `More for ${hideIdentity(row.host)}`),
             'aria-expanded': String(contextMenu?.tab?.host === row.host),
             onClick: ev => {
               ev.stopPropagation();

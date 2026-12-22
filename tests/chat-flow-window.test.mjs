@@ -105,7 +105,7 @@ test('native-ui gates sidebar copy-markdown on chat-flow, wires ToastBridge with
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   }
 
-  function createHarness({ modules, focused = false, hostClipboardReply = { ok: true }, webClipboardImpl = null, execCopyResult = false }) {
+  function createHarness({ modules, focused = false, hostClipboardReply = { ok: true }, webClipboardImpl = null, execCopyResult = false, nativeFork = false }) {
     const head = new FakeEl('head');
     const body = new FakeEl('body');
     head.isConnected = true;
@@ -156,7 +156,7 @@ test('native-ui gates sidebar copy-markdown on chat-flow, wires ToastBridge with
     const rpcCalls = [];
     const mountedKinds = [];
     const reactEffects = [];
-    const baseMenu = () => [{ id: 'copy', label: 'Copy', items: [{ id: 'copy-id', label: 'Copy ID' }] }];
+    const baseMenu = () => [{ id: 'copy', label: 'Copy', items: [{ id: 'copy-id', label: 'Copy ID' }] }, ...(nativeFork ? [{ id: 'fork', label: 'Fork', items: [] }] : [])];
 
     const context = vm.createContext({
       document,
@@ -262,6 +262,12 @@ test('native-ui gates sidebar copy-markdown on chat-flow, wires ToastBridge with
     const copySub = items.find(i => i.id === 'copy');
     const mdItem = copySub.items.find(sub => sub.id === 'agy-copy-session-md');
     assert.ok(mdItem, 'copy-session-md should appear when chat-flow is active');
+    assert.ok(items.some(i => i.id === 'agy-native-fork'), 'a client without its own Fork entry gets ours');
+    // Antigravity 2.39+ lists its own Fork entry: ours must not appear next to it.
+    const withNative = createHarness({ modules: ['chat-flow'], nativeFork: true });
+    const forkIds = withNative.context.lHc('conv-hist', {}).map(i => i.id).filter(id => /fork/.test(id));
+    assert.equal(forkIds.join(','), 'fork');
+    withNative.context.__agyPowertools.dispose();
     mdItem.onClick();
     await new Promise(r => setTimeout(r, 30));
     const clipReq = h.rpcCalls.find(c => c.method === 'clipboard.write');

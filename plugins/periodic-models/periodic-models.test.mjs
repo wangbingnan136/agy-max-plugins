@@ -10,6 +10,8 @@ import {
   parseAutoCompactInput,
   formatAutoCompactK,
   knownPeriodicContextWindowTokens,
+  resolvePeriodicDefaultEffort,
+  serverDefaultEffort,
   resolveModelAutoCompactThreshold,
   buildPeriodicModelCatalog
 } from './lib/elements.mjs';
@@ -710,4 +712,21 @@ test('model search highlights external and orchestrator choices as well as eleme
     assert.deepEqual(pills.map(p => p.dataset.dim), [String(value === 'Carbon'),String(value === 'Opus')]);
   }
   ctrl.dispose();
+});
+
+test('a family opens with the effort in use, then the server default, then High', () => {
+  const all = ['low', 'medium', 'high', 'xhigh'];
+  assert.equal(resolvePeriodicDefaultEffort(all, 'xhigh', 'medium'), 'xhigh', 'the effort in use carries over');
+  assert.equal(resolvePeriodicDefaultEffort(['low', 'medium', 'high'], 'xhigh', 'medium'), 'medium', 'the server default replaces an effort the family lacks');
+  assert.equal(resolvePeriodicDefaultEffort(['low', 'medium', 'high'], 'xhigh', ''), 'high');
+  assert.equal(resolvePeriodicDefaultEffort(['low', 'medium'], '', 'xhigh'), 'low', 'an unsupported default falls through');
+  assert.equal(resolvePeriodicDefaultEffort([], 'high', 'high'), '');
+});
+
+test('the server default comes from the longest matching group', () => {
+  const groups = { 'gemini-3-flash': { defaultThinkingSuffix: 'HIGH' }, 'gemini-3-flash-lite': { defaultThinkingSuffix: 'low' } };
+  assert.equal(serverDefaultEffort(groups, 'gemini-3-flash-lite-medium'), 'low');
+  assert.equal(serverDefaultEffort(groups, 'gemini-3-flash-medium'), 'high');
+  assert.equal(serverDefaultEffort(groups, 'gemini-3-flashy'), '');
+  assert.equal(serverDefaultEffort(undefined, undefined), '');
 });

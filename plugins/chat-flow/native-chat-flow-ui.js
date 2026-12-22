@@ -912,7 +912,8 @@
       if (!id) return items;
       let result = chatTree?.extendConversationMenu?.(id, menuOptions, items) || items;
       const extra = [];
-      if (options.responseBranch && !menuOptions.isArchived && !result.some(item => item?.id === 'agy-native-fork')) {
+      // Antigravity 2.39+ has its own Fork entry (id "fork") in this menu, with more targets than ours; ours stays for older clients.
+      if (options.responseBranch && !menuOptions.isArchived && !result.some(item => item?.id === 'agy-native-fork' || item?.id === 'fork')) {
         extra.push({ id: 'agy-native-fork', label: t('分支会话'), icon: h(dq, { name: 'fork_left', size: 16, className: 'shrink-0 text-secondary-foreground' }), testId: 'agy-fork-session-menu-item', onClick: () => { void branchAndNavigate(id); } });
       }
       if (options.copySessionMarkdown && !result.some(item => item?.id === 'agy-copy-session-md')) {
