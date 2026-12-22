@@ -875,13 +875,9 @@
       };
 
       if (!selectedEffort || (selectedItem.orderedEfforts.length && !selectedItem.orderedEfforts.includes(selectedEffort))) {
-        // The server may name a default effort per family: groupedModels['gemini-4-neon'].defaultThinkingSuffix.
         let serverDefault = '';
         try {
-          const groups = adapter?.store?.()?.getState?.()?.userStatus?.cascadeModelConfigData?.groupedModels || {};
-          const modelId = String(selectedItem.defaultOption?.modelId || '');
-          const groupKey = Object.keys(groups).find(key => modelId === key || modelId.startsWith(`${key}-`));
-          serverDefault = String(groups[groupKey]?.defaultThinkingSuffix || '').toLowerCase();
+          serverDefault = H.serverDefaultEffort(adapter?.store?.()?.getState?.()?.userStatus?.cascadeModelConfigData?.groupedModels, selectedItem.defaultOption?.modelId);
         } catch {}
         selectedEffort = H.resolvePeriodicDefaultEffort(selectedItem.orderedEfforts, H.parsePeriodicModelLabel(currentLabel).effort, serverDefault);
       }

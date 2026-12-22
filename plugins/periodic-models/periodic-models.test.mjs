@@ -11,6 +11,7 @@ import {
   formatAutoCompactK,
   knownPeriodicContextWindowTokens,
   resolvePeriodicDefaultEffort,
+  serverDefaultEffort,
   resolveModelAutoCompactThreshold,
   buildPeriodicModelCatalog
 } from './lib/elements.mjs';
@@ -720,4 +721,12 @@ test('a family opens with the effort in use, then the server default, then High'
   assert.equal(resolvePeriodicDefaultEffort(['low', 'medium', 'high'], 'xhigh', ''), 'high');
   assert.equal(resolvePeriodicDefaultEffort(['low', 'medium'], '', 'xhigh'), 'low', 'an unsupported default falls through');
   assert.equal(resolvePeriodicDefaultEffort([], 'high', 'high'), '');
+});
+
+test('the server default comes from the longest matching group', () => {
+  const groups = { 'gemini-3-flash': { defaultThinkingSuffix: 'HIGH' }, 'gemini-3-flash-lite': { defaultThinkingSuffix: 'low' } };
+  assert.equal(serverDefaultEffort(groups, 'gemini-3-flash-lite-medium'), 'low');
+  assert.equal(serverDefaultEffort(groups, 'gemini-3-flash-medium'), 'high');
+  assert.equal(serverDefaultEffort(groups, 'gemini-3-flashy'), '');
+  assert.equal(serverDefaultEffort(undefined, undefined), '');
 });

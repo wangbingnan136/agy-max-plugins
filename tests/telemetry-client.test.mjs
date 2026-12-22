@@ -638,6 +638,36 @@ test('telemetry hot update with the older chat route supplements zero-cost repli
   assert.match(JSON.stringify(stats), /0\.40/);
 });
 
+test('a Remote Control snapshot is sent again until the core has answered for it', async t => {
+  const h = harness();
+  Object.assign(h.context.__agyDashboard, await import('../plugins/telemetry/lib/cache.mjs'));
+  const cid = 'rc~inst123~550e8400';
+  const settings = { ...h.context.__agyInitialSettings, speedStats: true };
+  const turn = { id: 'one', model: 'Gemini 4 Carbon', timestampMs: Date.now() - 1000, inputTokens: 100000 };
+  h.context.location.pathname = `/c/${cid}`;
+  Object.assign(h.context.__agyNativeAdapter, {
+    composerCascadeId: () => cid,
+    fetchRemoteTrajectory: async () => ({ rev: 7, data: { conversationId: cid } })
+  });
+  const sent = [];
+  h.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    let reply = {};
+    if (req.method === 'settings.get') reply = settings;
+    if (req.method === 'state') reply = { conversationId: cid, contextWindow: { categories: [] }, telemetry: {}, requests: [turn], turns: [], costUsd: 0 };
+    if (req.method === 'telemetry.state') {
+      sent.push(req.payload.remoteTrajectory?.rev ?? null);
+      reply = sent.length === 1 ? { error: 'timeout' } : { conversationId: cid, costUsd: 0.40, modelCacheTtls: {}, cacheDropRates: [] };
+    }
+    queueMicrotask(() => h.context.__agyPowertoolsReceive?.(req.id, reply));
+  };
+  for (const source of [busSource, telemetryClientSource, nativeUiSource]) vm.runInContext(source, h.context);
+  t.after(() => h.context.__agyPowertools.dispose());
+  await new Promise(resolve => setImmediate(resolve));
+  for (let i = 0; i < 2; i++) { h.intervalFn(); await new Promise(resolve => setImmediate(resolve)); }
+  assert.deepEqual(sent, [7, 7, null]);
+});
+
 for (const switchAccount of [false, true]) {
   test('late quota replies cannot overwrite a newer refresh' + (switchAccount ? ' after switching accounts' : ''), async t => {
     const { context } = harness();

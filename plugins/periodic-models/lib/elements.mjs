@@ -267,6 +267,13 @@ export function knownPeriodicContextWindowTokens(reportedMaxTokens = 0) {
   return reported || 1000000;
 }
 
+// groupedModels['gemini-4-neon'].defaultThinkingSuffix; the longest matching key wins, so "x-lite" is not read as "x".
+export function serverDefaultEffort(groupedModels, modelId) {
+  const id = String(modelId || '');
+  const key = Object.keys(groupedModels || {}).filter(k => id === k || id.startsWith(`${k}-`)).sort((a, b) => b.length - a.length)[0];
+  return String(groupedModels?.[key]?.defaultThinkingSuffix || '').toLowerCase();
+}
+
 // The effort a family opens with: the one in use if the family has it, else the server's default for that family, else High.
 export function resolvePeriodicDefaultEffort(orderedEfforts = [], currentEffort = '', serverDefault = '') {
   for (const effort of [currentEffort, serverDefault, 'high']) if (effort && orderedEfforts.includes(effort)) return effort;
@@ -444,6 +451,7 @@ export const __periodicModelsHelpers = Object.freeze({
   matchPeriodicElement,
   elementBySymbol,
   knownPeriodicContextWindowTokens,
+  serverDefaultEffort,
   resolvePeriodicDefaultEffort,
   formatAutoCompactK,
   parseAutoCompactInput,

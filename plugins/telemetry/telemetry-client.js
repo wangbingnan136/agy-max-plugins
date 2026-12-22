@@ -66,7 +66,6 @@
     const attachRemoteTrajectoryIfChanged = (cid, snap) => {
       if (!cid || !snap?.data) return {};
       if (lastSentRcRev.get(cid) === snap.rev) return {};
-      rememberSentRcRev(cid, snap.rev);
       return { remoteTrajectory: { rev: snap.rev, data: snap.data } };
     };
     const fetchRemoteTrajectory = cid => {
@@ -2597,6 +2596,8 @@
       if (legacyMetrics.size > 8) legacyMetrics.delete(legacyMetrics.keys().next().value);
       const sendMetrics = rcExtra => request('telemetry.state', { conversationId: cid, compactWire: true, metricsOnly: true, ifStamp: prev?.value?._stamp, ...rcExtra })
         .then(reply => {
+          // Only a healthy reply proves the core has the snapshot; after a failed one it is sent again.
+          if (reply && !reply._degraded && !disposed) rememberSentRcRev(cid, rcExtra.remoteTrajectory?.rev);
           if (disposed || legacyMetrics.get(cid) !== entry) return;
           const value = reply?.unchanged ? prev?.value : reply;
           if (value?.conversationId !== cid || !value.modelCacheTtls || value._degraded) { legacyMetrics.delete(cid); return; }
