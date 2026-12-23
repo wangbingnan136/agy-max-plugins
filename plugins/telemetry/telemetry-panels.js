@@ -14,6 +14,81 @@
     const hide = value => env.adapter?.kit?.privacy?.mask?.(value) ?? value;
     const identityHidden = () => Boolean(env.adapter?.kit?.privacy?.hidden?.());
 
+// native-host wraps clientHelpers (lib/cache.mjs) in an IIFE and only exposes a fixed subset on D (__agyDashboard).
+// Provide local fallbacks matching lib/cache.mjs so ModelsAndPricingSection and Pricing work on all core versions.
+function localModelKey(label){return String(label||'').toLowerCase().replace(/\([^)]*\)/g,'').trim().replace(/\s+/g,'-').replace(/(claude-(?:opus|sonnet|haiku|fable)-\d+)\.(\d+)/,'$1-$2');}
+function localPricingKey(request){
+  const raw=String(request?.model||'').trim();
+  if(/^(?:gemini[\s-]*)?nano[\s-]*banana[\s-]*3(?:\b|[-_])/i.test(raw))return 'gemini-nano-banana-3';
+  if(/^(?:gemini[\s-]*)?nano[\s-]*banana[\s-]*2[.-]1(?:\b|[-_])/i.test(raw))return 'gemini-nano-banana-2.1';
+  if(/^(?:gemini[\s-]*)?nano[\s-]*banana[\s-]*2[\s-]*lite(?:\b|[-_])/i.test(raw))return 'gemini-3.1-flash-lite-image';
+  if(/^(?:gemini[\s-]*)?nano[\s-]*banana[\s-]*2(?:\b|[-_])/i.test(raw))return 'gemini-3.1-flash-image';
+  if(/^(?:gemini[\s-]*)?nano[\s-]*banana[\s-]*pro(?:\b|[-_])/i.test(raw))return 'gemini-3-pro-image';
+  if(/^(?:gemini[\s-]*)?nano[\s-]*banana(?:\b|[-_])/i.test(raw))return 'gemini-2.5-flash-image';
+  if(/^gemini-flash-worker-agy$/i.test(raw))return 'gemini-4-hydrogen';
+  if(/^gemini-(?:4-)?neon-worker-agy$/i.test(raw))return 'gemini-4-neon';
+  if(/^gemini-pro-(?:default|agent|b)$/i.test(raw))return 'gemini-3.1-pro';
+  if(/^gemini-3-flash-(?:[abd]|agent)$/i.test(raw))return 'gemini-3.5-flash';
+  if(/^gemini-3-flash-c$/i.test(raw))return 'gemini-3-flash';
+  if(/^gemini-3\.8-flash-n$/i.test(raw))return 'gemini-3.8-flash';
+  if(/^gemini-3\.7-flash-safety-le$/i.test(raw))return 'gemini-3.7-flash';
+  if(/orchestrator/i.test(raw)){
+    if(request?.role==='execution'&&/^orchestrator\b/i.test(raw))return 'gemini-4-hydrogen';
+    const claude=raw.match(/(?:claude[\s-]*)?(opus|sonnet|haiku|fable)[\s-]*(\d+)(?:[.-](\d+))?/i);
+    if(claude)return `claude-${claude[1].toLowerCase()}-${claude[2]}${claude[3]?`-${claude[3]}`:''}`;
+    const gFlash=raw.match(/gemini[\s-]*(\d+(?:\.\d+)?)[\s-]*flash/i);
+    if(gFlash)return `gemini-${gFlash[1]}-flash`;
+    if(/helium/i.test(raw))return 'gemini-helium';
+    if(/helix/i.test(raw))return 'gemini-4-helix';
+    if(/hydrogen/i.test(raw))return 'gemini-4-hydrogen';
+    if(/neon/i.test(raw))return 'gemini-4-neon';
+    if(/argon/i.test(raw))return 'gemini-4-argon';
+    if(/carbon/i.test(raw))return 'gemini-4-carbon';
+    const leftover=raw.replace(/^orchestrator\b/i,'').replace(/\((?:low|medium|high|xhigh|extra\s+high|max|minimal|thinking)\)/gi,' ').replace(/\b(?:low|medium|high|xhigh|max|minimal|thinking)\b/gi,' ').replace(/[\s()_-]+/g,' ').trim();
+    if(leftover)return localModelKey(raw);
+    if(request?.role==='execution')return 'gemini-4-hydrogen';
+    return 'gemini-4-carbon';
+  }
+  const flashLow=raw.match(/^gemini[\s-]*(3\.[678])[\s-]*flash[\s-]*(?:\(\s*low\s*\)|-low)$/i);
+  if(flashLow)return `gemini-${flashLow[1]}-flash-low`;
+  if(/^gemini[\s-]*3\.5[\s-]*flash[\s-]*(?:\(\s*extra[\s-]*low\s*\)|-extra-low)$/i.test(raw))return 'gemini-3.5-flash-extra-low';
+  const bareClaude=raw.match(/^(opus|sonnet|haiku|fable)[\s-]+(\d+)(?:[.-](\d+))?(?:\b|\s|\()/i);
+  if(bareClaude)return `claude-${bareClaude[1].toLowerCase()}-${bareClaude[2]}${bareClaude[3]?`-${bareClaude[3]}`:''}`;
+  const codename=raw.match(/^gemini-(hydrogen|neon|helix)(?=-|$)/i);
+  if(codename)return `gemini-4-${codename[1].toLowerCase()}`;
+  return localModelKey(raw);
+}
+function localGeminiPriceAlias(key){
+  const hit=/^gemini-(4-)?(carbon|argon|neon|hydrogen|helix|helium)(?=-|$)/.exec(key);
+  if(!hit)return '';
+  return hit[1]?key.replace('gemini-4-','gemini-'):key.replace('gemini-','gemini-4-');
+}
+const findTelemetryRate = typeof D?.findTelemetryRate === 'function' ? D.findTelemetryRate : (request, rates) => {
+  if(!request||!Array.isArray(rates)||!rates.length)return null;
+  const key=localPricingKey(request);
+  if(!key)return null;
+  const match=target=>{
+    let rate=rates.find(r=>r&&target===r.model);
+    if(!rate){
+      let bestLen=-1;
+      for(const r of rates){
+        if(r&&typeof r.model==='string'&&target.startsWith(r.model+'-')&&r.model.length>bestLen){
+          rate=r;
+          bestLen=r.model.length;
+        }
+      }
+    }
+    return rate||null;
+  };
+  return match(key)||match(localGeminiPriceAlias(key))||null;
+};
+const activeTelemetryRate = typeof D?.activeTelemetryRate === 'function' ? D.activeTelemetryRate : (request, rates) => {
+  const rate=findTelemetryRate(request,rates);
+  if(!rate)return null;
+  const date=Number.isFinite(request.timestampMs)?new Date(request.timestampMs).toISOString().slice(0,10):new Date().toISOString().slice(0,10);
+  return rate.until&&date>=rate.until?rate.next:rate;
+};
+
 function formatStepDur(ms){if(!Number.isFinite(ms)||ms<0)return '';if(ms<1000)return `${(Math.max(100,Math.round(ms/100)*100)/1000).toFixed(1)}s`;if(ms<60000)return `${(ms/1000).toFixed(1)}s`;return `${Math.floor(ms/60000)}m ${Math.floor(ms%60000/1000)}s`;}
 function formatClock(ms){if(!Number.isFinite(ms)||ms<0)return '';return `${Math.floor(ms/60000)}:${String(Math.floor(ms%60000/1000)).padStart(2,'0')}`;}
 function ProgressRing({percent,status,warning=false}){const value=percent??0,stroke=status==='error'?'var(--error)':warning?'var(--warning)':status==='complete'?'var(--success)':'var(--primary)';return h('div',{style:{width:44,height:44,position:'relative',flexShrink:0},role:percent==null?'img':'progressbar','aria-label':t('任务进度'),'aria-valuenow':percent??undefined,'aria-valuemin':percent==null?undefined:0,'aria-valuemax':percent==null?undefined:100},h('svg',{width:44,height:44,viewBox:'0 0 44 44','aria-hidden':true},h('circle',{cx:22,cy:22,r:18,fill:'none',stroke:'var(--secondary)',strokeWidth:3}),h('circle',{cx:22,cy:22,r:18,fill:'none',stroke,strokeWidth:3,strokeLinecap:'round',strokeDasharray:113.1,strokeDashoffset:113.1*(1-value/100),transform:'rotate(-90 22 22)'})),h('div',{style:{position:'absolute',inset:0,display:'flex',alignItems:'center',justifyContent:'center',fontSize:11,fontVariantNumeric:'tabular-nums',color:warning?'var(--warning)':undefined}},percent==null?icon(status==='running'?'progress_activity':status==='error'?'error':status==='complete'?'check':'auto_awesome',19,{className:status==='running'?'animate-spin':''}):`${percent}%`));}
