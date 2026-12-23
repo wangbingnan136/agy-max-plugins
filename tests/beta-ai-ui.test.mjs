@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { DEFAULT_SETTINGS } from '@agy-max/core-src/lib/settings.mjs';
-import { evaluateCacheKeepAliveState } from '../plugins/telemetry/lib/cache.mjs';
+import { cacheObservation, evaluateCacheKeepAliveState } from '../plugins/telemetry/lib/cache.mjs';
 import { modelIdentity } from '@agy-max/core-src/lib/dashboard.mjs';
 import { PLUGIN_SETTINGS as TELEMETRY_SETTINGS } from '../plugins/telemetry/settings.mjs';
 import { PLUGIN_SETTINGS as CHAT_FLOW_SETTINGS } from '../plugins/chat-flow/settings.mjs';
@@ -110,8 +110,6 @@ test('Settings & Page persist tab memory in localStorage, drop the retired AI As
     k0: SimpleWrap, Sy: SimpleWrap,
     kT: SimpleWrap, lT: SimpleWrap, mT: SimpleWrap, nT: SimpleWrap
   });
-  // Load the same client helper which native-host injects before the panels.
-  vm.runInContext(readFileSync(new URL('../plugins/telemetry/lib/cache.mjs', import.meta.url), 'utf8').replace(/^export /gm, ''), panelCtx);
   vm.runInContext(busSource, panelCtx);
   vm.runInContext(chatFlowSettingsSource, panelCtx);
   panelCtx.__agyModuleBus.setActiveIds(REGISTRY_MODULES.map(m => m.id));
@@ -152,7 +150,7 @@ test('Settings & Page persist tab memory in localStorage, drop the retired AI As
   });
 
   // Tiers billed at their own price (Flash Low) get their own price row instead of the High price
-  panelCtx.__agyDashboard = { modelIdentity };
+  panelCtx.__agyDashboard = { modelIdentity, cacheObservation };
   const pricingPanels = panelCtx.__agyPanels({
     t: s => s, version: '1.4.3', defaults: curOpts, hasModule: () => true, options: () => curOpts,
     capabilities: () => ({ models: [{ modelId: 'Gemini 3.8 Flash (High)' }] }), dashboard: () => null, subscribe: () => () => {}, revision: () => 1

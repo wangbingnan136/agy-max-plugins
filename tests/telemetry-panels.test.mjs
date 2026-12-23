@@ -2,13 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+import { nativeSource } from '@agy-max/core-src/lib/native-host.mjs';
 import { coreUrl } from '../scripts/core-path.mjs';
 
 const busSource = readFileSync(coreUrl('packages/core/client-bus.js'), 'utf8');
 const panelsSource = readFileSync(coreUrl('lib/native-panels.js'), 'utf8');
 const telemetrySource = readFileSync(new URL('../plugins/telemetry/telemetry-panels.js', import.meta.url), 'utf8');
 
-function createHarness() {
+function createHarness(dashboard) {
   const storage = new Map();
   const states = [];
   let cursor = 0;
@@ -47,7 +49,7 @@ function createHarness() {
     dq: ({ name }) => h('span', null, name),
     k0: Simple, Sy: Simple, kT: Simple, lT: Simple, mT: Simple, nT: Simple
   });
-  ctx.__agyDashboard = {
+  ctx.__agyDashboard = dashboard ?? {
     modelIdentity: value => value,
     timestampToMs: value => value,
     resolveWeeklyQuotaWindow: () => null,
@@ -130,4 +132,62 @@ test('telemetry panel registers its overview tab and settings group, and unload 
   const settingsAfter = expand(panels.Settings({}));
   assert.equal(find(settingsAfter, 'agy-setting-row-contextRing'), null);
   assert.equal(find(settingsAfter, 'agy-module-drawer'), null);
+});
+
+function injectedDashboard() {
+  // Let the real host install clientHelpers, then pause before the app DOM is ready.
+  const origin = 'https://127.0.0.1:5000';
+  const host = vm.createContext({ location: { origin }, document: {}, setTimeout() {} });
+  host.window = host.top = host;
+  vm.runInContext(nativeSource(origin, [], {
+    activeModules: ['telemetry'],
+    resolveModuleDir: () => fileURLToPath(new URL('../plugins/telemetry/', import.meta.url))
+  }), host);
+  assert.equal(host.findTelemetryRate, undefined);
+  assert.equal(host.activeTelemetryRate, undefined);
+  return host.__agyDashboard;
+}
+
+const neonDashboard = {
+  requests: [{ model: 'Gemini 4 Neon' }],
+  pricing: { rates: [
+    { model: 'gemini-neon', input: 2, cache: 0.2, output: 6, until: '2000-01-01', next: { input: 3, cache: 0.3, output: 9 } }
+  ] }
+};
+
+function modelPrices(dashboardHelpers) {
+  const { ctx, panels } = createHarness(dashboardHelpers);
+  const ui = ctx.__agyTelemetryPanelsApi(panels.pluginKit);
+  const section = expand(ui.ModelsAndPricingSection({
+    activeModels: [{ id: 'gemini-4-neon', requests: 1, tokens: 10, cost: 0.01 }],
+    distEntries: [], dashboard: neonDashboard, mode: 'merged', onModeChange() {}
+  }));
+  const table = find(section, 'agy-model-statistics');
+  return table.children.find(node => node.type === 'tbody').children[0].children.at(-1).children.join('');
+}
+
+function priceCells(dashboardHelpers) {
+  const { ctx, panels } = createHarness(dashboardHelpers);
+  const ui = ctx.__agyTelemetryPanelsApi(panels.pluginKit);
+  const table = find(expand(ui.Pricing({ dashboard: neonDashboard })), 'agy-price-table');
+  const row = table.children.find(node => node.type === 'tbody').children[0];
+  return Array.from(row.children[1].children.slice(0, 4), cell => cell.children[0]);
+}
+
+test('combined model statistics resolve the active price through the host helper boundary', () => {
+  assert.equal(modelPrices(injectedDashboard()), '$3 / $0.3 / $9');
+});
+
+test('model pricing resolves the Gemini alias and shows the new rate after expiry', () => {
+  assert.deepEqual(priceCells(injectedDashboard()), ['$3', '$9', '$0.3', '-']);
+});
+
+test('panels respect direct host lookups and display missing prices without crashing', () => {
+  const dashboard = injectedDashboard();
+  const direct = () => ({ input: 8, output: 12, cache: 1, cacheWrite: 2 });
+  assert.equal(modelPrices({ ...dashboard, activeTelemetryRate: direct }), '$8 / $1 / $12');
+  assert.deepEqual(priceCells({ ...dashboard, findTelemetryRate: direct }), ['$8', '$12', '$1', '$2']);
+  const partial = { modelIdentity: dashboard.modelIdentity };
+  assert.equal(modelPrices(partial), '-');
+  assert.deepEqual(priceCells(partial), ['-', '-', '-', '-']);
 });

@@ -10,6 +10,10 @@
       Tabs, Select, CalendarDropdown, DateRangePicker, Tip, Refresh, Spark, ModalFrame,
       readSavedUiKey, writeSavedUiKey, env
     } = kit;
+    const pricing = D?.cacheObservation?.pricing;
+    const findTelemetryRate = D?.findTelemetryRate ?? pricing?.findTelemetryRate ?? (() => null);
+    const activeTelemetryRate = D?.activeTelemetryRate ?? pricing?.activeTelemetryRate ?? (() => null);
+
     // Follows Antigravity's Hide name and email switch through the core's kit.privacy; older cores never hide.
     const hide = value => env.adapter?.kit?.privacy?.mask?.(value) ?? value;
     const identityHidden = () => Boolean(env.adapter?.kit?.privacy?.hidden?.());
