@@ -356,6 +356,53 @@ test('chat-flow window controller drives the workbench factory and disposes it',
   assert.equal(calls.at(-1), 'dispose');
 });
 
+test('chat-flow removes its custom outline when the native conversation navigator appears', () => {
+  let nativeVisible = false;
+  const view = {
+    isConnected: true,
+    querySelector(selector) {
+      if (selector !== '[data-testid="conversation-navigator"]' || !nativeVisible) return null;
+      return { closest: () => null };
+    }
+  };
+  const doc = {
+    head: { append() {} }, body: {},
+    documentElement: { toggleAttribute() {}, removeAttribute() {} },
+    createElement: () => ({ dataset: {}, textContent: '', setAttribute() {}, remove() {} }),
+    addEventListener() {}, removeEventListener() {},
+    querySelector: selector => selector === '[data-testid="conversation-view"]' ? view : null,
+    querySelectorAll: () => []
+  };
+  const mounted = [];
+  const dropped = [];
+  const options = { enabled: true, keepTurnOutline: true };
+  const context = vm.createContext({
+    document: doc, location: { pathname: '/c/c1', search: '' }, AbortController, setTimeout, clearTimeout,
+    __agyInstalledModules: ['chat-flow']
+  });
+  vm.runInContext(busSource, context);
+  vm.runInContext(chatFlowUiSource, context);
+  const controller = context.__agyModuleBus.listControllers()[0].create({
+    R: { createElement: () => ({}) }, h: () => ({}), document: doc, window: {}, adapter: {}, request: async () => ({}),
+    options: () => options, change: async () => {}, hasModule: id => id === 'chat-flow', getService: () => null,
+    getPanels: () => ({ Outline: () => ({}) }), isSsh: () => false, isMac: false, currentId: () => 'c1',
+    state: () => ({ conversationId: 'c1', turns: [{}, {}] }), stateForConversation: () => null,
+    isExecActive: () => false, isTurnRunning: () => false, turnFor: () => null, findResponseActionRow: () => null,
+    refresh() {}, mount() {}, emit() {}, useRevision: () => 0, t: value => value, uiText: (_zh, en) => en,
+    navigateToConversation() {}, copyConversationMarkdown() {}, branchAndNavigate() {},
+    renderRoot: (_key, _parent, _before, _source, _tree, kind) => mounted.push(kind),
+    rootsEntries: () => [], dropRoot() {}, dropRoots: kinds => dropped.push(...kinds),
+    writeClipboardText: async () => {}, notify() {}, onConversationMoved() {}
+  });
+
+  controller.mountUi('c1');
+  assert.equal(mounted.filter(kind => kind === 'outline').length, 1, 'custom outline mounts before native navigation is visible');
+  nativeVisible = true;
+  controller.mountUi('c1');
+  assert.ok(dropped.includes('outline'), 'custom outline root is removed once native navigation appears');
+  controller.dispose();
+});
+
 test('chat-flow single-tilde guard unstrikes ~ranges~ while preserving ~~strikethrough~~ and <del>, and cleans up on dispose', () => {
   const makeNode = (tag, attrs = {}, text = '') => {
     const node = {
