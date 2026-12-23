@@ -63,10 +63,26 @@
       lastSentRcRev.set(cid, rev);
       if (lastSentRcRev.size > 64) lastSentRcRev.delete(lastSentRcRev.keys().next().value);
     };
+    // native-host checks the serialized string's length. Leave space for the
+    // envelope and up to 32 IDs in both conversationIds and remoteTrajectories.
+    const snapshotBudget = 2 * 1024 * 1024 - 16 * 1024;
+    const snapshotSizes = new WeakMap();
+    const measureSnapshot = snap => {
+      if (!snap?.data || typeof snap.data !== 'object') return null;
+      const trajectory = { rev: snap.rev, data: snap.data };
+      // The adapter reuses a snapshot across polls until its revision changes.
+      const cached = snapshotSizes.get(snap.data);
+      let chars = cached?.chars;
+      if (!cached || cached.rev !== snap.rev) {
+        try { chars = JSON.stringify(trajectory).length; } catch { return null; }
+        snapshotSizes.set(snap.data, { rev: snap.rev, chars });
+      }
+      return chars <= snapshotBudget ? { trajectory, chars } : null;
+    };
     const attachRemoteTrajectoryIfChanged = (cid, snap) => {
-      if (!cid || !snap?.data) return {};
-      if (lastSentRcRev.get(cid) === snap.rev) return {};
-      return { remoteTrajectory: { rev: snap.rev, data: snap.data } };
+      if (!cid || !snap?.data || lastSentRcRev.get(cid) === snap.rev) return {};
+      const snapshot = measureSnapshot(snap);
+      return snapshot ? { remoteTrajectory: snapshot.trajectory } : {};
     };
     const fetchRemoteTrajectory = cid => {
       if (isSshWindow() || !isRemoteControlConversationId(cid) || typeof adapter.fetchRemoteTrajectory !== 'function') return Promise.resolve(null);
@@ -245,35 +261,49 @@
       const rcSubIds = (!isSshWindow() && typeof adapter.fetchRemoteTrajectory === 'function')
         ? allIds.filter(subId => isRemoteControlConversationId(subId))
         : [];
-      const sendSubagentStats = remoteTrajectories => request('subagents.stats', {
-        conversationIds: allIds,
-        ...(remoteTrajectories ? { remoteTrajectories } : {})
-      }).then(res => {
-        if (disposed || !res?.items) return;
-        let updated = false;
-        for (const [id, item] of Object.entries(res.items)) {
-          subagentStats.set(id, item);
-          updated = true;
-        }
-        if (updated) emit();
-      }).catch(() => {}).finally(() => { loadingSubagents = null; });
-      if (rcSubIds.length) {
-        loadingSubagents = (async () => {
-          const out = {};
-          for (let i = 0; i < rcSubIds.length; i += 4) {
-            if (disposed) break;
-            const chunk = rcSubIds.slice(i, i + 4);
-            const results = await Promise.all(chunk.map(subId => adapter.fetchRemoteTrajectory(subId, { timeoutMs: 2500 }).catch(() => null)));
-            for (let j = 0; j < chunk.length; j++) {
-              const snap = results[j];
-              if (snap?.data) out[chunk[j]] = { rev: snap.rev, data: snap.data };
+      const active = () => !disposed && options.enabled && options.subagentTelemetry;
+      const sendStats = async (ids, snapshots) => {
+        if (!active()) return;
+        const res = await request('subagents.stats', {
+          conversationIds: ids,
+          ...(snapshots ? { remoteTrajectories: snapshots } : {})
+        }).catch(() => null);
+        if (!active()) return;
+        if (!res?.items) { lastSubagentKey = ''; return; }
+        const entries = Object.entries(res.items);
+        for (const [id, item] of entries) subagentStats.set(id, item);
+        if (entries.length) emit();
+      };
+      const loadStats = async () => {
+        if (!rcSubIds.length) return sendStats(allIds);
+        let ids = allIds.filter(id => !isRemoteControlConversationId(id));
+        let snapshots = {}, chars = 0;
+        for (let i = 0; i < rcSubIds.length; i += 4) {
+          if (!active()) return;
+          const chunk = rcSubIds.slice(i, i + 4);
+          const results = await Promise.all(chunk.map(fetchRemoteTrajectory));
+          for (const [j, id] of chunk.entries()) {
+            if (!active()) return;
+            const snapshot = measureSnapshot(results[j]);
+            if (snapshot && chars + snapshot.chars > snapshotBudget) {
+              await sendStats(ids, snapshots);
+              ids = [];
+              snapshots = {};
+              chars = 0;
+            }
+            // An ID alone asks for cached stats. Never replace the host's shared
+            // transcript with a truncated copy of an oversized snapshot.
+            ids.push(id);
+            if (snapshot) {
+              snapshots[id] = snapshot.trajectory;
+              chars += snapshot.chars;
             }
           }
-          return Object.keys(out).length ? out : null;
-        })().then(sendSubagentStats);
-      } else {
-        loadingSubagents = sendSubagentStats(null);
-      }
+        }
+        return sendStats(ids, chars ? snapshots : null);
+      };
+      loadingSubagents = loadStats().catch(() => { lastSubagentKey = ''; })
+        .finally(() => { loadingSubagents = null; });
     }
 
     function SubagentStatsBody({ stats }) {
@@ -2615,11 +2645,11 @@
       if (legacyMetrics.size > 8) legacyMetrics.delete(legacyMetrics.keys().next().value);
       const sendMetrics = rcExtra => request('telemetry.state', { conversationId: cid, compactWire: true, metricsOnly: true, ifStamp: prev?.value?._stamp, ...rcExtra })
         .then(reply => {
-          // Only a healthy reply proves the core has the snapshot; after a failed one it is sent again.
-          if (reply && !reply._degraded && !disposed) rememberSentRcRev(cid, rcExtra.remoteTrajectory?.rev);
           if (disposed || legacyMetrics.get(cid) !== entry) return;
           const value = reply?.unchanged ? prev?.value : reply;
-          if (value?.conversationId !== cid || !value.modelCacheTtls || value._degraded) { legacyMetrics.delete(cid); return; }
+          if (reply?._degraded || value?.conversationId !== cid || !value.modelCacheTtls || value._degraded) { legacyMetrics.delete(cid); return; }
+          // Only a valid reply for this conversation acknowledges its snapshot.
+          rememberSentRcRev(cid, rcExtra.remoteTrajectory?.rev);
           entry.pending = false;
           entry.value = value;
           if (!reply.unchanged) { emit(); kit.remount?.(); }

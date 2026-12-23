@@ -696,27 +696,33 @@ test('a Remote Control snapshot is sent again until the core has answered for it
   const settings = { ...h.context.__agyInitialSettings, speedStats: true };
   const turn = { id: 'one', model: 'Gemini 4 Carbon', timestampMs: Date.now() - 1000, inputTokens: 100000 };
   h.context.location.pathname = `/c/${cid}`;
+  const sent = [];
+  const oversized = { steps: [{ content: '"'.repeat(1100000) }] };
   Object.assign(h.context.__agyNativeAdapter, {
     composerCascadeId: () => cid,
-    fetchRemoteTrajectory: async () => ({ rev: 7, data: { conversationId: cid } })
+    fetchRemoteTrajectory: async () => ({ rev: 7, data: sent.length ? { conversationId: cid, steps: [] } : oversized })
   });
-  const sent = [];
   h.context.__agyPowertoolsHost = raw => {
     const req = JSON.parse(raw);
     let reply = {};
     if (req.method === 'settings.get') reply = settings;
-    if (req.method === 'state') reply = { conversationId: cid, contextWindow: { categories: [] }, telemetry: {}, requests: [turn], turns: [], costUsd: 0 };
+    // Earlier cores also request the path prefix "rc". Only the full ID has a transcript.
+    if (req.method === 'state' && req.payload.conversationId === cid) reply = { conversationId: cid, contextWindow: { categories: [] }, telemetry: {}, requests: [turn], turns: [], costUsd: 0 };
     if (req.method === 'telemetry.state') {
       sent.push(req.payload.remoteTrajectory?.rev ?? null);
-      reply = sent.length === 1 ? { error: 'timeout' } : { conversationId: cid, costUsd: 0.40, modelCacheTtls: {}, cacheDropRates: [] };
+      if (sent.length === 1) reply = { _degraded: true };
+      else if (sent.length === 2) reply = { error: 'timeout' };
+      else if (sent.length === 3) reply = { conversationId: 'other', modelCacheTtls: {} };
+      else reply = { conversationId: cid, costUsd: 0.40, modelCacheTtls: {}, cacheDropRates: [] };
     }
     queueMicrotask(() => h.context.__agyPowertoolsReceive?.(req.id, reply));
   };
   for (const source of [busSource, telemetryClientSource, nativeUiSource]) vm.runInContext(source, h.context);
   t.after(() => h.context.__agyPowertools.dispose());
   await new Promise(resolve => setImmediate(resolve));
-  for (let i = 0; i < 2; i++) { h.intervalFn(); await new Promise(resolve => setImmediate(resolve)); }
-  assert.deepEqual(sent, [7, 7, null]);
+  for (let i = 0; i < 4; i++) { h.intervalFn(); await new Promise(resolve => setImmediate(resolve)); }
+  assert.deepEqual(sent.slice(0, 4), [null, 7, 7, 7], 'skip oversize data and retry after both timeout and unrelated reply');
+  assert.ok(sent.length > 4 && sent.slice(4).every(rev => rev === null), 'omit the revision after a valid reply');
 });
 
 for (const switchAccount of [false, true]) {
@@ -924,4 +930,55 @@ test('keep-alive selects the same eligible sessions with shared lookups and on o
   assert.equal(passes, 1);
   assert.deepEqual(lookups, [['allowed', true], ['blocked', true], ['allowed', false], ['blocked', false]]);
   assert.deepEqual(pools, [['current', 'allowed'], ['current', 'allowed']]);
+});
+
+function remoteSubagents(ids, fetchRemoteTrajectory) {
+  const { context } = harness();
+  context.__agyInitialSettings.subagentTelemetry = true;
+  Object.assign(context.__agyNativeAdapter, {
+    subagents: () => ids.map(id => ({ id, status: 'done', stepCount: 1 })),
+    fetchRemoteTrajectory
+  });
+  const requests = [];
+  const host = context.__agyPowertoolsHost;
+  context.__agyPowertoolsHost = raw => {
+    const { method, id, payload } = JSON.parse(raw);
+    if (method !== 'subagents.stats') return host(raw);
+    requests.push({ ...payload, length: raw.length });
+    if (raw.length > 2 * 1024 * 1024) return; // Same early return as native-host.
+    const items = Object.fromEntries(payload.conversationIds.map(cid => [cid, { conversationId: cid }]));
+    queueMicrotask(() => context.__agyPowertoolsReceive?.(id, { items }));
+  };
+  for (const source of [busSource, telemetryClientSource, nativeUiSource]) vm.runInContext(source, context);
+  return { context, requests };
+}
+
+test('remote child snapshots share a request only when their escaped JSON fits the host limit', async t => {
+  const ids = ['local', 'rc~host~a', 'rc~host~b', 'rc~host~huge', 'rc~host~small'];
+  const escaped = '"'.repeat(550000);
+  const { context, requests } = remoteSubagents(ids, async id => ({
+    rev: 7, data: { conversationId: id, steps: [{ content: id.endsWith('huge') ? escaped.repeat(2) : id.endsWith('small') ? 'ok' : escaped }] }
+  }));
+  t.after(() => context.__agyPowertools.dispose());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 2);
+  assert.ok(requests.every(r => r.length <= 2 * 1024 * 1024));
+  assert.deepEqual(requests.flatMap(r => r.conversationIds).sort(), [...ids].sort());
+  const snapshots = Object.assign({}, ...requests.map(r => r.remoteTrajectories));
+  assert.equal(snapshots[ids[1]].data.steps[0].content, escaped);
+  assert.equal(snapshots[ids[2]].data.steps[0].content, escaped);
+  assert.equal(snapshots[ids[3]], undefined, 'request cached stats by ID when one snapshot cannot fit');
+  assert.equal(snapshots[ids[4]].data.steps[0].content, 'ok');
+  const stats = context.__agyModuleBus.getService('dashboard').subagents();
+  assert.deepEqual(Array.from(stats, s => s.stats?.conversationId), ids);
+});
+
+test('unloading telemetry during remote snapshot collection cancels the pending stats request', async () => {
+  let finish;
+  const { context, requests } = remoteSubagents(['rc~host~a'], () => new Promise(resolve => { finish = resolve; }));
+  await new Promise(resolve => setImmediate(resolve));
+  context.__agyPowertools.dispose();
+  finish({ rev: 3, data: { steps: [] } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 0);
 });
