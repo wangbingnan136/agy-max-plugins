@@ -348,6 +348,7 @@
     }
 
     function watchLsReconnect(previousPid) {
+      if (disposed) return;
       clearTimeout(reconnectTimer);
       clearPillFeedback();
       const deadline = Date.now() + 15_000;
@@ -689,7 +690,7 @@
                   size: 'sm',
                   type: 'button',
                   disabled: reloadingWindow,
-                  title: text('仅刷新当前窗口释放前端渲染内存，不会中断正在运行的对话或后台任务', 'Reload only this renderer window to reclaim UI memory without interrupting active conversations or background tasks'),
+                  title: text('仅刷新当前窗口，不重启语言管家。请先保存未提交的输入。', 'Reload this window without restarting the language server. Save any unsent text first.'),
                   'data-testid': 'agy-memory-panel-reload-window',
                   onClick: () => { triggerReloadWindow(); }
                 }, reloadingWindow ? text('正在重载窗口...', 'Reloading...') : text('重载前端窗口', 'Reload Window')),
@@ -710,7 +711,7 @@
             lsArmed && h('div', {
               style: { fontSize: 12, color: 'var(--pt-success-text, #10b981)', fontWeight: 500 },
               'data-testid': 'agy-memory-ls-armed-banner'
-            }, text('已预约空闲回血：检测到全部会话连续空闲后将自动重启语言管家（可随时取消）', 'Idle restart armed: Language Server will restart automatically once all sessions stay idle (cancel anytime)')),
+            }, text('已预约空闲回血：全部会话连续空闲后自动重启语言管家。预约 2 小时内有效，可随时取消。', 'Language Server will restart when all sessions stay idle. This request expires in 2 hours and can be canceled at any time.')),
             isTurnBusy && h('div', {
               'data-testid': 'agy-memory-busy-blockers',
               style: {

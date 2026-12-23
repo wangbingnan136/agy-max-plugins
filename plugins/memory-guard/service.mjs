@@ -51,12 +51,12 @@ export async function registerModule(bus, ctx) {
   let restarting = false;
   const lsQueue = createQueuedLsRestart({
     preflight: ({ isRemoteSsh }) => preflightLanguageServerRestart({ isRemoteSsh }),
-    restart: async ({ isRemoteSsh, checkActivity }) => {
+    restart: async ({ isRemoteSsh, checkActivity, waitForSignal }) => {
       if (restarting) throw new Error('语言管家正在重启，请稍候');
       restarting = true;
       try {
         return await restartLanguageServerSafely({
-          isBusy: false,
+          waitForSignal,
           isRemoteSsh,
           checkActivity
         });

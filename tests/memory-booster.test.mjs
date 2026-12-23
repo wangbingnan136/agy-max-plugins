@@ -1344,6 +1344,126 @@ test('createQueuedLsRestart waits for sustained idle, handles transient busy rac
   }
 });
 
+test('queued LS restart reaches the real delayed signal and rechecks activity before sending it', async () => {
+  resetMemoryBoosterStateForTests();
+  const listProcesses = async () => [
+    { pid: 205, ppid: 1, rssMb: 2400, cmd: '/Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --subclient_type hub' }
+  ];
+  const signaled = [];
+  let busy = true;
+  let beforeSignal = () => {};
+  const queue = createQueuedLsRestart({
+    preflight: opts => preflightLanguageServerRestart({ ...opts, listProcesses }),
+    restart: opts => restartLanguageServerSafely({
+      ...opts, listProcesses,
+      signalProcess: pid => signaled.push(pid),
+      scheduleRestart: callback => setImmediate(() => { beforeSignal(); void callback(); })
+    }),
+    checkActivity: async () => busy
+  });
+  try {
+    await queue.arm();
+    busy = false;
+    await queue.tick();
+    assert.deepEqual(signaled, []);
+    beforeSignal = () => { busy = true; };
+    await queue.tick();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(signaled, [], 'a new task in the final delay must block the signal');
+    assert.equal(queue.status().lsRestartArmed, true, 'a transient race must not consume the reservation');
+    busy = false;
+    beforeSignal = () => {};
+    await queue.tick();
+    await queue.tick();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(signaled, [205]);
+    assert.equal(queue.status().lsRestartArmed, false);
+  } finally {
+    queue.dispose();
+    resetMemoryBoosterStateForTests();
+  }
+});
+
+test('cancel and unload invalidate pending LS checks, including the last check before signaling', async () => {
+  for (const stop of ['cancel', 'dispose']) {
+    for (const initiallyBusy of [true, false]) {
+      const queue = createQueuedLsRestart({
+        preflight: async () => ({ lsPid: 205 }),
+        checkActivity: async () => initiallyBusy,
+        restart: async () => assert.fail('stopped while preflight was pending')
+      });
+      try {
+        const pending = queue.arm();
+        queue[stop]();
+        assert.equal((await pending).armed, false);
+        assert.equal(queue.status().lsRestartArmed, false);
+      } finally {
+        queue.dispose();
+      }
+    }
+    let busy = true;
+    let releaseCheck;
+    const checked = new Promise(resolve => { releaseCheck = resolve; });
+    let startCheck;
+    const started = new Promise(resolve => { startCheck = resolve; });
+    let signaled = false;
+    const queue = createQueuedLsRestart({
+      preflight: async () => ({ lsPid: 205 }),
+      checkActivity: async () => busy,
+      restart: async ({ checkActivity }) => {
+        busy = checked;
+        const last = checkActivity();
+        startCheck();
+        signaled = await last === false;
+      }
+    });
+    try {
+      await queue.arm();
+      busy = false;
+      await queue.tick();
+      const pending = queue.tick();
+      await started;
+      queue[stop]();
+      releaseCheck(false);
+      await pending;
+      assert.equal(signaled, false);
+      assert.equal(queue.status().lsRestartArmed, false);
+    } finally {
+      queue.dispose();
+    }
+  }
+});
+
+test('an immediately idle reservation still honors cancellation after its RPC returns', async () => {
+  resetMemoryBoosterStateForTests();
+  let scheduled;
+  let signals = 0;
+  const queue = createQueuedLsRestart({
+    preflight: async () => ({ lsPid: 205 }),
+    checkActivity: async () => false,
+    restart: opts => restartLanguageServerSafely({
+      ...opts,
+      listProcesses: async () => [
+        { pid: 205, ppid: 1, rssMb: 2400, cmd: '/Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --subclient_type hub' }
+      ],
+      scheduleRestart: callback => { scheduled = callback; },
+      signalProcess: () => { signals++; }
+    })
+  });
+  try {
+    assert.equal((await queue.arm()).restarting, true);
+    queue.cancel();
+    await scheduled();
+    assert.equal(signals, 0);
+    assert.equal((await queue.arm()).restarting, true);
+    await scheduled();
+    assert.equal(signals, 1);
+  } finally {
+    queue.dispose();
+    resetMemoryBoosterStateForTests();
+  }
+});
+
 test('memory-orb panel renders Reload Window, busy blocker jump chips, light-LS label, and armed LS restart flow', async () => {
   const vm = await import('node:vm');
   const { readFileSync } = await import('node:fs');
