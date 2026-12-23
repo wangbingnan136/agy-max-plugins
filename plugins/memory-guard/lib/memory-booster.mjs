@@ -15,10 +15,13 @@ try {
 } catch { /* Older Node runtimes skip SQLite WAL checkpointing gracefully. */ }
 
 export const LS_RESTART_COOLDOWN_MS = 10 * 60 * 1000;
+export const LS_ARM_POLL_INTERVAL_MS = 5_000;
+export const LS_ARM_REQUIRED_IDLE_STREAK = 2;
+export const LS_ARM_MAX_WAIT_MS = 2 * 60 * 60 * 1000;
 export const STALE_WAL_MIN_BYTES = 1024 * 1024;
 export const STALE_WAL_IDLE_MS = 5 * 60 * 1000;
 export const HEALTHY_CAP_MB = 5500;
-const LS_RESTART_MIN_MB = 600;
+export const LS_RESTART_MIN_MB = 600;
 export const WARM_THRESHOLD_MB = 2200;
 export const BLOATED_THRESHOLD_MB = 4000;
 
@@ -536,6 +539,7 @@ export async function collectMemorySnapshot({
       staleWalMb: +(staleWalBytes / (1024 * 1024)).toFixed(1)
     },
     canRestartLs: Boolean(!isRemoteSsh && analyzed.lsPid > 0 && analyzed.lsMb >= LS_RESTART_MIN_MB && cooldownRemainingMs === 0),
+    lsRestartMinMb: LS_RESTART_MIN_MB,
     lsCooldownRemainingMs: cooldownRemainingMs
   };
 }
@@ -612,9 +616,11 @@ export async function runSafeMemoryBoost({
   }
 
   let cachesResult = { consoleCleared: 0, gcWindows: 0 };
-  if (!isBusy && typeof onDiscardCaches === 'function') {
+  let cachesRan = false;
+  if (typeof onDiscardCaches === 'function') {
+    cachesRan = true;
     try {
-      cachesResult = { ...cachesResult, ...(await onDiscardCaches({ activeConversationId })) };
+      cachesResult = { ...cachesResult, ...(await onDiscardCaches({ activeConversationId, isBusy })) };
     } catch {}
   }
 
@@ -623,8 +629,8 @@ export async function runSafeMemoryBoost({
     : { checkpointedCount: 0, reclaimedDiskMb: 0 };
 
   let after = before;
-  if (!isBusy || killedOrphansCount > 0) {
-    if (!isBusy && settleMs > 0) await sleep(settleMs);
+  if (!isBusy || cachesRan || killedOrphansCount > 0) {
+    if (settleMs > 0) await sleep(settleMs);
     const afterAt = now();
     const afterResources = await collectMemoryResources({
       appDir,
@@ -646,7 +652,7 @@ export async function runSafeMemoryBoost({
 
   return {
     ok: true,
-    ...(isBusy ? { skippedBusy: true } : {}),
+    ...(isBusy ? { whileBusy: true } : {}),
     sampledDeltaMb,
     killedOrphansCount,
     killedOrphansMb: +killedOrphansMb.toFixed(1),
@@ -660,22 +666,15 @@ export async function runSafeMemoryBoost({
   };
 }
 
-export async function restartLanguageServerSafely({
-  isBusy = false,
-  checkActivity,
+export async function preflightLanguageServerRestart({
   isRemoteSsh = false,
   platform = process.platform,
   selfPid = process.pid,
   listProcesses = () => listSystemProcesses({ platform }),
-  signalProcess = pid => process.kill(pid, 'SIGTERM'),
-  scheduleRestart = restart => setTimeout(restart, 160).unref(),
   now = Date.now()
 } = {}) {
   if (isRemoteSsh) {
     throw new Error('SSH 远端环境不支持热重启本地语言服务');
-  }
-  if (isBusy) {
-    throw new Error('当前有 AI 会话正在回复中，请等本轮结束后再执行深度回血');
   }
   const cooldownRemainingMs = lsCooldownRemainingMs(now);
   if (cooldownRemainingMs > 0) {
@@ -692,6 +691,34 @@ export async function restartLanguageServerSafely({
     throw new Error('检测到多个本地语言管家，暂时无法确定重启目标');
   }
   if (analyzed.lsMb < LS_RESTART_MIN_MB) throw new Error('语言管家当前占用低于重启阈值');
+  return analyzed;
+}
+
+export async function restartLanguageServerSafely({
+  isBusy = false,
+  checkActivity,
+  isRemoteSsh = false,
+  platform = process.platform,
+  selfPid = process.pid,
+  listProcesses = () => listSystemProcesses({ platform }),
+  signalProcess = pid => process.kill(pid, 'SIGTERM'),
+  scheduleRestart = restart => setTimeout(restart, 160).unref(),
+  waitForSignal = false,
+  now = Date.now()
+} = {}) {
+  if (isRemoteSsh) {
+    throw new Error('SSH 远端环境不支持热重启本地语言服务');
+  }
+  if (isBusy) {
+    throw new Error('当前有 AI 会话正在回复中，请等本轮结束后再执行深度回血');
+  }
+  const analyzed = await preflightLanguageServerRestart({
+    isRemoteSsh,
+    platform,
+    selfPid,
+    listProcesses,
+    now
+  });
 
   async function requireIdle() {
     if (!checkActivity) return;
@@ -705,18 +732,26 @@ export async function restartLanguageServerSafely({
   const previousRestart = lastLsRestartAtMs;
   if (lsCooldownFile) writeFileSync(lsCooldownFile, String(now));
   lastLsRestartAtMs = now;
-  // Leave time to return the RPC reply, then check again before signaling the shared process.
-  scheduleRestart(async () => {
+  async function signalIfIdle() {
     try {
       await requireIdle();
       signalProcess(analyzed.lsPid);
-    } catch {
+    } catch (err) {
       lastLsRestartAtMs = previousRestart;
       if (lsCooldownFile) {
         try { writeFileSync(lsCooldownFile, String(previousRestart)); } catch {}
       }
+      throw err;
     }
-  });
+  }
+  // A manual RPC must reply before the sidecar restarts. A background reservation
+  // stays cancellable until the delayed signal actually succeeds.
+  if (waitForSignal) {
+    await new Promise(resolve => scheduleRestart(resolve));
+    await signalIfIdle();
+  } else {
+    scheduleRestart(() => signalIfIdle().catch(() => {}));
+  }
 
   return {
     ok: true,
@@ -724,5 +759,121 @@ export async function restartLanguageServerSafely({
     lsPid: analyzed.lsPid,
     beforeLsMb: analyzed.lsMb,
     cooldownMs: LS_RESTART_COOLDOWN_MS
+  };
+}
+
+export function createQueuedLsRestart({
+  preflight,
+  restart,
+  checkActivity,
+  onTriggered = null,
+  pollIntervalMs = LS_ARM_POLL_INTERVAL_MS,
+  requiredIdleStreak = LS_ARM_REQUIRED_IDLE_STREAK,
+  maxWaitMs = LS_ARM_MAX_WAIT_MS,
+  now = () => Date.now()
+}) {
+  let current = null;
+  let disposed = false;
+
+  function cancel() {
+    if (current?.timer) clearInterval(current.timer);
+    current = null;
+    return { ok: true, armed: false };
+  }
+
+  function active(request) {
+    if (request !== current) return false;
+    if (request.timer && now() - request.armedAtMs >= maxWaitMs) {
+      cancel();
+      return false;
+    }
+    return true;
+  }
+
+  async function activity(request) {
+    if (!active(request)) return null;
+    try {
+      const busy = await checkActivity?.();
+      return active(request) ? busy : null;
+    } catch {
+      return null; // An unavailable window cannot establish that the app is idle.
+    }
+  }
+
+  async function tick() {
+    const request = current;
+    if (!request?.timer || !active(request) || request.checking) return;
+    request.checking = true;
+    try {
+      const busy = await activity(request);
+      if (!active(request)) return;
+      request.idleStreak = busy === false ? request.idleStreak + 1 : 0;
+      if (request.idleStreak < requiredIdleStreak) return;
+      const res = await restart({
+        isRemoteSsh: false,
+        waitForSignal: true,
+        checkActivity: () => activity(request)
+      });
+      if (request !== current) return;
+      cancel();
+      onTriggered?.(res);
+    } catch (err) {
+      if (request !== current) return;
+      if (/正在回复|正在运行|无法确认/.test(String(err?.message || ''))) {
+        request.idleStreak = 0;
+      } else {
+        cancel();
+      }
+    } finally {
+      request.checking = false;
+    }
+  }
+
+  async function arm({ isRemoteSsh = false } = {}) {
+    if (disposed) throw new Error('内存守护已卸载');
+    if (current?.pending || current?.timer) throw new Error('已有预约回血请求，请稍候');
+    const request = { pending: true, timer: null, armedAtMs: 0, idleStreak: 0, checking: false };
+    current = request;
+    try {
+      const target = await preflight({ isRemoteSsh });
+      const busy = await activity(request);
+      if (!active(request)) return { ok: true, armed: false };
+      if (busy === false) {
+        const res = await restart({ isRemoteSsh, checkActivity: () => activity(request) });
+        if (!active(request)) return { ok: true, armed: false };
+        onTriggered?.(res);
+        return { ...res, armed: false };
+      }
+      request.armedAtMs = now();
+      request.timer = setInterval(() => { void tick(); }, pollIntervalMs);
+      request.timer.unref?.();
+      return {
+        ok: true,
+        armed: true,
+        armedAtMs: request.armedAtMs,
+        lsPid: target.lsPid,
+        beforeLsMb: target.lsMb
+      };
+    } finally {
+      // Retain the identity for the final delayed check. Cancel, unload or
+      // a newer request invalidates it without blocking a later arm.
+      request.pending = false;
+    }
+  }
+
+  return {
+    arm,
+    cancel,
+    tick,
+    status() {
+      return {
+        lsRestartArmed: Boolean(current?.timer),
+        lsRestartArmedAtMs: current?.armedAtMs || 0
+      };
+    },
+    dispose() {
+      disposed = true;
+      cancel();
+    }
   };
 }

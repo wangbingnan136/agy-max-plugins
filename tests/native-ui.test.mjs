@@ -437,7 +437,7 @@ test('native-bindings resolves 2.34.0 notification hook without type:"add" and s
       GC: () => ({ tooltipPlace: 1, secondaryAction: 1, tag: 'main-row-trigger' }),
       Uy: () => ({ paddingClassName: 1, computedAriaLabel: 1, asChild: 1 }),
       XP: () => ({ onCheckedChange: 1, desc: 'aria-describedby', role:"switch" }),
-      UP: ({label: a}) => ({ rightElement: a, extraContent: 1, descriptionId: 1 }),
+      UP: ({label: a, rightElement: b, extraContent: c, descriptionId: d}) => ({ a, b, c, d }),
       TP: () => 'agy-card bg-transparent rounded-xl border border-border overflow-hidden divide-y divide-border',
       VP: () => ({ headerRight: 1, defaultCollapsed: 1, forceExpanded: 1 }),
       dq: ({name: a}) => ({ cls: 'google-symbols', kind: 'Icon', a }),

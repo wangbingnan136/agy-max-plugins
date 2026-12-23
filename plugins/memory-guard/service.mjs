@@ -17,7 +17,15 @@ export async function registerModule(bus, ctx) {
     import('./lib/memory-booster.mjs'),
     importCoreLib('launcher.mjs')
   ]);
-  const { collectMemoryResources, collectMemorySnapshot, restartLanguageServerSafely, runSafeMemoryBoost, setLsCooldownFile } = booster;
+  const {
+    collectMemoryResources,
+    collectMemorySnapshot,
+    createQueuedLsRestart,
+    preflightLanguageServerRestart,
+    restartLanguageServerSafely,
+    runSafeMemoryBoost,
+    setLsCooldownFile
+  } = booster;
   // The workspace file tree shows the process list; it uses this same feature through the bus service.
   ctx.provide?.('memory-booster', booster);
   if (ctx.dataDir) setLsCooldownFile(join(ctx.dataDir, 'memory-guard-ls-restart.txt'));
@@ -40,15 +48,38 @@ export async function registerModule(bus, ctx) {
     return pending;
   }
 
+  let restarting = false;
+  const lsQueue = createQueuedLsRestart({
+    preflight: ({ isRemoteSsh }) => preflightLanguageServerRestart({ isRemoteSsh }),
+    restart: async ({ isRemoteSsh, checkActivity, waitForSignal }) => {
+      if (restarting) throw new Error('语言管家正在重启，请稍候');
+      restarting = true;
+      try {
+        return await restartLanguageServerSafely({
+          waitForSignal,
+          isRemoteSsh,
+          checkActivity
+        });
+      } finally {
+        restarting = false;
+      }
+    },
+    checkActivity: async () => await ctx.localLanguageServerBusy?.(),
+    onTriggered: () => { invalidateSnapshot(); }
+  });
+
+  const withQueueStatus = snap => (snap ? { ...snap, ...lsQueue.status() } : snap);
+
   bus.registerRpc('memory-guard', 'memory.snapshot', async (request, rpcCtx) => {
     const activeConversationId = typeof request?.conversationId === 'string' ? request.conversationId.trim() : '';
     const maxAgeMs = request?.force === true ? MANUAL_SAMPLE_AGE_MS
       : request?.details === true ? DETAILS_SAMPLE_AGE_MS : INDICATOR_SAMPLE_AGE_MS;
-    return collectMemorySnapshot({
+    const snap = await collectMemorySnapshot({
       resources: await sample(maxAgeMs),
       activeConversationId,
       isRemoteSsh: rpcCtx?.sshKind === 'ssh' || isRemoteSshEnvironment()
     });
+    return withQueueStatus(snap);
   });
 
   bus.registerRpc('memory-guard', 'memory.boost', async (request, rpcCtx) => {
@@ -61,12 +92,12 @@ export async function registerModule(bus, ctx) {
       && resources
       && (resources.analyzed?.orphans?.length || 0) === 0
     ) {
-      const snap = await collectMemorySnapshot({
+      const snap = withQueueStatus(await collectMemorySnapshot({
         resources,
         activeConversationId,
         isRemoteSsh,
         now: nowMs
-      });
+      }));
       return {
         ok: true,
         cooldownSkipped: true,
@@ -110,13 +141,13 @@ export async function registerModule(bus, ctx) {
     } else {
       invalidateSnapshot();
     }
-    if (!result.skippedBusy) lastBoostAtMs = Date.now();
-    return result;
+    lastBoostAtMs = Date.now();
+    return { ...result, snapshot: withQueueStatus(result.snapshot) };
   });
 
-  let restarting = false;
   bus.registerRpc('memory-guard', 'memory.restartLs', async (request, rpcCtx) => {
     if (restarting) throw new Error('语言管家正在重启，请稍候');
+    lsQueue.cancel();
     restarting = true;
     try {
       const result = await restartLanguageServerSafely({
@@ -134,6 +165,15 @@ export async function registerModule(bus, ctx) {
     }
   });
 
+  bus.registerRpc('memory-guard', 'memory.armRestartLs', async (_request, rpcCtx) => {
+    if (restarting) throw new Error('语言管家正在重启，请稍候');
+    return lsQueue.arm({
+      isRemoteSsh: rpcCtx?.sshKind === 'ssh' || isRemoteSshEnvironment()
+    });
+  });
+
+  bus.registerRpc('memory-guard', 'memory.cancelRestartLs', async () => lsQueue.cancel());
+
   const consoleTimer = setInterval(() => {
     try {
       const cur = ctx.settings?.get?.();
@@ -147,5 +187,6 @@ export async function registerModule(bus, ctx) {
 
   bus.onUnload('memory-guard', () => {
     clearInterval(consoleTimer);
+    lsQueue.dispose();
   });
 }

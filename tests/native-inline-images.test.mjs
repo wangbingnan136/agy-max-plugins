@@ -442,7 +442,7 @@ test('native-bindings resolves all optional inline-image bindings uniquely', () 
     GC: () => 'tooltipPlace: secondaryAction: main-row-trigger',
     Uy: () => 'paddingClassName: computedAriaLabel: asChild:',
     XP: () => 'onCheckedChange: aria-describedby role:"switch"',
-    UP: ({label: a}) => ({ rightElement: a, extraContent: 1, descriptionId: 1 }),
+    UP: ({label: a, rightElement: b, extraContent: c, descriptionId: d}) => ({ a, b, c, d }),
     TP: () => 'agy-card bg-transparent rounded-xl border border-border overflow-hidden divide-y divide-border',
     VP: () => 'headerRight: defaultCollapsed: forceExpanded:',
     dq: ({name: a}) => ({ cls: 'google-symbols', kind: 'Icon', a }),

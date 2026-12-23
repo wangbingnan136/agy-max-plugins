@@ -5,6 +5,8 @@
   const BOOST_NOISE_MB = 30;
   const PILL_FEEDBACK_MS = 2_600;
   const LS_HEAVY_HINT_MB = 1_400;
+  const LS_RESTART_MIN_MB = 600;
+  const MAX_VISIBLE_BLOCKERS = 5;
 
   function toneInfo(snapshot, uiText) {
     const totalMb = Number(snapshot?.totalMb) || 0;
@@ -59,12 +61,15 @@
     let loadingPromise = null;
     let boosting = false;
     let restartingLs = false;
+    let armingLs = false;
+    let reloadingWindow = false;
     let lastBoostResult = null;
     let lastError = '';
     let pollTimer = null;
     let pollInterval = 0;
     let visiblePanels = 0;
     let reconnectTimer = null;
+    let reloadResetTimer = null;
     let feedbackTimer = null;
     let pillFeedback = '';
     let lastDockAccent = '';
@@ -196,6 +201,10 @@
 
       const tone = toneInfo(snapshot, uiText);
       const orphansCount = snapshot?.orphans?.length || 0;
+      const pillTitle = snapshot?.lsRestartArmed
+        ? uiText('点击清理内存，右键打开内存面板（已预约空闲后自动重启语言管家）', 'Click to free memory, right-click for the Memory panel (idle Language Server restart armed)')
+        : uiText('点击清理内存，右键打开内存面板', 'Click to free memory, right-click for the Memory panel');
+      if (dockPillBtn.title !== pillTitle) dockPillBtn.title = pillTitle;
       if (lastDockAccent !== tone.color) {
         dockPillBtn.style.setProperty?.('--agy-orb-accent', tone.color);
         lastDockAccent = tone.color;
@@ -261,6 +270,11 @@
       }
       if (delta <= -BOOST_NOISE_MB) return `-${Math.round(Math.abs(delta))}M`;
       if (orphans > 0) return text(`已清 ${orphans} 残留`, `Reaped ${orphans}`);
+      if (result.whileBusy) {
+        if (snap?.lsRestartArmed) return text('已轻清 / 已预约', 'Cleaned / Armed');
+        if (canDeepRestart) return text('已轻清 / 右键回血', 'Cleaned / R-click LS');
+        return text('已轻清', 'Cleaned');
+      }
       if (canDeepRestart) return text('已整理 / 右键回血', 'Clean / R-click LS');
       return text('已整理', 'Cleaned');
     }
@@ -278,17 +292,31 @@
       const parts = [];
       const delta = Number(result.sampledDeltaMb) || 0;
       const wals = Number(result.checkpointedWalCount) || 0;
-      // Measured: memory drifts about ±20 MiB on its own within seconds, so smaller deltas are noise.
-      if (delta <= -BOOST_NOISE_MB) parts.push(text(`采样占用下降 ${Math.abs(delta)} MiB，继续使用会逐渐回升`, `Sampled memory down ${Math.abs(delta)} MiB; it creeps back with use`));
-      else if (delta >= BOOST_NOISE_MB) parts.push(text(`期间应用自身占用上升 ${delta} MiB`, `The app itself grew ${delta} MiB meanwhile`));
-      else parts.push(text('占用变化在正常波动范围内', 'Change within normal fluctuation'));
+      if (result.whileBusy) {
+        if (delta <= -BOOST_NOISE_MB) {
+          parts.push(text(`已无损清理前端与控制台缓存，采样占用下降 ${Math.abs(delta)} MiB（后台会话未受影响）`, `Cleaned UI and console caches; sampled memory down ${Math.abs(delta)} MiB (active sessions untouched)`));
+        } else {
+          parts.push(text('已无损清理前端与控制台缓存（会话运行中内存会动态波动，未中断任何任务）', 'Cleaned UI and console caches (memory fluctuates during active turns; no tasks interrupted)'));
+        }
+      } else {
+        // Measured: memory drifts about ±20 MiB on its own within seconds, so smaller deltas are noise.
+        if (delta <= -BOOST_NOISE_MB) parts.push(text(`采样占用下降 ${Math.abs(delta)} MiB，继续使用会逐渐回升`, `Sampled memory down ${Math.abs(delta)} MiB; it creeps back with use`));
+        else if (delta >= BOOST_NOISE_MB) parts.push(text(`期间应用自身占用上升 ${delta} MiB`, `The app itself grew ${delta} MiB meanwhile`));
+        else parts.push(text('占用变化在正常波动范围内', 'Change within normal fluctuation'));
+      }
       if (orphans) parts.push(text(`清理 ${orphans} 个残留进程`, `Reaped ${orphans} orphans`));
       if (wals) parts.push(text(
         `归并 ${wals} 个闲置日志，回收磁盘 ${result.reclaimedWalDiskMb} MiB`,
         `Merged ${wals} idle WALs, recovered ${result.reclaimedWalDiskMb} MiB on disk`
       ));
       if (delta > -BOOST_NOISE_MB && snap?.canRestartLs && (Number(snap?.lsMb) || 0) >= LS_HEAVY_HINT_MB) {
-        parts.push(text(`大头在语言管家 (${formatMemDetail(snap.lsMb)})，可执行右侧「深度回血」`, `Language Server holds ${formatMemDetail(snap.lsMb)}; use Restart Language Server`));
+        if (snap?.lsRestartArmed) {
+          parts.push(text(`大头在语言管家 (${formatMemDetail(snap.lsMb)})，已预约全部空闲后自动重启`, `Language Server holds ${formatMemDetail(snap.lsMb)}; idle auto-restart is armed`));
+        } else if (result.whileBusy) {
+          parts.push(text(`大头在语言管家 (${formatMemDetail(snap.lsMb)})，可点击「预约空闲回血」或先「重载前端窗口」`, `Language Server holds ${formatMemDetail(snap.lsMb)}; arm idle restart or reload the window`));
+        } else {
+          parts.push(text(`大头在语言管家 (${formatMemDetail(snap.lsMb)})，可执行右侧「深度回血」`, `Language Server holds ${formatMemDetail(snap.lsMb)}; use Restart Language Server`));
+        }
       }
       return parts.join(text('，', ', '));
     }
@@ -319,8 +347,28 @@
       }
     }
 
+    function watchLsReconnect(previousPid) {
+      if (disposed) return;
+      clearTimeout(reconnectTimer);
+      clearPillFeedback();
+      const deadline = Date.now() + 15_000;
+      const checkReconnect = async () => {
+        const fresh = await refreshSnapshot(true);
+        if (disposed) return;
+        const reconnected = Boolean(fresh?.lsPid && fresh.lsPid !== previousPid);
+        if (!reconnected && Date.now() < deadline) {
+          reconnectTimer = setTimeout(checkReconnect, 2_000);
+          return;
+        }
+        restartingLs = false;
+        if (!reconnected) lastError = uiText('暂未检测到语言管家重新启动', 'Language server restart has not been detected');
+        notifyChange();
+      };
+      reconnectTimer = setTimeout(checkReconnect, 2_000);
+    }
+
     async function triggerRestartLs() {
-      if (restartingLs || !isActive()) return null;
+      if (restartingLs || armingLs || !isActive()) return null;
       const busyNow = env.isLanguageServerBusy?.() !== false;
       restartingLs = true;
       lastError = '';
@@ -328,29 +376,86 @@
 
       try {
         const res = await env.request?.('memory.restartLs', { isBusy: busyNow }, 10000);
-        const previousPid = res?.lsPid;
-        clearTimeout(reconnectTimer);
-        clearPillFeedback();
-        const deadline = Date.now() + 15_000;
-        const checkReconnect = async () => {
-          const fresh = await refreshSnapshot(true);
-          if (disposed) return;
-          const reconnected = Boolean(fresh?.lsPid && fresh.lsPid !== previousPid);
-          if (!reconnected && Date.now() < deadline) {
-            reconnectTimer = setTimeout(checkReconnect, 2_000);
-            return;
-          }
-          restartingLs = false;
-          if (!reconnected) lastError = uiText('暂未检测到语言管家重新启动', 'Language server restart has not been detected');
-          notifyChange();
-        };
-        reconnectTimer = setTimeout(checkReconnect, 2_000);
+        watchLsReconnect(res?.lsPid);
         return res;
       } catch (err) {
         restartingLs = false;
         lastError = err?.message || uiText('重启语言管家失败', 'Failed to restart Language Server');
         notifyChange();
         return null;
+      }
+    }
+
+    async function triggerArmRestartLs() {
+      if (armingLs || restartingLs || !isActive()) return null;
+      armingLs = true;
+      lastError = '';
+      notifyChange();
+
+      try {
+        const res = await env.request?.('memory.armRestartLs', {}, 10000);
+        armingLs = false;
+        if (res?.restarting) {
+          restartingLs = true;
+          if (snapshot) snapshot = { ...snapshot, lsRestartArmed: false, lsRestartArmedAtMs: 0 };
+          notifyChange();
+          watchLsReconnect(res.lsPid);
+          return res;
+        }
+        if (res?.armed && snapshot) {
+          snapshot = { ...snapshot, lsRestartArmed: true, lsRestartArmedAtMs: Number(res.armedAtMs) || Date.now() };
+        }
+        notifyChange();
+        return res;
+      } catch (err) {
+        armingLs = false;
+        lastError = err?.message || uiText('预约空闲回血失败', 'Failed to arm idle restart');
+        notifyChange();
+        return null;
+      }
+    }
+
+    async function triggerCancelRestartLs() {
+      if (armingLs || restartingLs || !isActive()) return null;
+      armingLs = true;
+      lastError = '';
+      notifyChange();
+
+      try {
+        const res = await env.request?.('memory.cancelRestartLs', {}, 8000);
+        armingLs = false;
+        if (snapshot) snapshot = { ...snapshot, lsRestartArmed: false, lsRestartArmedAtMs: 0 };
+        notifyChange();
+        return res;
+      } catch (err) {
+        armingLs = false;
+        lastError = err?.message || uiText('取消预约失败', 'Failed to cancel armed restart');
+        notifyChange();
+        return null;
+      }
+    }
+
+    function triggerReloadWindow() {
+      if (reloadingWindow || !isActive() || typeof env.reloadWindow !== 'function') return false;
+      reloadingWindow = true;
+      lastError = '';
+      notifyChange();
+      clearTimeout(reloadResetTimer);
+      reloadResetTimer = setTimeout(() => {
+        reloadResetTimer = null;
+        reloadingWindow = false;
+        if (!disposed) notifyChange();
+      }, 3000);
+      try {
+        env.reloadWindow();
+        return true;
+      } catch (err) {
+        clearTimeout(reloadResetTimer);
+        reloadResetTimer = null;
+        reloadingWindow = false;
+        lastError = err?.message || uiText('重载当前窗口失败', 'Failed to reload current window');
+        notifyChange();
+        return false;
       }
     }
 
@@ -458,7 +563,48 @@
       const wals = snap?.walSummary || {};
       const isTurnBusy = env.isLanguageServerBusy?.() !== false;
       const cooldownMs = Number(snap?.lsCooldownRemainingMs) || 0;
-      const canRestartLs = Boolean(!restartingLs && !isTurnBusy && snap?.canRestartLs);
+      const lsMinMb = Number(snap?.lsRestartMinMb) || LS_RESTART_MIN_MB;
+      const lsMb = Number(snap?.lsMb) || 0;
+      const lsArmed = Boolean(snap?.lsRestartArmed);
+      const lsLight = Boolean(snap?.lsPid && lsMb < lsMinMb);
+      const canCancelArm = Boolean(!restartingLs && !armingLs && lsArmed);
+      const canArmLs = Boolean(!restartingLs && !armingLs && isTurnBusy && !lsArmed && snap?.canRestartLs);
+      const canRestartNow = Boolean(!restartingLs && !armingLs && !isTurnBusy && !lsArmed && snap?.canRestartLs);
+      const lsActionEnabled = canCancelArm || canArmLs || canRestartNow;
+      const canReloadWindow = typeof env.reloadWindow === 'function';
+      const busyBlockers = isTurnBusy && typeof env.getBusyConversations === 'function'
+        ? (env.getBusyConversations() || []).filter(item => item && item.id)
+        : [];
+      const visibleBlockers = busyBlockers.slice(0, MAX_VISIBLE_BLOCKERS);
+      const hiddenBlockerCount = Math.max(0, busyBlockers.length - visibleBlockers.length);
+
+      const lsActionLabel = restartingLs
+        ? text('正在重连语言管家...', 'Reconnecting...')
+        : armingLs
+          ? text('正在更新预约...', 'Updating...')
+          : lsArmed
+            ? text('取消预约回血', 'Cancel Armed Restart')
+            : cooldownMs > 0
+              ? text(`深度回血（冷却 ${Math.ceil(cooldownMs / 60000)}m）`, `Deep Restart (${Math.ceil(cooldownMs / 60000)}m)`)
+              : lsLight
+                ? text('语言管家很轻（无需重启）', 'Language Server Light')
+                : canArmLs
+                  ? text('预约空闲回血', 'Arm Idle Restart')
+                  : isTurnBusy
+                    ? text('深度回血（等待全部空闲）', 'Deep Restart (Waiting for idle)')
+                    : text('深度回血：重启语言管家', 'Restart Language Server');
+
+      const lsActionTitle = lsArmed
+        ? text('已预约：全部会话连续空闲后将自动重启语言管家，点击取消', 'Armed: restarts Language Server automatically once all sessions stay idle; click to cancel')
+        : cooldownMs > 0
+          ? text('冷却保护中，防止触发客户端连续重启熔断', 'Cooldown active to prevent max-restart lockouts')
+          : lsLight
+            ? text(`当前语言管家占用低于 ${lsMinMb} MB，无需重启；若前端占高可点「重载前端窗口」`, `Language Server is below ${lsMinMb} MB; use Reload Window if UI memory is high`)
+            : canArmLs
+              ? text('有会话正在运行；点击预约，等全部会话空闲后自动无感重启语言管家', 'Sessions are active; click to arm an automatic restart as soon as everything is idle')
+              : isTurnBusy
+                ? text('等待所有会话与后台任务空闲后再重启语言管家', 'All sessions and background tasks must be idle to restart')
+                : text('不关闭窗口，平滑重启体积膨胀的 language_server', 'Gracefully restart bloated language_server without closing windows');
 
       const breakdownCards = [
         {
@@ -535,28 +681,121 @@
                   size: 'sm',
                   type: 'button',
                   disabled: boosting,
+                  title: text('清理控制台滞留对象、触发浏览器 GC 并回收残留孤儿进程；对话运行中也可安全执行', 'Discard console entries, run browser GC, and reap orphan processes safely even while turns are running'),
                   'data-testid': 'agy-memory-panel-boost',
                   onClick: () => { void triggerBoost(); }
                 }, boosting ? text('正在无损清理...', 'Optimizing...') : text('一键无损加速', 'One-Click Safe Boost')),
+                canReloadWindow && h(Uy, {
+                  variant: 'secondary',
+                  size: 'sm',
+                  type: 'button',
+                  disabled: reloadingWindow,
+                  title: text('仅刷新当前窗口，不重启语言管家。请先保存未提交的输入。', 'Reload this window without restarting the language server. Save any unsent text first.'),
+                  'data-testid': 'agy-memory-panel-reload-window',
+                  onClick: () => { triggerReloadWindow(); }
+                }, reloadingWindow ? text('正在重载窗口...', 'Reloading...') : text('重载前端窗口', 'Reload Window')),
                 h(Uy, {
                   variant: 'secondary',
                   size: 'sm',
                   type: 'button',
-                  disabled: !canRestartLs,
-                  title: isTurnBusy
-                    ? text('等待所有会话与后台任务空闲后再重启语言管家', 'All sessions and background tasks must be idle to restart')
-                    : (cooldownMs > 0
-                      ? text('冷却保护中，防止触发客户端连续重启熔断', 'Cooldown active to prevent max-restart lockouts')
-                      : text('不关闭窗口，平滑重启体积膨胀的 language_server', 'Gracefully restart bloated language_server without closing windows')),
+                  disabled: !lsActionEnabled,
+                  title: lsActionTitle,
                   'data-testid': 'agy-memory-panel-restart-ls',
-                  onClick: () => { void triggerRestartLs(); }
-                }, restartingLs
-                  ? text('正在重连语言管家...', 'Reconnecting...')
-                  : (isTurnBusy
-                    ? text('深度回血（等待全部空闲）', 'Deep Restart (Waiting for idle)')
-                    : (cooldownMs > 0
-                      ? text(`深度回血（冷却 ${Math.ceil(cooldownMs / 60000)}m）`, `Deep Restart (${Math.ceil(cooldownMs / 60000)}m)`)
-                      : text('深度回血：重启语言管家', 'Restart Language Server')))))),
+                  onClick: () => {
+                    if (canCancelArm) return triggerCancelRestartLs();
+                    if (canArmLs) return triggerArmRestartLs();
+                    if (canRestartNow) return triggerRestartLs();
+                    return null;
+                  }
+                }, lsActionLabel))),
+            lsArmed && h('div', {
+              style: { fontSize: 12, color: 'var(--pt-success-text, #10b981)', fontWeight: 500 },
+              'data-testid': 'agy-memory-ls-armed-banner'
+            }, text('已预约空闲回血：全部会话连续空闲后自动重启语言管家。预约 2 小时内有效，可随时取消。', 'Language Server will restart when all sessions stay idle. This request expires in 2 hours and can be canceled at any time.')),
+            isTurnBusy && h('div', {
+              'data-testid': 'agy-memory-busy-blockers',
+              style: {
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+                padding: '10px 12px',
+                borderRadius: 10,
+                border: '1px solid color-mix(in srgb, var(--foreground, #0f172a) 10%, transparent)',
+                background: 'color-mix(in srgb, var(--foreground, #0f172a) 3%, transparent)'
+              }
+            },
+              h('div', { className: 'pt-muted', style: { fontSize: 12 } },
+                busyBlockers.length > 0
+                  ? text(
+                    `以下 ${busyBlockers.length} 个会话正在占用空闲锁（一键加速与重载前端窗口不受影响）：`,
+                    `${busyBlockers.length} active session(s) currently hold the idle lock (Safe Boost and Reload Window still work):`
+                  )
+                  : text(
+                    '检测到其他窗口、子 Agent 或后台任务正在运行（一键加速与重载前端窗口不受影响，深度回血可点击「预约空闲回血」）。',
+                    'Another window, subagent, or background task is active (Safe Boost and Reload Window still work; arm idle restart for Language Server).'
+                  )),
+              visibleBlockers.length > 0 && h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' } },
+                ...visibleBlockers.map(item => {
+                  const isWaiting = item.status === 'waiting';
+                  const tagColor = isWaiting ? '#f59e0b' : '#3b82f6';
+                  const tagBg = isWaiting ? 'rgba(245, 158, 11, 0.14)' : 'rgba(59, 130, 246, 0.14)';
+                  const canJump = typeof env.navigateToConversation === 'function';
+                  const content = [
+                    h('span', {
+                      key: 'tag',
+                      style: {
+                        padding: '1px 6px',
+                        borderRadius: 9999,
+                        fontSize: 10.5,
+                        fontWeight: 600,
+                        background: tagBg,
+                        color: tagColor,
+                        flex: 'none'
+                      }
+                    }, isWaiting ? text('等待确认', 'Waiting') : text('运行中', 'Running')),
+                    h('span', {
+                      key: 'title',
+                      style: {
+                        maxWidth: 220,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap'
+                      }
+                    }, item.title || item.id.slice(0, 8)),
+                    item.viewing && h('span', { key: 'cur', className: 'pt-muted', style: { fontSize: 11, flex: 'none' } }, text('(当前)', '(Here)'))
+                  ].filter(Boolean);
+                  const baseStyle = {
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    maxWidth: '100%',
+                    padding: '4px 9px',
+                    borderRadius: 8,
+                    fontSize: 12,
+                    border: '1px solid color-mix(in srgb, var(--foreground, #0f172a) 12%, transparent)',
+                    background: 'var(--background, transparent)',
+                    color: 'var(--foreground)'
+                  };
+                  return canJump
+                    ? h('button', {
+                      key: item.id,
+                      type: 'button',
+                      'data-testid': 'agy-memory-blocker-item',
+                      title: text('点击跳转到该会话查看或停止', 'Click to jump to this conversation'),
+                      style: { ...baseStyle, cursor: 'pointer', font: 'inherit' },
+                      onClick: () => { void env.navigateToConversation(item.id, item.projectId || ''); }
+                    }, ...content)
+                    : h('span', {
+                      key: item.id,
+                      'data-testid': 'agy-memory-blocker-item',
+                      style: baseStyle
+                    }, ...content);
+                }),
+                hiddenBlockerCount > 0 && h('span', {
+                  key: 'more',
+                  className: 'pt-muted',
+                  style: { fontSize: 11.5 }
+                }, text(`另有 ${hiddenBlockerCount} 个活跃会话`, `+${hiddenBlockerCount} more`)))),
             lastError && h('div', { role: 'alert', className: 'text-error', style: { fontSize: 12 } }, lastError)),
           h(Uy, {
             variant: 'ghost',
@@ -634,6 +873,9 @@
       refreshSnapshot,
       triggerBoost,
       triggerRestartLs,
+      triggerArmRestartLs,
+      triggerCancelRestartLs,
+      triggerReloadWindow,
       getSnapshot: () => snapshot,
       getLastBoost: () => lastBoostResult,
       renderPanel,
@@ -644,6 +886,8 @@
         pollTimer = null;
         pollInterval = 0;
         clearTimeout(reconnectTimer);
+        clearTimeout(reloadResetTimer);
+        reloadResetTimer = null;
         clearPillFeedback();
         doc?.removeEventListener?.('visibilitychange', ensurePolling);
         doc?.documentElement?.removeAttribute?.('data-agy-memory-eco');
@@ -683,6 +927,31 @@
           currentId: env.currentId,
           isTurnBusy: () => env.isTurnRunning?.() || env.adapter?.languageServerBusy?.() === true,
           isLanguageServerBusy: () => env.isTurnRunning?.() || env.adapter?.languageServerBusy?.() !== false,
+          getBusyConversations: () => {
+            try {
+              const res = env.adapter?.conversations?.list?.();
+              const list = Array.isArray(res?.conversations) ? res.conversations : [];
+              return list
+                .filter(c => c && (c.running || c.waiting))
+                .sort((a, b) => (Number(Boolean(b.running)) - Number(Boolean(a.running)))
+                  || ((Number(b.updatedAtMs) || 0) - (Number(a.updatedAtMs) || 0)))
+                .map(c => ({
+                  id: c.id,
+                  title: c.title || String(c.id || '').slice(0, 8),
+                  projectId: c.projectId || '',
+                  status: c.waiting ? 'waiting' : 'running',
+                  viewing: Boolean(c.viewing)
+                }));
+            } catch {
+              return [];
+            }
+          },
+          navigateToConversation: typeof env.navigateToConversation === 'function'
+            ? (id, projectId = '') => env.navigateToConversation(id, projectId)
+            : undefined,
+          reloadWindow: typeof env.window?.location?.reload === 'function'
+            ? () => env.window.location.reload()
+            : undefined,
           openManagementTab: env.openManagementTab,
           emit: env.emit,
           uiText: env.uiText
