@@ -9,9 +9,11 @@ import {
   analyzeProcessTable,
   checkpointIdleConversationWals,
   collectMemorySnapshot,
+  createQueuedLsRestart,
   inspectConversationWals,
   parsePosixPsOutput,
   parseWindowsCimOutput,
+  preflightLanguageServerRestart,
   resetMemoryBoosterStateForTests,
   restartLanguageServerSafely,
   runSafeMemoryBoost,
@@ -1009,9 +1011,10 @@ test('default runSafeMemoryBoost skips SQLite WAL mutation (preserving databaseS
       assert.equal(cachesDiscarded, 1);
       assert.equal(scans, 2);
 
-      // Busy turn with 0 orphans skips GC and skips the second ps scan
+      // Busy turn still runs lossless console + GC cleanup, skips WAL checkpointing, and marks whileBusy
       scans = 0;
       cachesDiscarded = 0;
+      let walCheckpoints = 0;
       const busyBoost = await runSafeMemoryBoost({
         appDir: dir,
         activeConversationId: 'active-conv',
@@ -1019,12 +1022,36 @@ test('default runSafeMemoryBoost skips SQLite WAL mutation (preserving databaseS
         selfPid: 100,
         isBusy: true,
         listProcesses,
-        onDiscardCaches: async () => { cachesDiscarded++; return { consoleCleared: 1, gcWindows: 1 }; },
-        settleMs: 50
+        onDiscardCaches: async ({ isBusy }) => {
+          assert.equal(isBusy, true);
+          cachesDiscarded++;
+          return { consoleCleared: 1, gcWindows: 1 };
+        },
+        checkpointWals: () => {
+          walCheckpoints++;
+          return { checkpointedCount: 1, reclaimedDiskMb: 2 };
+        },
+        settleMs: 0
       });
-      assert.equal(busyBoost.skippedBusy, true);
-      assert.equal(cachesDiscarded, 0, 'busy turn must not force V8 GC');
-      assert.equal(scans, 1, 'busy turn with 0 orphans needs only 1 process scan');
+      assert.equal(busyBoost.whileBusy, true);
+      assert.equal(Boolean(busyBoost.skippedBusy), false);
+      assert.equal(cachesDiscarded, 1, 'busy turn still runs lossless console and V8 GC cleanup');
+      assert.equal(walCheckpoints, 0, 'busy turn must still skip SQLite WAL checkpointing');
+      assert.equal(scans, 2, 'busy turn resamples processes after cache cleanup');
+
+      // Without onDiscardCaches and with 0 orphans, busy turn avoids redundant second process scan
+      scans = 0;
+      const noCacheBusyBoost = await runSafeMemoryBoost({
+        appDir: dir,
+        activeConversationId: 'active-conv',
+        platform: 'darwin',
+        selfPid: 100,
+        isBusy: true,
+        listProcesses,
+        settleMs: 0
+      });
+      assert.equal(noCacheBusyBoost.whileBusy, true);
+      assert.equal(scans, 1, 'busy turn with no cleanup work needs only 1 process scan');
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1126,7 +1153,7 @@ test('memory-guard service enforces boost cooldown and pill displays transient f
     uiText: zh => zh,
     request: async (_method, payload) => {
       if (payload?.isBusy) {
-        return { ok: true, skippedBusy: true, sampledDeltaMb: 0, killedOrphansCount: 0, snapshot: mockBoostReply.snapshot };
+        return { ok: true, whileBusy: true, sampledDeltaMb: 0, killedOrphansCount: 0, snapshot: mockBoostReply.snapshot };
       }
       return mockBoostReply;
     }
@@ -1151,13 +1178,314 @@ test('memory-guard service enforces boost cooldown and pill displays transient f
   await pill.onClick();
   assert.equal(pill.children[1].textContent, '已整理 / 右键回血');
 
-  // Active turn skips heavy GC and informs user
+  // Active turn still cleans frontend caches and shows concise feedback instead of blocking
   busy = true;
   await pill.onClick();
-  assert.equal(pill.children[1].textContent, '回复中，空闲再清');
+  assert.equal(pill.children[1].textContent, '已轻清 / 右键回血');
+
+  mockBoostReply = {
+    ok: true,
+    sampledDeltaMb: 0,
+    killedOrphansCount: 0,
+    snapshot: { ok: true, totalMb: 1800, tone: 'healthy', orphans: [], lsMb: 420, canRestartLs: false }
+  };
+  await pill.onClick();
+  assert.equal(pill.children[1].textContent, '已轻清');
 
   guard.dispose();
   assert.equal(scheduledTimeouts.length, 0);
+});
+
+test('memory-guard service allows lossless boost while busy and exposes queued LS restart RPCs', async () => {
+  const routes = new Map();
+  let disposeService;
+  let gcCalls = 0;
+  let consoleCalls = 0;
+  await registerMemoryGuard({
+    registerRpc(_mod, name, handler) { routes.set(name, handler); },
+    onUnload(_mod, fn) { disposeService = fn; }
+  }, {
+    pluginRoot: REPO_ROOT,
+    localLanguageServerBusy: async () => true,
+    discardConsoleEntries: async () => (++consoleCalls, 1),
+    collectGarbage: async () => (++gcCalls, 2)
+  });
+
+  try {
+    assert.equal(typeof routes.get('memory.armRestartLs'), 'function');
+    assert.equal(typeof routes.get('memory.cancelRestartLs'), 'function');
+    const boost = routes.get('memory.boost');
+    const first = await boost({ conversationId: 'c1', isBusy: true }, { sshKind: 'local' });
+    assert.equal(first.ok, true);
+    assert.equal(first.whileBusy, true);
+    assert.equal(gcCalls, 1, 'busy service boost still runs GC');
+    assert.equal(consoleCalls, 1, 'busy service boost still discards console entries');
+    assert.equal(first.snapshot.lsRestartArmed, false);
+
+    const second = await boost({ conversationId: 'c1', isBusy: true }, { sshKind: 'local' });
+    assert.equal(second.cooldownSkipped, true, 'busy boost respects cooldown');
+    assert.equal(gcCalls, 1);
+
+    await assert.rejects(
+      () => routes.get('memory.armRestartLs')({}, { sshKind: 'ssh' }),
+      /SSH/
+    );
+    const canceled = await routes.get('memory.cancelRestartLs')({}, { sshKind: 'local' });
+    assert.deepEqual(canceled, { ok: true, armed: false });
+  } finally {
+    disposeService?.();
+  }
+});
+
+test('createQueuedLsRestart waits for sustained idle, handles transient busy races, cancel, and timeout', async () => {
+  resetMemoryBoosterStateForTests();
+  let nowMs = 1_700_000_000_000;
+  let busyState = true;
+  let restarts = 0;
+  let triggered = 0;
+  let failNextRestartWith = null;
+
+  const listProcesses = async () => [
+    { pid: 200, ppid: 1, rssMb: 200, etime: '02:00', cmd: '/Applications/Antigravity.app/Contents/MacOS/Antigravity' },
+    { pid: 205, ppid: 200, rssMb: 2400, etime: '02:00', cmd: '/Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --subclient_type hub' }
+  ];
+
+  const queue = createQueuedLsRestart({
+    preflight: opts => preflightLanguageServerRestart({ ...opts, listProcesses, platform: 'darwin', selfPid: 299, now: nowMs }),
+    restart: async ({ checkActivity }) => {
+      if (failNextRestartWith) {
+        const err = failNextRestartWith;
+        failNextRestartWith = null;
+        throw err;
+      }
+      const busy = await checkActivity?.();
+      if (busy !== false) throw new Error('仍有会话或后台任务正在运行，请全部结束后再试');
+      restarts++;
+      return { ok: true, restarting: true, lsPid: 205, beforeLsMb: 2400 };
+    },
+    checkActivity: async () => busyState,
+    onTriggered: () => { triggered++; },
+    pollIntervalMs: 60_000,
+    requiredIdleStreak: 2,
+    maxWaitMs: 30_000,
+    now: () => nowMs
+  });
+
+  try {
+    // 1. Arm while busy -> stays armed and does not restart yet
+    const armed = await queue.arm({ isRemoteSsh: false });
+    assert.equal(armed.ok, true);
+    assert.equal(armed.armed, true);
+    assert.equal(armed.lsPid, 205);
+    assert.equal(queue.status().lsRestartArmed, true);
+    assert.equal(restarts, 0);
+
+    // 2. One idle tick is not enough; busy tick resets streak
+    busyState = false;
+    await queue.tick();
+    assert.equal(restarts, 0, 'single idle tick must not restart yet');
+    assert.equal(queue.status().lsRestartArmed, true);
+
+    busyState = true;
+    await queue.tick();
+    busyState = false;
+    await queue.tick();
+    assert.equal(restarts, 0, 'busy interruption resets idle streak');
+
+    // 3. Transient busy error during restart keeps armed and resets streak
+    failNextRestartWith = new Error('仍有会话或后台任务正在运行，请全部结束后再试');
+    await queue.tick();
+    assert.equal(restarts, 0);
+    assert.equal(queue.status().lsRestartArmed, true, 'transient busy error keeps armed');
+
+    // 4. Two consecutive idle ticks trigger restart and disarm
+    await queue.tick();
+    assert.equal(restarts, 0);
+    await queue.tick();
+    assert.equal(restarts, 1);
+    assert.equal(triggered, 1);
+    assert.equal(queue.status().lsRestartArmed, false);
+
+    // 5. Arm when already idle restarts immediately without arming
+    const immediate = await queue.arm({ isRemoteSsh: false });
+    assert.equal(immediate.restarting, true);
+    assert.equal(immediate.armed, false);
+    assert.equal(restarts, 2);
+    assert.equal(queue.status().lsRestartArmed, false);
+
+    // 6. Cancel disarms and prevents subsequent ticks from firing
+    busyState = true;
+    await queue.arm({ isRemoteSsh: false });
+    assert.equal(queue.status().lsRestartArmed, true);
+    queue.cancel();
+    assert.equal(queue.status().lsRestartArmed, false);
+    busyState = false;
+    await queue.tick();
+    await queue.tick();
+    assert.equal(restarts, 2);
+
+    // 7. Max-wait expiration auto-disarms
+    busyState = true;
+    await queue.arm({ isRemoteSsh: false });
+    nowMs += 31_000;
+    await queue.tick();
+    assert.equal(queue.status().lsRestartArmed, false, 'expired armed restart auto-disarms');
+
+    // 8. Permanent error disarms
+    await queue.arm({ isRemoteSsh: false });
+    busyState = false;
+    failNextRestartWith = new Error('语言管家当前占用低于重启阈值');
+    await queue.tick();
+    await queue.tick();
+    assert.equal(queue.status().lsRestartArmed, false, 'permanent error disarms queue');
+  } finally {
+    queue.dispose();
+    resetMemoryBoosterStateForTests();
+  }
+});
+
+test('memory-orb panel renders Reload Window, busy blocker jump chips, light-LS label, and armed LS restart flow', async () => {
+  const vm = await import('node:vm');
+  const { readFileSync } = await import('node:fs');
+  const code = readFileSync(join(REPO_ROOT, 'plugins', 'memory-guard', 'memory-orb.js'), 'utf8');
+  const sandbox = { globalThis: {}, setTimeout, clearTimeout, setInterval, clearInterval };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(code, sandbox);
+
+  let reloaded = 0;
+  const jumped = [];
+  const rpcCalls = [];
+  let lsArmed = false;
+  let currentSnap = {
+    ok: true,
+    totalMb: 2700,
+    rawRssMb: 3000,
+    tone: 'warm',
+    processCount: 16,
+    lsPid: 86489,
+    lsMb: 411,
+    lsRestartMinMb: 600,
+    canRestartLs: false,
+    lsRestartArmed: false,
+    lsCooldownRemainingMs: 0,
+    buckets: { rendererMb: 1430, languageServerMb: 411, pluginsMcpMb: 859, orphansMb: 0 },
+    orphans: [],
+    topProcesses: [],
+    walSummary: { totalWalFiles: 2, totalWalMb: 12, staleCount: 0, staleWalMb: 0 }
+  };
+
+  const guard = sandbox.__agyCreateMemoryGuard({
+    document: null,
+    window: {},
+    options: () => ({ enabled: true, memoryOrb: true }),
+    hasModule: id => id === 'memory-guard',
+    currentId: () => 'conv-1',
+    isTurnBusy: () => true,
+    isLanguageServerBusy: () => true,
+    getBusyConversations: () => [
+      { id: 'conv-1', title: '当前修复任务', projectId: 'p1', status: 'running', viewing: true },
+      { id: 'conv-2', title: '等待审批的旧会话', projectId: 'p2', status: 'waiting', viewing: false }
+    ],
+    navigateToConversation: (id, projectId) => { jumped.push({ id, projectId }); },
+    reloadWindow: () => { reloaded++; },
+    uiText: zh => zh,
+    request: async (method, payload) => {
+      rpcCalls.push({ method, payload });
+      if (method === 'memory.snapshot') return { ...currentSnap, lsRestartArmed: lsArmed };
+      if (method === 'memory.boost') {
+        return {
+          ok: true,
+          whileBusy: true,
+          sampledDeltaMb: -64,
+          killedOrphansCount: 0,
+          snapshot: { ...currentSnap, totalMb: 2636, lsRestartArmed: lsArmed }
+        };
+      }
+      if (method === 'memory.armRestartLs') {
+        lsArmed = true;
+        return { ok: true, armed: true, armedAtMs: 123456, lsPid: currentSnap.lsPid, beforeLsMb: currentSnap.lsMb };
+      }
+      if (method === 'memory.cancelRestartLs') {
+        lsArmed = false;
+        return { ok: true, armed: false };
+      }
+      return null;
+    }
+  });
+
+  const h = (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity).filter(v => v !== false && v != null) });
+  const findByTestId = (node, id, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    if (Array.isArray(node)) { for (const c of node) findByTestId(c, id, out); return out; }
+    if (node.props?.['data-testid'] === id) out.push(node);
+    for (const c of node.children || []) findByTestId(c, id, out);
+    return out;
+  };
+  const render = () => guard.renderPanel({
+    R: {},
+    h,
+    t: s => s,
+    text: zh => zh,
+    card: (title, body, right) => h('section', { className: 'pt-card' }, title, right, body),
+    Select: p => h('select', p),
+    Uy: (p, ...ch) => h('button', p, ...ch),
+    TP: (_p, ...ch) => h('div', null, ...ch),
+    UP: p => h('div', { 'data-testid': p['data-testid'] }, p.label, p.rightElement),
+    XP: p => h('input', p),
+    toggle: (k, l) => h('div', { 'data-testid': `agy-setting-row-${k}` }, l)
+  });
+
+  await guard.refreshSnapshot(true);
+  let tree = render();
+
+  // 1. Light LS (<600 MB) shows honest disabled label instead of "等待全部空闲"
+  let lsBtn = findByTestId(tree, 'agy-memory-panel-restart-ls')[0];
+  assert.equal(lsBtn.props.disabled, true);
+  assert.match(JSON.stringify(lsBtn), /语言管家很轻/);
+
+  // 2. Reload Window button works while busy
+  const reloadBtn = findByTestId(tree, 'agy-memory-panel-reload-window')[0];
+  assert.equal(reloadBtn.props.disabled, false);
+  reloadBtn.props.onClick();
+  assert.equal(reloaded, 1);
+
+  // 3. Busy blockers card lists running + waiting conversations and jumps on click
+  const blockerBtns = findByTestId(tree, 'agy-memory-blocker-item');
+  assert.equal(blockerBtns.length, 2);
+  assert.match(JSON.stringify(blockerBtns[0]), /运行中/);
+  assert.match(JSON.stringify(blockerBtns[1]), /等待确认/);
+  blockerBtns[1].props.onClick();
+  assert.deepEqual(jumped, [{ id: 'conv-2', projectId: 'p2' }]);
+
+  // 4. Safe Boost runs while busy and reports honest summary
+  await guard.triggerBoost();
+  tree = render();
+  const boostBanner = findByTestId(tree, 'agy-memory-last-boost')[0];
+  assert.match(JSON.stringify(boostBanner), /采样占用下降 64 MiB/);
+  assert.match(JSON.stringify(boostBanner), /后台会话未受影响/);
+
+  // 5. Heavy LS while busy offers "预约空闲回血", arms, shows banner, and cancels cleanly
+  currentSnap = { ...currentSnap, lsMb: 1850, canRestartLs: true };
+  await guard.refreshSnapshot(true);
+  tree = render();
+  lsBtn = findByTestId(tree, 'agy-memory-panel-restart-ls')[0];
+  assert.equal(lsBtn.props.disabled, false);
+  assert.match(JSON.stringify(lsBtn), /预约空闲回血/);
+
+  await lsBtn.props.onClick();
+  assert.equal(rpcCalls.some(c => c.method === 'memory.armRestartLs'), true);
+  tree = render();
+  assert.equal(findByTestId(tree, 'agy-memory-ls-armed-banner').length, 1);
+  lsBtn = findByTestId(tree, 'agy-memory-panel-restart-ls')[0];
+  assert.equal(lsBtn.props.disabled, false);
+  assert.match(JSON.stringify(lsBtn), /取消预约回血/);
+
+  await lsBtn.props.onClick();
+  assert.equal(rpcCalls.some(c => c.method === 'memory.cancelRestartLs'), true);
+  tree = render();
+  assert.equal(findByTestId(tree, 'agy-memory-ls-armed-banner').length, 0);
+
+  guard.dispose();
 });
 
 test('native-host collectGarbage covers Browser target and unattached webview targets and closes ephemeral sockets', async () => {
