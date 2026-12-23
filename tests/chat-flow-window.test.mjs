@@ -356,15 +356,14 @@ test('chat-flow window controller drives the workbench factory and disposes it',
   assert.equal(calls.at(-1), 'dispose');
 });
 
-test('chat-flow removes its custom outline when the native conversation navigator appears', () => {
+test('chat-flow keeps one outline across native navigation, view changes and missing state', t => {
   let nativeVisible = false;
-  const view = {
+  const newView = () => ({
     isConnected: true,
-    querySelector(selector) {
-      if (selector !== '[data-testid="conversation-navigator"]' || !nativeVisible) return null;
-      return { closest: () => null };
-    }
-  };
+    querySelector: selector => nativeVisible && selector.includes('conversation-navigator') ? { closest: () => null } : null
+  });
+  let view = newView();
+  let state = { conversationId: 'c1', turns: [{}, {}] };
   const doc = {
     head: { append() {} }, body: {},
     documentElement: { toggleAttribute() {}, removeAttribute() {} },
@@ -373,8 +372,9 @@ test('chat-flow removes its custom outline when the native conversation navigato
     querySelector: selector => selector === '[data-testid="conversation-view"]' ? view : null,
     querySelectorAll: () => []
   };
-  const mounted = [];
-  const dropped = [];
+  const roots = new Map();
+  const other = { kind: 'user-fold', mount: { isConnected: true }, source: view };
+  roots.set('other', other);
   const options = { enabled: true, keepTurnOutline: true };
   const context = vm.createContext({
     document: doc, location: { pathname: '/c/c1', search: '' }, AbortController, setTimeout, clearTimeout,
@@ -386,21 +386,37 @@ test('chat-flow removes its custom outline when the native conversation navigato
     R: { createElement: () => ({}) }, h: () => ({}), document: doc, window: {}, adapter: {}, request: async () => ({}),
     options: () => options, change: async () => {}, hasModule: id => id === 'chat-flow', getService: () => null,
     getPanels: () => ({ Outline: () => ({}) }), isSsh: () => false, isMac: false, currentId: () => 'c1',
-    state: () => ({ conversationId: 'c1', turns: [{}, {}] }), stateForConversation: () => null,
+    state: () => state, stateForConversation: () => null,
     isExecActive: () => false, isTurnRunning: () => false, turnFor: () => null, findResponseActionRow: () => null,
     refresh() {}, mount() {}, emit() {}, useRevision: () => 0, t: value => value, uiText: (_zh, en) => en,
     navigateToConversation() {}, copyConversationMarkdown() {}, branchAndNavigate() {},
-    renderRoot: (_key, _parent, _before, _source, _tree, kind) => mounted.push(kind),
-    rootsEntries: () => [], dropRoot() {}, dropRoots: kinds => dropped.push(...kinds),
+    renderRoot: (key, _parent, _before, source, _tree, kind) => roots.set(key, { kind, source, mount: { isConnected: true } }),
+    rootsEntries: () => [...roots], dropRoot: key => roots.delete(key),
+    dropRoots(kinds) { for (const [key, entry] of roots) if (kinds.includes(entry.kind)) roots.delete(key); },
     writeClipboardText: async () => {}, notify() {}, onConversationMoved() {}
   });
 
-  controller.mountUi('c1');
-  assert.equal(mounted.filter(kind => kind === 'outline').length, 1, 'custom outline mounts before native navigation is visible');
+  t.after(() => controller.dispose());
+  const check = (expected, message) => {
+    controller.mountUi('c1');
+    assert.deepEqual([...roots.keys()], expected ? ['other', view] : ['other'], message);
+  };
+  check(true, 'fallback mounts while native navigation is absent');
+  check(true, 'a second repaint keeps exactly one root');
   nativeVisible = true;
-  controller.mountUi('c1');
-  assert.ok(dropped.includes('outline'), 'custom outline root is removed once native navigation appears');
-  controller.dispose();
+  check(false, 'a late native navigator takes over');
+  nativeVisible = false;
+  check(true, 'the fallback returns when the navigator is hidden');
+  view = newView();
+  check(true, 'a connected prior view must not keep its outline');
+  state = null;
+  check(false, 'no stale rail while loading a different conversation');
+  state = { conversationId: 'c1', turns: [{}] };
+  check(false, 'a single turn needs no outline');
+  state.turns.push({});
+  check(true, 'new turns restore the outline');
+  options.keepTurnOutline = false;
+  check(false, 'turning off the outline leaves other UI roots alone');
 });
 
 test('chat-flow single-tilde guard unstrikes ~ranges~ while preserving ~~strikethrough~~ and <del>, and cleans up on dispose', () => {
