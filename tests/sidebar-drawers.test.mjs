@@ -595,3 +595,203 @@ test('sidebar-drawers never turns the entire unwrapped list into a horizontal se
   ctrl.dispose();
   assert.equal(pinned.getAttribute('data-agy-drawer-sec-row'), null);
 });
+
+test('sidebar-drawers + native-sidebar-core use Antigravity native sidebar_collapsed_sections as single source of truth', () => {
+  const persisted = new Map([
+    ['sidebar_collapsed_sections', JSON.stringify(['proj-closed', 'convgroup:custom'])]
+  ]);
+  const storageService = {
+    get: k => persisted.get(k),
+    store: (k, v) => { persisted.set(k, v); },
+    onDidChange: () => () => {}
+  };
+  const nativeSidebarItems = args => {
+    const collapsed = new Set(JSON.parse(persisted.get('sidebar_collapsed_sections') || '[]'));
+    const out = [{ type: 'section-header', id: 'section-projects', title: 'Projects' }];
+    for (const g of args.groups || []) {
+      const isCollapsed = collapsed.has(g.id);
+      out.push({ type: 'header', id: `header-${g.id}`, label: g.label, isCollapsed });
+      if (isCollapsed) continue;
+      const trunc = args.onlyShowFirstFewConvos?.[g.id] ?? true;
+      const slice = trunc ? g.items.slice(0, 5) : g.items;
+      for (const it of slice) out.push({ type: 'row', id: it.cascadeId, cascadeId: it.cascadeId, isIndented: true, groupId: g.id });
+      if (g.items.length > 5) out.push({ type: 'show-more', id: `show-more-${g.id}`, groupId: g.id, isIndented: true });
+    }
+    return out;
+  };
+  const rootEl = {
+    __reactFiber$native: {
+      tag: 10,
+      memoizedProps: { value: { core: { storageService } } },
+      return: null
+    }
+  };
+  const { doc } = makeMiniDom();
+  const sidebar = doc.createElement('div');
+  sidebar.setAttribute('data-testid', 'conversation-list-sidebar');
+  doc.body.appendChild(sidebar);
+  const vInner = doc.createElement('div');
+  sidebar.appendChild(vInner);
+
+  const projSec = doc.createElement('div');
+  projSec.setAttribute('data-testid', 'section-header');
+  projSec.setAttribute('data-title', 'Projects');
+  const h2 = doc.createElement('h2');
+  h2.textContent = 'Projects';
+  projSec.appendChild(h2);
+  vInner.appendChild(projSec);
+
+  const vOpen = doc.createElement('div');
+  vOpen.setAttribute('data-sidebar-section-drop-id', 'proj-open');
+  const btnOpen = doc.createElement('button');
+  btnOpen.setAttribute('data-testid', 'project-header');
+  btnOpen.setAttribute('aria-expanded', 'true');
+  btnOpen.textContent = 'OpenProj';
+  vOpen.appendChild(btnOpen);
+  vInner.appendChild(vOpen);
+
+  const vClosed = doc.createElement('div');
+  vClosed.setAttribute('data-sidebar-section-drop-id', 'proj-closed');
+  vClosed.setAttribute('data-sidebar-section-collapsed', 'true');
+  const btnClosed = doc.createElement('button');
+  btnClosed.setAttribute('data-testid', 'project-header');
+  btnClosed.setAttribute('aria-expanded', 'false');
+  btnClosed.textContent = 'ClosedProj';
+  vClosed.appendChild(btnClosed);
+  vInner.appendChild(vClosed);
+
+  const ctx = vm.createContext({
+    document: {
+      ...doc,
+      querySelector: sel => (sel === '#root' ? { firstElementChild: rootEl } : doc.querySelector(sel)),
+      querySelectorAll: sel => doc.querySelectorAll(sel)
+    },
+    __agyNativeBindings: { names: { resolve: 'sjc', segment: 'Yyc', menu: 'lHc', sidebarItems: 'VWc' } },
+    VWc: nativeSidebarItems
+  });
+  ctx.globalThis = ctx;
+  vm.runInContext(clientSource, ctx);
+  vm.runInContext(readFileSync(new URL('../plugins/workspace-nav/native-sidebar-core.js', import.meta.url), 'utf8'), ctx);
+  vm.runInContext(drawersSource, ctx);
+  const adapter = ctx.__agyNativeAdapter;
+  assert.equal(adapter.hasNativeSidebarCollapse(), true);
+
+  const groups = [
+    { id: 'proj-open', label: 'OpenProj', items: Array.from({ length: 7 }, (_, i) => ({ cascadeId: `o${i}` })) },
+    { id: 'proj-closed', label: 'ClosedProj', items: [{ cascadeId: 'c0' }] }
+  ];
+  const runItems = () => ctx.VWc({ groups, groupBy: 'project', onlyShowFirstFewConvos: {} });
+
+  const ctrl = ctx.__agyCreateSidebarDrawers({
+    doc,
+    win: { requestAnimationFrame: fn => { fn(); return 1; }, cancelAnimationFrame: () => {} },
+    storage: { getItem: () => null, setItem: () => {} },
+    adapter,
+    options: () => ({ language: 'zh-CN' }),
+    currentId: () => ''
+  });
+  ctrl.sync({ enabled: true });
+
+  // 1. Clicking project-header button itself must pass through untouched to Antigravity native onClick
+  let nativeClicks = 0;
+  btnClosed.addEventListener('click', ev => {
+    if (!ev.defaultPrevented) nativeClicks += 1;
+  });
+  btnClosed.click();
+  assert.equal(nativeClicks, 1, 'native project-header click is never hijacked');
+
+  // 2. Clicking chevron toggles sidebar_collapsed_sections natively
+  const chevClosed = btnClosed.querySelector('[data-testid="agy-project-drawer-chevron"]');
+  chevClosed.click();
+  assert.deepEqual(JSON.parse(persisted.get('sidebar_collapsed_sections')), ['convgroup:custom']);
+
+  // 3. Collapse All writes all project IDs while preserving non-project convgroup IDs
+  projSec.querySelector('[data-testid="agy-sidebar-collapse-all"]').click();
+  assert.deepEqual(JSON.parse(persisted.get('sidebar_collapsed_sections')).sort(), ['convgroup:custom', 'proj-closed', 'proj-open']);
+
+  // 4. Expand All clears project IDs, preserves convgroup:custom, and removes show-more on open projects
+  projSec.querySelector('[data-testid="agy-sidebar-expand-all"]').click();
+  assert.deepEqual(JSON.parse(persisted.get('sidebar_collapsed_sections')), ['convgroup:custom']);
+  const expanded = runItems();
+  assert.equal(expanded.filter(x => x.type === 'row' && x.groupId === 'proj-open').length, 7);
+  assert.equal(expanded.some(x => x.type === 'show-more'), false);
+
+  // 5. Even while expandAll is active, natively collapsing one project is never overridden back open
+  adapter.toggleNativeProjectCollapsed('proj-open', true);
+  const afterSingleCollapse = runItems();
+  assert.equal(afterSingleCollapse.find(x => x.id === 'header-proj-open').isCollapsed, true);
+  assert.equal(afterSingleCollapse.filter(x => x.type === 'row' && x.groupId === 'proj-open').length, 0);
+
+  ctrl.dispose();
+  adapter.dispose();
+});
+
+test('sidebar-drawers enforces single active instance per document, removes listeners cleanly, and heals stale DOM when disabled', () => {
+  const { doc } = makeMiniDom();
+  const sidebar = doc.createElement('div');
+  sidebar.setAttribute('data-testid', 'conversation-list-sidebar');
+  doc.body.appendChild(sidebar);
+  const vInner = doc.createElement('div');
+  sidebar.appendChild(vInner);
+
+  const pinSec = doc.createElement('div');
+  pinSec.setAttribute('data-testid', 'pinned-section-header');
+  const pinH2 = doc.createElement('h2');
+  pinH2.textContent = 'Pinned';
+  pinSec.appendChild(pinH2);
+  vInner.appendChild(pinSec);
+
+  const vProj = doc.createElement('div');
+  vProj.setAttribute('data-sidebar-section-drop-id', 'proj-1');
+  const hdrBtn = doc.createElement('button');
+  hdrBtn.setAttribute('data-testid', 'project-header');
+  hdrBtn.textContent = 'agy-max';
+  let removedClicks = 0;
+  hdrBtn.removeEventListener = type => { if (type === 'click') removedClicks += 1; };
+  vProj.appendChild(hdrBtn);
+  vInner.appendChild(vProj);
+
+  const ctx = vm.createContext({ globalThis: {} });
+  ctx.globalThis = ctx;
+  vm.runInContext(drawersSource, ctx);
+
+  const adapter = {
+    sidebarDrawerSnapshot: () => ({ projectIds: ['proj-1'], countsByProject: { 'proj-1': 2 }, loosePinnedCount: 4 }),
+    setSidebarDrawers() {},
+    setSidebarFoldState() {}
+  };
+  const makeCtrl = () => ctx.__agyCreateSidebarDrawers({
+    doc,
+    win: { requestAnimationFrame: fn => { fn(); return 1; }, cancelAnimationFrame: () => {} },
+    storage: { getItem: () => null, setItem: () => {} },
+    adapter,
+    options: () => ({ language: 'zh-CN' }),
+    currentId: () => ''
+  });
+
+  // 1. Rogue/duplicate instance automatically disposes the previous one on the same document
+  const c1 = makeCtrl();
+  c1.sync({ enabled: true });
+  assert.equal(doc.querySelectorAll('style[data-agy-sidebar-drawers-style]').length, 1);
+  assert.equal(doc.querySelector('[data-testid="agy-pinned-drawer-count"]')?.textContent, '4 项');
+
+  const c2 = makeCtrl();
+  assert.equal(doc.querySelectorAll('style[data-agy-sidebar-drawers-style]').length, 0, 'new instance disposes old instance style');
+  assert.equal(doc.querySelector('[data-testid="agy-pinned-drawer-count"]'), null, 'old 4 项 badge removed');
+  assert.equal(removedClicks, 1, 'old header click listener explicitly removed');
+
+  // 2. Calling sync({ enabled: false }) on a never-enabled controller still heals orphaned drawer DOM/styles
+  const strayStyle = doc.createElement('style');
+  strayStyle.setAttribute('data-agy-sidebar-drawers-style', '1');
+  doc.head.appendChild(strayStyle);
+  const strayBadge = doc.createElement('span');
+  strayBadge.setAttribute('data-agy-powertools-root', 'sidebar-drawers');
+  strayBadge.setAttribute('data-testid', 'agy-pinned-drawer-count');
+  strayBadge.textContent = '4 项';
+  pinSec.appendChild(strayBadge);
+
+  c2.sync({ enabled: false });
+  assert.equal(doc.querySelectorAll('style[data-agy-sidebar-drawers-style]').length, 0);
+  assert.equal(doc.querySelector('[data-testid="agy-pinned-drawer-count"]'), null);
+  c2.dispose();
+});

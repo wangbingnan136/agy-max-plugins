@@ -1,5 +1,6 @@
 (() => {
   const ROOT_ATTR = 'data-agy-sidebar-uniform';
+  const ACTIVE_KEY = Symbol.for('agy.sidebarUniform.active');
   const UNIFORM_ATTRS = [
     'data-agy-sec-icon',
     'data-agy-sec-icon-btn',
@@ -81,6 +82,9 @@
   // Uniform flat sidebar section headers (native Pinned / Projects icons, 14px/36px rhythm, +25px row plumb line).
   globalThis.__agyCreateSidebarUniform = function createSidebarUniform(env = {}) {
     const doc = env.document || (typeof document !== 'undefined' ? document : null);
+    if (doc && doc[ACTIVE_KEY]) {
+      try { doc[ACTIVE_KEY]?.dispose?.(); } catch {}
+    }
     let enabled = false;
     let disposed = false;
     let styleEl = null;
@@ -277,6 +281,7 @@
       scrollAc = null;
       styleEl?.remove?.();
       styleEl = null;
+      for (const s of doc?.querySelectorAll?.('style[data-agy-sidebar-uniform-style]') || []) s.remove?.();
       doc?.documentElement?.removeAttribute?.(ROOT_ATTR);
       clearTags();
     }
@@ -295,14 +300,17 @@
       }
     }
 
-    return {
+    const api = {
       sync,
       decorate,
       dispose() {
         disposed = true;
         enabled = false;
+        if (doc && doc[ACTIVE_KEY] === api) delete doc[ACTIVE_KEY];
         teardownDom();
       }
     };
+    if (doc) doc[ACTIVE_KEY] = api;
+    return api;
   };
 })();
