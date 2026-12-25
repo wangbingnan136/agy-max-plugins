@@ -2782,12 +2782,12 @@ test('mountedAgentProviders merges registry and DOM composers, deduplicates by c
     }
   };
 
-  let queryAllCalls = 0;
+  const scannedSelectors = [];
   const context = vm.createContext({
     document: {
       querySelector: () => pageEl,
       querySelectorAll: sel => {
-        queryAllCalls++;
+        scannedSelectors.push(sel);
         if (sel === '[data-testid="model-selector-trigger"]') return [triggerForCid2, detachedEl];
         if (sel.includes('Message input')) return [composerForCid3];
         return [];
@@ -2798,7 +2798,10 @@ test('mountedAgentProviders merges registry and DOM composers, deduplicates by c
 
   const list = context.__agyNativeAdapter.mountedAgentProviders();
   assert.equal(list.length, 3);
-  assert.equal(queryAllCalls, 2, 'mountedAgentProviders should avoid redundant resolveAgentProvider DOM scans when cid is already known or directly attached');
+  // Newer cores look up the semantic input anchor in addition to legacy aria labels.
+  const expected = ['[data-testid="model-selector-trigger"]', '[aria-label="Message input"],[data-agy-original-aria-label="Message input"]'];
+  if (scannedSelectors.includes('[data-testid="agent-input-box"]')) expected.push('[data-testid="agent-input-box"]');
+  assert.deepEqual(scannedSelectors.sort(), expected.sort(), 'scan each distinct anchor once, never per conversation');
   assert.deepEqual(Array.from(list, x => x.conversationId), ['cid-reg-1', 'cid-reg-2', 'cid-dom-3']);
   assert.equal(list[0].provider, prov1);
   assert.equal(list[0].selectedModel, null);

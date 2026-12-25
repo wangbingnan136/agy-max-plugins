@@ -291,8 +291,8 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
     useEffect: () => {},
     useSyncExternalStore: (_, getSnap) => getSnap()
   };
-  const dashboardCode = readFileSync(coreUrl('lib/dashboard.mjs'), 'utf8').replaceAll('export function', 'function');
-  const helperCode = readFileSync(coreUrl('lib/account-helpers.mjs'), 'utf8').replaceAll('export function', 'function');
+  const dashboardCode = readFileSync(coreUrl('lib/dashboard.mjs'), 'utf8').replaceAll('export function', 'function').replaceAll('export const ', 'const ');
+  const helperCode = readFileSync(coreUrl('lib/account-helpers.mjs'), 'utf8').replaceAll('export function', 'function').replaceAll('export const ', 'const ');
   const panelsCode = readFileSync(coreUrl('lib/native-panels.js'), 'utf8');
   const busCode = readFileSync(coreUrl('packages/core/client-bus.js'), 'utf8');
   const telemetryPanelsCode = readFileSync(new URL('../plugins/telemetry/telemetry-panels.js', import.meta.url), 'utf8');

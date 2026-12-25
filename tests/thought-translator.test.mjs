@@ -320,8 +320,11 @@ test('fetchViaProxy sends HTTP request bytes through its SOCKS5 tunnel with zero
         pending = pending.subarray(3);
         stage = 1;
         socket.write(Buffer.from([5, 0]));
-      } else if (stage === 1 && pending.length >= 5 && pending.length >= 7 + pending[4]) {
-        connectPacket = pending.subarray(0, 7 + pending[4]);
+      } else if (stage === 1 && pending.length >= 5) {
+        // Current cores send IPv4 literals as ATYP 1, older ones as ATYP 3.
+        const packetLength = pending[3] === 1 ? 10 : 7 + pending[4];
+        if (pending.length < packetLength) return;
+        connectPacket = pending.subarray(0, packetLength);
         pending = pending.subarray(connectPacket.length);
         stage = 2;
         socket.write(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]));
@@ -343,7 +346,9 @@ test('fetchViaProxy sends HTTP request bytes through its SOCKS5 tunnel with zero
     );
     assert.equal(await response.text(), 'tunneled');
     assert.match(requestBytes, /^POST \/translate\?q=one HTTP\/1\.1\r\n/);
-    assert.equal(connectPacket.subarray(5, -2).toString('ascii'), '127.0.0.1');
+    assert.ok([1, 3].includes(connectPacket[3]));
+    const host = connectPacket[3] === 1 ? [...connectPacket.subarray(4, -2)].join('.') : connectPacket.subarray(5, -2).toString('ascii');
+    assert.equal(host, '127.0.0.1');
     assert.equal(connectPacket.readUInt16BE(connectPacket.length - 2), targetPort);
     assert.equal(directConnections, 0);
   } finally {
