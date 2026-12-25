@@ -1058,6 +1058,26 @@
         showRest && h('span', { className: 'agy-wavy-rest' }));
     }
 
+    function QuotaResetNotice() {
+      const [notice, setNotice] = R.useState(null);
+      R.useEffect(() => {
+        let active = true;
+        request('quota.latestReset', {}).then(reply => {
+          if (active && reply?.notice) setNotice(reply.notice);
+        }).catch(() => {});
+        return () => { active = false; };
+      }, []);
+      if (!notice || !Number.isFinite(notice.announcedAt)) return null;
+      const time = new Date(notice.announcedAt).toLocaleString(options.language || 'zh-CN', { dateStyle: 'short', timeStyle: 'short' });
+      const label = notice.scope === 'all' ? uiText('最近全量重置', 'Latest full reset') : uiText('最近重置公告', 'Recent reset');
+      const link = { target: '_blank', rel: 'noopener noreferrer', style: { textDecoration: 'underline' } };
+      return h('div', { className: 'flex flex-wrap items-center gap-2 px-3 py-2 border-t border-border/60 text-xs', 'data-testid': 'agy-quota-reset-notice' },
+        h('a', { ...link, href: notice.source }, label + ' ' + time),
+        h('a', { ...link, href: 'https://gemini-resets.com/zh-CN?ref=gh-agy-max' }, 'Gemini Resets'),
+        h('button', { type: 'button', 'aria-label': uiText('关闭重置公告', 'Disable reset notices'),
+          onClick: () => { setNotice(null); void changeSettings({ quotaResetNotices: false }); } }, '×'));
+    }
+
     function ComposerQuotaDetails({ modelLabel, refreshing: controlledRefreshing, onRefresh, onClose }) {
       useRevision();
       const [localRefreshing, setLocalRefreshing] = R.useState ? R.useState(false) : [false, () => {}];
@@ -1244,6 +1264,7 @@
                   h(Md3WavyBar, { pct: b.pct, color: barColor, active: isCurrent, animated: isCurrent, tracked: isTracked }));
               })))
           : h('div', { className: 'border-t border-border/60 px-3 py-2.5 text-muted-foreground', style: { ...hairlineStyle, fontSize: 12 } }, uiText('暂无可用额度数据', 'No quota data available')),
+        options.quotaResetNotices === true && h(QuotaResetNotice),
         h('div', { className: 'border-t border-border/60 p-1.5', style: hairlineStyle },
           typeof KC === 'function' ? h(KC, { asChild: true }, openBtn) : openBtn));
     }

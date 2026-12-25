@@ -1,3 +1,4 @@
+import { createProxyFetcher } from '@agy-max/core/proxy.mjs';
 import { readJsonFile, writeAtomicFile } from '@agy-max/core/settings.mjs';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -822,5 +823,43 @@ export function createQuotaTracker(directory) {
       }
       return [...latestByBucket.values()];
     }
+  };
+}
+
+// One cache per service, shared by windows. Neither the URL nor request headers depend on the account.
+export function createResetReader({ directory, enabled, now = Date.now, fetcher = createProxyFetcher({ dataDir: directory }) }) {
+  let nextCheck = 0, current = null, pending = null;
+  return async function latestReset() {
+    if (!enabled()) return null;
+    if (pending) return pending;
+    if (now() < nextCheck) return current;
+    nextCheck = now() + 3600000;
+    pending = (async () => {
+      const res = await fetcher('https://gemini-resets.com/api/v1/status?ref=gh-agy-max', {
+        method: 'GET', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(6000),
+        timeoutMs: 6000, strictProxy: true
+      });
+      if (!res.ok || Number(res.headers?.get?.('content-length')) > 128 * 1024) {
+        await res.body?.cancel?.();
+        return null;
+      }
+      const chunks = [];
+      let bytes = 0;
+      for await (const chunk of res.body) {
+        bytes += chunk.byteLength;
+        if (bytes > 128 * 1024) return null;
+        chunks.push(chunk);
+      }
+      const item = JSON.parse(Buffer.concat(chunks).toString('utf8'))?.data?.latest_reset;
+      const announcedAt = Date.parse(item?.announced_at);
+      const source = item?.source?.url;
+      if (!Number.isFinite(announcedAt) || announcedAt > now() + 300000 || typeof source !== 'string'
+          || !/^https:\/\/(?:www\.)?(?:x|twitter)\.com\/[A-Za-z0-9_]{1,32}\/status\/\d{1,25}\/?$/.test(source)) return null;
+      return { announcedAt, source, scope: item.scope === 'all' ? 'all' : 'limited' };
+    })().catch(() => null).then(item => {
+      current = enabled() ? item : null;
+      return current;
+    }).finally(() => { pending = null; });
+    return pending;
   };
 }

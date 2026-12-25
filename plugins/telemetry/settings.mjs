@@ -7,6 +7,7 @@ export const TELEMETRY_DEFAULTS = Object.freeze({
   composerIndicatorTone: 'semantic',
   composerIndicatorCompact: false,
   composerQuota: true,
+  quotaResetNotices: false,
   composerQuotaWindow: 'auto',
   composerCachePill: true,
   cacheKeepAlive: false,

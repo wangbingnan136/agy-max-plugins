@@ -1000,3 +1000,35 @@ test('a trimmed remote snapshot asks for cached child stats without sending trun
   assert.deepEqual(requests[0].conversationIds, [id]);
   assert.equal(requests[0].remoteTrajectories, undefined);
 });
+
+test('quota reset notice is opt-in, bounded, shared and only links to a post', async () => {
+  const { createResetReader } = await import('../plugins/telemetry/lib/quota.mjs');
+  const { TELEMETRY_DEFAULTS } = await import('../plugins/telemetry/settings.mjs');
+  let enabled = TELEMETRY_DEFAULTS.quotaResetNotices;
+  let now = Date.parse('2026-12-25T10:00:00Z');
+  let calls = 0;
+  const source = 'https://x.com/fixture/status/1234';
+  let url = source;
+  const reader = createResetReader({ enabled: () => enabled, now: () => now, fetcher: async (target, opts) => {
+    calls++;
+    assert.equal(target, 'https://gemini-resets.com/api/v1/status?ref=gh-agy-max');
+    assert.equal(opts.credentials, 'omit');
+    assert.equal(opts.redirect, 'error');
+    assert.equal(opts.body, undefined);
+    return new Response(JSON.stringify({data:{latest_reset:{announced_at:new Date(now).toISOString(),scope:'all',source:{url}}}}));
+  } });
+  assert.equal(await reader(), null);
+  assert.equal(calls, 0);
+  enabled = true;
+  const a = await Promise.all([reader(),reader()]);
+  assert.deepEqual(a[0], { announcedAt:now,source,scope:'all' });
+  assert.deepEqual(a[1],await reader());
+  assert.equal(calls, 1);
+  now += 3600001;
+  url = 'https://example.org/elsewhere';
+  assert.equal(await reader(), null);
+  assert.equal(calls, 2);
+  for (const fetcher of [async()=>new Response('x'.repeat(150000)), async()=>{throw Error('offline')}, async()=>new Response('{}')]) {
+    assert.equal(await createResetReader({enabled:()=>true,fetcher})(), null);
+  }
+});

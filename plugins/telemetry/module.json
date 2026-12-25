@@ -59,6 +59,7 @@
     "composerIndicatorTone",
     "composerIndicatorCompact",
     "composerQuota",
+    "quotaResetNotices",
     "composerQuotaWindow",
     "composerCachePill",
     "cacheKeepAlive",

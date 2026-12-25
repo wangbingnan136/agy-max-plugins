@@ -74,7 +74,7 @@ export async function registerModule(bus, ctx) {
     { usageDashboard },
     { buildModelCacheTtlMap, cacheRatesForLatest },
     pricingApi,
-    { createQuotaTracker },
+    { createQuotaTracker, createResetReader },
     { createSafetyLogScanner },
     { estimateRequestsCost, summarizeSubagentSession },
     { computeSessionInputStamp, readConversationState }
@@ -483,6 +483,12 @@ export async function registerModule(bus, ctx) {
 
   bus.registerRpc('telemetry', 'pricing.refresh', () => pricing.refresh());
   bus.registerRpc('telemetry', 'pricing.fxRate', () => pricing.fxRate());
+
+  const latestReset = createResetReader({
+    directory: ctx.dataDir,
+    enabled: () => ctx.settings.get().quotaResetNotices === true
+  });
+  bus.registerRpc('telemetry', 'quota.latestReset', async () => ({ notice: await latestReset() }));
 
   bus.registerRpc('telemetry', 'quota.observe', async (request, rpcCtx) => {
     const sshHost = await ensureResolvedHost(rpcCtx);
