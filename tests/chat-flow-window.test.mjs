@@ -363,14 +363,15 @@ test('chat-flow keeps one outline across native navigation, view changes and mis
     querySelector: selector => nativeVisible && selector.includes('conversation-navigator') ? { closest: () => null } : null
   });
   let view = newView();
+  const views = [view];
   let state = { conversationId: 'c1', turns: [{}, {}] };
   const doc = {
     head: { append() {} }, body: {},
     documentElement: { toggleAttribute() {}, removeAttribute() {} },
     createElement: () => ({ dataset: {}, textContent: '', setAttribute() {}, remove() {} }),
     addEventListener() {}, removeEventListener() {},
-    querySelector: selector => selector === '[data-testid="conversation-view"]' ? view : null,
-    querySelectorAll: () => []
+    querySelector: selector => selector === '[data-testid="conversation-view"]' ? views[0] : null,
+    querySelectorAll: selector => selector === '[data-testid="conversation-view"]' ? views : []
   };
   const roots = new Map();
   const other = { kind: 'user-fold', mount: { isConnected: true }, source: view };
@@ -407,8 +408,18 @@ test('chat-flow keeps one outline across native navigation, view changes and mis
   check(false, 'a late native navigator takes over');
   nativeVisible = false;
   check(true, 'the fallback returns when the navigator is hidden');
+  const prior = view;
+  prior.hidden = true;
   view = newView();
-  check(true, 'a connected prior view must not keep its outline');
+  views.push(view);
+  check(true, 'a hidden connected prior view must not keep its outline');
+  prior.hidden = false;
+  prior.dataset = { cascadeId: 'c2' };
+  view.dataset = { cascadeId: 'c1' };
+  check(true, 'only the selected conversation gets an outline in a split view');
+  view.hidden = true;
+  check(false, 'a visible neighbour never receives the hidden conversation outline');
+  view.hidden = false;
   state = null;
   check(false, 'no stale rail while loading a different conversation');
   state = { conversationId: 'c1', turns: [{}] };
