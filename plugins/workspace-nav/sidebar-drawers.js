@@ -3,6 +3,7 @@
   const ROOT_ATTR = 'data-agy-sidebar-drawers';
   const PT_ATTR = 'data-agy-powertools-root';
   const PT_VAL = 'sidebar-drawers';
+  const ACTIVE_KEY = Symbol.for('agy.sidebarDrawers.active');
 
   const I18N = Object.freeze({
     'zh-CN': Object.freeze({
@@ -913,16 +914,27 @@
       try { return globalThis.localStorage || null; } catch { return null; }
     })();
 
+    // Enforce single active controller per document so hot reloads or stray scripts never leave zombie observers/listeners.
+    if (doc && doc[ACTIVE_KEY]) {
+      try { doc[ACTIVE_KEY]?.dispose?.(); } catch {}
+    }
+
     let enabled = false;
     let disposed = false;
     let styleEl = null;
     let observer = null;
     let unsubStore = null;
+    let domAc = null;
     let rafId = 0;
     let hydrated = false;
     let collapsedSet = new Set();
     let expandedSet = new Set();
     let expandAllFlag = false;
+    const boundHeaderListeners = new Map();
+
+    function usesNativeCollapse() {
+      return Boolean(env.adapter?.hasNativeSidebarCollapse?.());
+    }
 
     function resolveLang() {
       const lang = env.options?.()?.language || 'zh-CN';
@@ -965,11 +977,19 @@
     function pushFoldStateToAdapter() {
       env.adapter?.setSidebarDrawers?.(enabled);
       if (enabled) {
-        env.adapter?.setSidebarFoldState?.({
-          collapsedProjectIds: [...collapsedSet],
-          expandedProjectIds: [...expandedSet],
-          expandAll: expandAllFlag
-        });
+        if (usesNativeCollapse()) {
+          env.adapter?.setSidebarFoldState?.({
+            collapsedProjectIds: [],
+            expandedProjectIds: [],
+            expandAll: expandAllFlag
+          });
+        } else {
+          env.adapter?.setSidebarFoldState?.({
+            collapsedProjectIds: [...collapsedSet],
+            expandedProjectIds: [...expandedSet],
+            expandAll: expandAllFlag
+          });
+        }
       }
     }
 
@@ -1006,10 +1026,16 @@
     }
 
     function expandAllProjects() {
+      if (disposed || !enabled) return;
       const ids = collectAllKnownProjectIds();
       collapsedSet.clear();
-      expandedSet = new Set(ids);
       expandAllFlag = true;
+      if (usesNativeCollapse()) {
+        expandedSet.clear();
+        env.adapter?.setNativeCollapsedProjects?.([], { preserveUnknown: true, knownProjectIds: ids });
+      } else {
+        expandedSet = new Set(ids);
+      }
       savePersisted();
       pushFoldStateToAdapter();
       syncAllBtwThreads(false);
@@ -1017,10 +1043,16 @@
     }
 
     function collapseAllProjects() {
+      if (disposed || !enabled) return;
       const ids = collectAllKnownProjectIds();
       expandedSet.clear();
-      collapsedSet = new Set(ids);
       expandAllFlag = false;
+      if (usesNativeCollapse()) {
+        collapsedSet.clear();
+        env.adapter?.setNativeCollapsedProjects?.(ids, { preserveUnknown: true, knownProjectIds: ids });
+      } else {
+        collapsedSet = new Set(ids);
+      }
       savePersisted();
       pushFoldStateToAdapter();
       syncAllBtwThreads(true);
@@ -1028,8 +1060,24 @@
     }
 
     function toggleSingleProject(projectId, currentlyClosed) {
+      if (disposed || !enabled) return;
       const pid = typeof projectId === 'string' ? projectId.trim() : '';
       if (!pid) return;
+      if (usesNativeCollapse()) {
+        const nativeList = env.adapter?.getNativeCollapsedProjects?.() || [];
+        const isClosedNow = typeof currentlyClosed === 'boolean'
+          ? currentlyClosed
+          : nativeList.includes(pid);
+        const wantClosed = !isClosedNow;
+        if (wantClosed && expandAllFlag) {
+          expandAllFlag = false;
+          savePersisted();
+          pushFoldStateToAdapter();
+        }
+        env.adapter?.toggleNativeProjectCollapsed?.(pid, wantClosed);
+        scheduleDecorate();
+        return;
+      }
       const isClosedNow = typeof currentlyClosed === 'boolean'
         ? currentlyClosed
         : collapsedSet.has(pid);
@@ -1313,8 +1361,12 @@
         chev.setAttribute('role', 'button');
         chev.setAttribute('tabindex', '0');
         chev.appendChild(makeChevronSvg());
-        chev.addEventListener('pointerdown', e => e?.stopPropagation?.());
+        chev.addEventListener('pointerdown', e => {
+          if (disposed || !enabled) return;
+          e?.stopPropagation?.();
+        });
         chev.addEventListener('click', e => {
+          if (disposed || !enabled) return;
           e?.preventDefault?.();
           e?.stopPropagation?.();
           const curPid = hdr.getAttribute?.('data-agy-drawer-pid') || resolveProjectIdFromHeader(hdr);
@@ -1322,6 +1374,7 @@
           toggleSingleProject(curPid, closedNow);
         });
         chev.addEventListener('keydown', e => {
+          if (disposed || !enabled) return;
           if (e?.key === 'Enter' || e?.key === ' ') {
             e.preventDefault?.();
             e.stopPropagation?.();
@@ -1338,10 +1391,18 @@
       chev.setAttribute('aria-label', tip);
       chev.title = tip;
 
-      if (!hdr.hasAttribute?.('data-agy-drawer-hdr-bound')) {
-        hdr.setAttribute('data-agy-drawer-hdr-bound', '1');
-        hdr.addEventListener('click', e => {
-          if (!enabled) return;
+      if (!boundHeaderListeners.has(hdr)) {
+        const onHdrClick = e => {
+          if (disposed || !enabled) return;
+          // Let Antigravity handle native project-header clicks directly when native collapse storage is available.
+          if (usesNativeCollapse()) {
+            if (expandAllFlag && hdr.getAttribute?.('data-agy-drawer-closed') !== '1') {
+              expandAllFlag = false;
+              savePersisted();
+              pushFoldStateToAdapter();
+            }
+            return;
+          }
           const hitBtn = e?.target?.closest?.('button');
           if (hitBtn && hitBtn !== hdr) return;
           if (e?.target?.closest?.(`[${PT_ATTR}="${PT_VAL}"], [aria-haspopup], [data-testid="project-header-actions"], [data-agy-drawer-action-bar], [data-agy-drawer-act]`)) return;
@@ -1352,7 +1413,11 @@
             e?.stopPropagation?.();
             toggleSingleProject(curPid, true);
           }
-        });
+        };
+        boundHeaderListeners.set(hdr, onHdrClick);
+        hdr.setAttribute('data-agy-drawer-hdr-bound', '1');
+        if (domAc) hdr.addEventListener('click', onHdrClick, { signal: domAc.signal });
+        else hdr.addEventListener('click', onHdrClick);
       }
 
       hdr.querySelector?.('[data-testid="agy-project-drawer-count"]')?.remove?.();
@@ -1539,7 +1604,7 @@
 
     function decorate() {
       if (!doc || disposed || !enabled) return;
-      const sidebar = doc.querySelector?.('[data-testid="conversation-list-sidebar"]');
+      const sidebar = env.adapter?.dom?.query?.('sidebarList', doc) || doc.querySelector?.('[data-testid="conversation-list-sidebar"]');
       if (!sidebar) return;
 
       const d = dict();
@@ -1610,6 +1675,8 @@
       });
 
       // Pre-compute open/closed state of rendered project headers so segmented [Expand | Collapse] reflects real state
+      const nativeMode = usesNativeCollapse();
+      const nativeCollapsedSet = nativeMode ? new Set(env.adapter?.getNativeCollapsedProjects?.() || []) : null;
       let renderedProjCount = 0;
       let closedProjCount = 0;
       for (let i = 0; i < entries.length; i++) {
@@ -1622,18 +1689,25 @@
           next && (
             (next.kind === 'conv' && !next.isLoosePinned && (!next.ownerPid || !pid || next.ownerPid === pid))
             || next.kind === 'show-more'
-          ) && !(pid && collapsedSet.has(pid))
+          ) && (nativeMode || !(pid && collapsedSet.has(pid)))
         );
         const totalForProj = pid && pid in countsByProject ? countsByProject[pid] : 0;
-        const isClosed = Boolean(pid && collapsedSet.has(pid)) || (!nextBelongsHere && (totalForProj > 0 || !expandAllFlag));
+        const nativeCollapsed = cur.vRow.getAttribute?.('data-sidebar-section-collapsed') === 'true'
+          || cur.projHdr.getAttribute?.('aria-expanded') === 'false'
+          || Boolean(nativeCollapsedSet && pid && nativeCollapsedSet.has(pid));
+        const isClosed = nativeMode
+          ? (nativeCollapsed || (!nextBelongsHere && totalForProj > 0))
+          : (Boolean(pid && collapsedSet.has(pid)) || (!nextBelongsHere && (totalForProj > 0 || !expandAllFlag)));
         cur.isClosed = isClosed;
         if (isClosed) closedProjCount += 1;
       }
 
       const allCollapsed = renderedProjCount > 0
         ? closedProjCount === renderedProjCount
-        : (knownIds.length > 0 && knownIds.every(id => collapsedSet.has(id)));
-      const allExpanded = expandAllFlag || (renderedProjCount > 0 && closedProjCount === 0 && collapsedSet.size === 0);
+        : (knownIds.length > 0 && knownIds.every(id => (nativeCollapsedSet ? nativeCollapsedSet.has(id) : collapsedSet.has(id))));
+      const allExpanded = renderedProjCount > 0
+        ? (closedProjCount === 0 && (expandAllFlag || (nativeCollapsedSet ? !knownIds.some(id => nativeCollapsedSet.has(id)) : collapsedSet.size === 0)))
+        : (expandAllFlag && (nativeCollapsedSet ? nativeCollapsedSet.size === 0 : collapsedSet.size === 0));
 
       let inPinnedSection = false;
       let activeDrawerPid = '';
@@ -1742,7 +1816,9 @@
 
     function ensureMounted() {
       if (!doc) return;
+      if (!domAc && typeof AbortController === 'function') domAc = new AbortController();
       if (!styleEl && doc.head) {
+        for (const stale of doc.querySelectorAll?.('style[data-agy-sidebar-drawers-style]') || []) stale.remove?.();
         styleEl = doc.createElement('style');
         styleEl.setAttribute('data-agy-sidebar-drawers-style', '1');
         styleEl.textContent = STYLE_CSS;
@@ -1774,9 +1850,18 @@
       observer = null;
       try { unsubStore?.(); } catch {}
       unsubStore = null;
+      domAc?.abort?.();
+      domAc = null;
+      for (const [hdr, fn] of boundHeaderListeners) {
+        try { hdr.removeEventListener?.('click', fn); } catch {}
+      }
+      boundHeaderListeners.clear();
       styleEl?.remove?.();
       styleEl = null;
       if (doc) {
+        for (const s of doc.querySelectorAll?.('style[data-agy-sidebar-drawers-style]') || []) {
+          s.remove?.();
+        }
         doc.documentElement?.removeAttribute?.(ROOT_ATTR);
         clearRowDecorations(doc);
         for (const el of doc.querySelectorAll?.(`[${PT_ATTR}="${PT_VAL}"]`) || []) {
@@ -1806,11 +1891,16 @@
         decorate();
       } else {
         env.adapter?.setSidebarDrawers?.(false);
-        if (changed) teardownDom();
+        const hasResidue = Boolean(
+          changed || styleEl || observer || unsubStore || domAc || boundHeaderListeners.size
+          || doc?.documentElement?.getAttribute?.(ROOT_ATTR) === '1'
+          || doc?.querySelector?.(`style[data-agy-sidebar-drawers-style], [${PT_ATTR}="${PT_VAL}"], [data-agy-drawer-vrow]`)
+        );
+        if (hasResidue) teardownDom();
       }
     }
 
-    return {
+    const api = {
       sync,
       decorate,
       expandAllProjects,
@@ -1818,14 +1908,22 @@
       toggleSingleProject,
       isAllCollapsed: () => {
         const ids = collectAllKnownProjectIds();
-        return ids.length > 0 && ids.every(id => collapsedSet.has(id));
+        if (!ids.length) return false;
+        if (usesNativeCollapse()) {
+          const nativeSet = new Set(env.adapter?.getNativeCollapsedProjects?.() || []);
+          return ids.every(id => nativeSet.has(id));
+        }
+        return ids.every(id => collapsedSet.has(id));
       },
       dispose() {
         disposed = true;
         enabled = false;
+        if (doc && doc[ACTIVE_KEY] === api) delete doc[ACTIVE_KEY];
         env.adapter?.setSidebarDrawers?.(false);
         teardownDom();
       }
     };
+    if (doc) doc[ACTIVE_KEY] = api;
+    return api;
   };
 })();
