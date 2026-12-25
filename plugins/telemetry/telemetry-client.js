@@ -68,7 +68,7 @@
     const snapshotBudget = 2 * 1024 * 1024 - 16 * 1024;
     const snapshotSizes = new WeakMap();
     const measureSnapshot = snap => {
-      if (!snap?.data || typeof snap.data !== 'object') return null;
+      if (!snap?.data || snap.data.oversized || typeof snap.data !== 'object') return null;
       const trajectory = { rev: snap.rev, data: snap.data };
       // The adapter reuses a snapshot across polls until its revision changes.
       const cached = snapshotSizes.get(snap.data);
@@ -2647,7 +2647,7 @@
         .then(reply => {
           if (disposed || legacyMetrics.get(cid) !== entry) return;
           const value = reply?.unchanged ? prev?.value : reply;
-          if (reply?._degraded || value?.conversationId !== cid || !value.modelCacheTtls || value._degraded) { legacyMetrics.delete(cid); return; }
+          if (reply?.conversationId !== cid || reply._degraded || value?.conversationId !== cid || !value.modelCacheTtls || value._degraded) { legacyMetrics.delete(cid); return; }
           // Only a valid reply for this conversation acknowledges its snapshot.
           rememberSentRcRev(cid, rcExtra.remoteTrajectory?.rev);
           entry.pending = false;

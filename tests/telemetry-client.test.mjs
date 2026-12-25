@@ -697,10 +697,14 @@ test('a Remote Control snapshot is sent again until the core has answered for it
   const turn = { id: 'one', model: 'Gemini 4 Carbon', timestampMs: Date.now() - 1000, inputTokens: 100000 };
   h.context.location.pathname = `/c/${cid}`;
   const sent = [];
+  const marked = { oversized: true, steps: [] };
   const oversized = { steps: [{ content: '"'.repeat(1100000) }] };
   Object.assign(h.context.__agyNativeAdapter, {
     composerCascadeId: () => cid,
-    fetchRemoteTrajectory: async () => ({ rev: 7, data: sent.length ? { conversationId: cid, steps: [] } : oversized })
+    fetchRemoteTrajectory: async () => ({
+      rev: sent.length < 5 ? 7 : 8,
+      data: sent.length === 0 ? oversized : sent.length === 1 ? marked : { conversationId: cid, steps: [] }
+    })
   });
   h.context.__agyPowertoolsHost = raw => {
     const req = JSON.parse(raw);
@@ -713,6 +717,8 @@ test('a Remote Control snapshot is sent again until the core has answered for it
       if (sent.length === 1) reply = { _degraded: true };
       else if (sent.length === 2) reply = { error: 'timeout' };
       else if (sent.length === 3) reply = { conversationId: 'other', modelCacheTtls: {} };
+      else if (sent.length === 4) reply = { _degraded: true };
+      else if (sent.length === 6) reply = { unchanged: true, conversationId: 'other', _stamp: 'old' };
       else reply = { conversationId: cid, costUsd: 0.40, modelCacheTtls: {}, cacheDropRates: [] };
     }
     queueMicrotask(() => h.context.__agyPowertoolsReceive?.(req.id, reply));
@@ -720,9 +726,10 @@ test('a Remote Control snapshot is sent again until the core has answered for it
   for (const source of [busSource, telemetryClientSource, nativeUiSource]) vm.runInContext(source, h.context);
   t.after(() => h.context.__agyPowertools.dispose());
   await new Promise(resolve => setImmediate(resolve));
-  for (let i = 0; i < 4; i++) { h.intervalFn(); await new Promise(resolve => setImmediate(resolve)); }
-  assert.deepEqual(sent.slice(0, 4), [null, 7, 7, 7], 'skip oversize data and retry after both timeout and unrelated reply');
-  assert.ok(sent.length > 4 && sent.slice(4).every(rev => rev === null), 'omit the revision after a valid reply');
+  for (let i = 0; i < 9; i++) { h.intervalFn(); await new Promise(resolve => setImmediate(resolve)); }
+  assert.deepEqual(sent.slice(0, 5), [null, null, 7, 7, 7], 'exclude marked data and retry invalid replies');
+  assert.deepEqual(sent.slice(5, 7), [8, 8], 'an unrelated unchanged reply cannot acknowledge revision 8');
+  assert.ok(sent.length > 7 && sent.slice(7).every(rev => rev === null), 'omit that revision only after a valid reply');
 });
 
 for (const switchAccount of [false, true]) {
@@ -981,4 +988,15 @@ test('unloading telemetry during remote snapshot collection cancels the pending 
   finish({ rev: 3, data: { steps: [] } });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(requests.length, 0);
+});
+
+test('a trimmed remote snapshot asks for cached child stats without sending truncated content', async t => {
+  const id = 'rc~host~trimmed';
+  const {context, requests} = remoteSubagents([id], async () => ({
+    rev: 1, data: { conversationId: id, oversized: true, steps: [{ content: 'partial' }] }
+  }));
+  t.after(() => context.__agyPowertools.dispose());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests[0].conversationIds, [id]);
+  assert.equal(requests[0].remoteTrajectories, undefined);
 });
