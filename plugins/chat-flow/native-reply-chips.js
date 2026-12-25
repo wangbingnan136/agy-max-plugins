@@ -81,10 +81,23 @@
   }
 
   const domOf = () => globalThis.__agyNativeAdapter?.dom || null;
+  // The adapter handles individual queries, but a combined selector must
+  // preserve message order even if a rule in the signed overlay is invalid.
+  function safeSelector(dom, key, fallback) {
+    const rules = dom?.selectors?.(key);
+    if (!Array.isArray(rules) || !rules.length) return fallback;
+    const valid = rules.filter(rule => {
+      if (rule === fallback) return true;
+      if (typeof rule !== 'string' || !rule.trim()) return false;
+      try { document.createElement('div').querySelector(rule); return true; } catch { return false; }
+    });
+    return [...new Set([...valid, fallback])].join(',');
+  }
+
   function mainComposer() {
-    const dom = domOf();
+    const selector = safeSelector(domOf(), 'composerTrigger', '[data-testid="model-selector-trigger"]');
     const cards = [...document.querySelectorAll('.surface-composer-card')];
-    return cards.find(c => dom?.query ? dom.query('composerTrigger', c) : c.querySelector('[data-testid="model-selector-trigger"]')) || cards[0] || null;
+    return cards.find(c => c.querySelector(selector)) || cards[0] || null;
   }
 
   // Chips stay after a pick: users read them as drafting notes and splice several into one message.
@@ -137,9 +150,9 @@
   function sync() {
     if (!opts.enabled) return;
     const dom = domOf();
-    const replySel = dom?.selector?.('agentResponse') || REPLY;
-    const userSel = dom?.selector?.('userInputStep') || '[data-testid="user-input-step"]';
-    const replies = dom?.queryAll ? dom.queryAll('agentResponse') : [...document.querySelectorAll(REPLY)];
+    const replySel = safeSelector(dom, 'agentResponse', REPLY);
+    const userSel = safeSelector(dom, 'userInputStep', '[data-testid="user-input-step"]');
+    const replies = document.querySelectorAll(replySel);
     for (const el of replies) harvest(el);
     clearTimeout(recheck);
     if (opts.isTurnRunning?.()) {
@@ -147,11 +160,11 @@
       recheck = setTimeout(sync, 800); // the running flag can flip after the last DOM change of the turn
       return;
     }
-    const view = (dom?.query ? dom.query('conversationView') : document.querySelector('[data-testid="conversation-view"]')) || document;
-    const steps = [...view.querySelectorAll(`${userSel}, ${replySel}`)]
-      .filter(el => !(dom?.closest ? dom.closest(el, 'subagentConversation') : el.closest('[data-testid="subagent-tab-conversation"]')));
+    const view = document.querySelector(safeSelector(dom, 'conversationView', '[data-testid="conversation-view"]')) || document;
+    const subAgent = safeSelector(dom, 'subagentConversation', '[data-testid="subagent-tab-conversation"]');
+    const steps = [...view.querySelectorAll(`${userSel}, ${replySel}`)].filter(el => !el.closest(subAgent));
     const last = steps.at(-1);
-    const reply = (last && (dom?.matches ? dom.matches(last, 'agentResponse') : last.matches(REPLY))) ? parsed.get(last) : null;
+    const reply = last?.matches(replySel) ? parsed.get(last) : null;
     render(mainComposer(), reply?.marks || []);
   }
 

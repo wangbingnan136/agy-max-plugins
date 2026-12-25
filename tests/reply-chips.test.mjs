@@ -13,6 +13,24 @@ class TextNode {
   }
 }
 
+function assertValidSelector(selector) {
+  let depth = 0, quote = '';
+  for (let i = 0; i < selector.length; i++) {
+    const ch = selector[i];
+    if (ch === '\\') { i++; continue; }
+    if (quote) {
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '[' || ch === '(') depth++;
+    else if (ch === ']' || ch === ')') {
+      if (--depth < 0) throw new SyntaxError(`Invalid selector: ${selector}`);
+    }
+  }
+  if (depth !== 0 || quote) throw new SyntaxError(`Invalid selector: ${selector}`);
+}
+
 function matchPart(el, part) {
   part = part.trim();
   if (!part) return false;
@@ -33,6 +51,7 @@ function matchPart(el, part) {
 }
 
 function matches(el, selector) {
+  assertValidSelector(selector);
   return selector.split(',').some(part => matchPart(el, part));
 }
 
@@ -129,9 +148,11 @@ class El {
     return null;
   }
   querySelectorAll(selector) {
+    assertValidSelector(selector);
     return allNodes(this).filter(node => node.nodeType === 1 && matches(node, selector));
   }
   querySelector(selector) {
+    assertValidSelector(selector);
     return this.querySelectorAll(selector)[0] || null;
   }
 }
@@ -150,14 +171,11 @@ function codeBlock(text) {
   return pre;
 }
 
-function setup(blocks) {
+function makeHarness({ adapterDom = null } = {}) {
   const head = new El('head');
   const body = new El('body');
   const view = new El('div', { 'data-testid': 'conversation-view' });
   body.appendChild(view);
-  const reply = new El('div', { 'data-testid': 'agent-response' });
-  view.appendChild(reply);
-  for (const block of blocks) reply.appendChild(block);
   const cardParent = new El('div');
   body.appendChild(cardParent);
   const card = new El('div', { class: 'surface-composer-card' });
@@ -178,15 +196,34 @@ function setup(blocks) {
     NodeFilter: { SHOW_TEXT: 4 },
     Node: { DOCUMENT_POSITION_FOLLOWING: 4 },
     MutationObserver: class { observe() {} disconnect() {} },
-    setTimeout, clearTimeout, console
+    setTimeout, clearTimeout, console,
+    ...(adapterDom ? { __agyNativeAdapter: { dom: adapterDom } } : {})
   });
   vm.runInContext(source, context);
-  context.__agyReplyChips.setOptions({ enabled: true, isTurnRunning: () => false });
   const sync = () => context.__agyReplyChips.sync();
   const bar = () => cardParent.children.find(child => child.className === 'agy-reply-chips') || null;
   const chips = () => bar()?.children.map(button => button.textContent) || [];
-  sync();
-  return { context, document, head, body, view, reply, card, cardParent, sync, bar, chips };
+  const start = () => {
+    context.__agyReplyChips.setOptions({ enabled: true, isTurnRunning: () => false });
+    sync();
+  };
+  return { context, document, head, body, view, card, cardParent, sync, bar, chips, start };
+}
+
+function setup(blocks) {
+  const h = makeHarness();
+  const reply = new El('div', { 'data-testid': 'agent-response' });
+  h.view.appendChild(reply);
+  for (const block of blocks) reply.appendChild(block);
+  h.start();
+  return { ...h, reply };
+}
+
+function setupCustom(adapterDom, build) {
+  const h = makeHarness({ adapterDom });
+  const extra = build(h.view, h.document);
+  h.start();
+  return { ...h, ...extra };
 }
 
 test('nested brackets stay whole in reply chips and stripped text, including half-streamed markers and code blocks', () => {
@@ -239,4 +276,72 @@ test('nested brackets stay whole in reply chips and stripped text, including hal
   streaming.context.__agyReplyChips.dispose();
   assert.equal(streaming.reply.querySelectorAll('[data-agy-reply-marks]').length, 0);
   assert.equal(streaming.bar(), null);
+});
+
+test('invalid hotfix selectors are skipped per selector and message DOM order is preserved', () => {
+  const broken = '[broken';
+  const dom = {
+    selectors(key) {
+      return ({
+        conversationView: [broken, '[data-testid="conversation-view"]'],
+        composerTrigger: [broken, '[data-testid="model-selector-trigger"]'],
+        userInputStep: [broken, '[data-testid="user-input-step"]'],
+        agentResponse: [broken, '[data-kind="new"]', '[data-testid="agent-response"]'],
+        subagentConversation: [broken, '[data-testid="subagent-tab-conversation"]']
+      })[key] || [];
+    },
+    query() { throw new SyntaxError('combined selector'); },
+    queryAll() { throw new SyntaxError('combined selector'); },
+    closest() { throw new SyntaxError('combined selector'); },
+    matches() { throw new SyntaxError('combined selector'); }
+  };
+  const h = setupCustom(dom, view => {
+    const oldReply = new El('div', { 'data-testid': 'agent-response' });
+    oldReply.appendChild(p('[next-button:旧选项]'));
+    view.appendChild(oldReply);
+
+    const user = new El('div', { 'data-testid': 'user-input-step' });
+    view.appendChild(user);
+
+    const newReply = new El('div', { 'data-testid': 'agent-response', 'data-kind': 'new' });
+    newReply.appendChild(p('[next-button:新选项]'));
+    view.appendChild(newReply);
+
+    const subagent = new El('div', { 'data-testid': 'subagent-tab-conversation' });
+    const subReply = new El('div', { 'data-testid': 'agent-response' });
+    subReply.appendChild(p('[next-button:子代理选项]'));
+    subagent.appendChild(subReply);
+    view.appendChild(subagent);
+    return { oldReply, user, newReply, subagent, subReply };
+  });
+
+  assert.deepEqual(h.chips(), ['新选项']);
+  assert.equal(h.newReply.children[0].getAttribute('data-agy-reply-marks'), '');
+  assert.equal(h.oldReply.children[0].getAttribute('data-agy-reply-marks'), '');
+});
+
+test('selector arrays skip invalid entries and hide chips when the latest step is a user turn', () => {
+  const dom = {
+    selectors(key) {
+      return ({
+        conversationView: ['[broken', '[data-testid="conversation-view"]'],
+        composerTrigger: ['[data-testid="model-selector-trigger"]'],
+        userInputStep: ['[broken', '[data-testid="user-input-step"]'],
+        agentResponse: ['[broken', '[data-testid="agent-response"]'],
+        subagentConversation: ['[data-testid="subagent-tab-conversation"]']
+      })[key] || [];
+    }
+  };
+  const h = setupCustom(dom, view => {
+    const reply = new El('div', { 'data-testid': 'agent-response' });
+    reply.appendChild(p('[next-button:旧选项]'));
+    view.appendChild(reply);
+    const user = new El('div', { 'data-testid': 'user-input-step' });
+    view.appendChild(user);
+    return { reply, user };
+  });
+
+  assert.equal(h.bar(), null);
+  assert.deepEqual(h.chips(), []);
+  assert.equal(h.reply.children[0].getAttribute('data-agy-reply-marks'), '');
 });

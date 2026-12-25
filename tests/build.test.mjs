@@ -47,6 +47,23 @@ test('build signs bundles the core installs offline and purges only on request',
     const compatRules = JSON.parse(compatBytes.toString('utf8'));
     assert.equal(compatRules.kind, 'agy-max-compat-rules');
     assert.ok(compatRules.version);
+    assert.deepEqual(compatBytes, readFileSync(join(REPO_ROOT, 'compat-rules.json')));
+    for (const key of [
+      'composerTrigger',
+      'conversationView',
+      'agentResponse',
+      'responseToolbar',
+      'userInputStep',
+      'settingsSidebar',
+      'agentInputBox',
+      'subagentConversation',
+      'conversationNavigator'
+    ]) {
+      assert.ok(Array.isArray(compatRules.selectors[key]) && compatRules.selectors[key].length > 0, key);
+    }
+    assert.ok(compatRules.selectors.agentInputBox.includes('[data-testid="agent-input-box"]'));
+    assert.ok(compatRules.selectors.subagentConversation.includes('[data-testid="subagent-tab-conversation"]'));
+    assert.ok(compatRules.selectors.conversationNavigator.includes('[data-testid="conversation-navigator"]'));
     assert.equal(catalog.plugins.length, readdirSync(join(REPO_ROOT, 'plugins')).length);
     assert.equal(catalogBytes.includes(Buffer.from(tag)), true);
 

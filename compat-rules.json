@@ -1,8 +1,8 @@
 {
   "format": 1,
   "kind": "agy-max-compat-rules",
-  "version": "2026.12.25.1",
-  "updatedAt": "2026-12-25T00:00:00.000Z",
+  "version": "2026.12.25.2",
+  "updatedAt": "2026-12-25T08:22:00.000Z",
   "bindings": {},
   "selectors": {
     "composerTrigger": [
@@ -22,6 +22,15 @@
     ],
     "settingsSidebar": [
       "[data-testid=\"settings-sidebar\"]"
+    ],
+    "agentInputBox": [
+      "[data-testid=\"agent-input-box\"]"
+    ],
+    "subagentConversation": [
+      "[data-testid=\"subagent-tab-conversation\"]"
+    ],
+    "conversationNavigator": [
+      "[data-testid=\"conversation-navigator\"]"
     ]
   },
   "modelAliases": {}
