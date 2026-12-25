@@ -97,7 +97,7 @@ export const PLUGIN_SETTINGS = Object.freeze({
 
 ### 5. 窗口端
 
-窗口脚本只在插件启用时注入，和核心脚本在同一个作用域里运行，可以直接用 Antigravity 原生组件的别名（`Uy` 按钮、`UP` 设置行、`TP` 设置组、`XP` 开关、`HC/IC/JC` 浮层、`KC/GC` 菜单、`dq` 图标等）。每个脚本单独包在 `try` 里，一个插件出错不会拖垮别的插件。
+窗口脚本只在插件启用时注入，和核心脚本在同一个作用域里运行，可以直接用核心自建 UI 零件库提供的组件别名（`Uy` 按钮、`UP` 设置行、`TP` 设置组、`XP` 开关、`HC/IC/JC` 浮层、`KC/GC` 菜单、`dq` 图标等，基于 Antigravity CSS 变量自动适配主题且不依赖 Antigravity 混淆 UI 源码）。每个脚本、页签、设置组和底栏小部件都独立包在 `try` 与 `ErrorBoundary` 里，单个插件出错不会拖垮宿主或别的插件。
 
 所有接入都走 `globalThis.__agyModuleBus`，每次注册都要用 `bus.track(id, 撤销函数)` 登记，插件停用时核心会统一撤掉：
 
@@ -235,9 +235,10 @@ export async function uninstallModule(ctx, { purgeData }) {
 
 核心封装了 Antigravity 的原生对象，插件通过它操作客户端，而不是自己去找 React 内部结构：
 
-- **原语**：`store`、`router`、`service()`、`providers`、会话目录与 `conversations`、输入框读写与附件、执行状态、子 Agent、导航、侧面板等。
+- **原语**：`store`、`router`、`service()`、`providers`、`dom`（统一语义化 DOM 与 Fiber 查询，自动叠加签名热更 `compat-rules.json` 选择器）、会话目录与 `conversations`、输入框读写与附件、执行状态、子 Agent、导航、侧面板等。
 - **`adapter.extend(id, 方法, dispose?)`**：把插件自己的方法装到适配器上，插件停用时自动移除。
 - **`adapter.kit`**：
+  - `hasCapability` / `nativeCapabilities` / `safeInvokeNative`：检查分层原生能力并安全降级；
   - `onRequest`：有序的发送 / 解析请求管道，可以改写或接管请求；
   - `onSidebarItems` / `onSidebarData` / `onProjectHeader`：侧栏列表变换；
   - `addMediaCompactor`：粘贴、附件文件的处理；
@@ -252,6 +253,7 @@ export async function uninstallModule(ctx, { purgeData }) {
 
 ```sh
 npm test                                     # 用同级的 agy-max 检出
+npm run check:compat                         # 3 秒体检本机 Antigravity 兼容性（支持 -- --bundle <main.js>）
 AGY_MAX_CORE_DIR=/path/to/agy-max npm test   # 指定核心检出
 npm i -D github:wangbingnan136/agy-max#v<版本> && npm test   # 只检出本仓库时，把核心装成开发依赖
 ```

@@ -322,12 +322,15 @@
     }
     return null;
   }
+  const domOf = () => globalThis.__agyNativeAdapter?.dom || null;
   function navigateTurn(turn) {
-    const source=document.querySelector('[data-testid="user-input-step"],[data-testid="agent-response"]');
+    const dom = domOf();
+    const source = dom?.query?.('userInputStep') || dom?.query?.('agentResponse') || document.querySelector('[data-testid="user-input-step"],[data-testid="agent-response"]');
     const nav=kit.providers(source).find(p=>typeof p.value?.jumpTo==='function'&&Array.isArray(p.value.turns))?.value;
     const index=nav?.turns.findIndex(item=>item.startStepIndex===turn.stepIndexStart)??-1;
     if(index>=0){nav.jumpTo(index);return true;}
-    for(const element of document.querySelectorAll('[data-testid="user-input-step"]')){
+    const steps = dom?.queryAll ? dom.queryAll('userInputStep') : document.querySelectorAll('[data-testid="user-input-step"]');
+    for(const element of steps){
       const message=userMessage(element);
       if(message&&HU(message.metadata)===turn.stepIndexStart){element.scrollIntoView({behavior:'smooth',block:'start'});return true;}
     }
@@ -631,8 +634,9 @@
     const messageItems=stripHiddenTailItems(message.step.items||[]);
     const cleanEditItems=globalThis.__agyLongPaste?.draftSentPastes?.(messageItems,editor,box,pastedText)??messageItems;
     const stepIndex=HU(message.metadata);
-    const view=element.closest?.('[data-testid="conversation-view"]');
-    const inputBox=view?.querySelector?.('[data-testid="agent-input-box"]')||box.getInputCardElement?.()?.closest?.('[data-testid="agent-input-box"]')||null;
+    const dom=domOf();
+    const view=dom?.closest?dom.closest(element,'conversationView'):element.closest?.('[data-testid="conversation-view"]');
+    const inputBox=(dom?.query&&view?dom.query('agentInputBox',view):view?.querySelector?.('[data-testid="agent-input-box"]'))||(dom?.closest?dom.closest(box.getInputCardElement?.(),'agentInputBox'):box.getInputCardElement?.()?.closest?.('[data-testid="agent-input-box"]'))||null;
     const priorSuspended=suspendedEdits.get(message.cascadeId);
     suspendedEdits.delete(message.cascadeId);
     const savedSnapshot=priorSuspended?priorSuspended.savedSnapshot:snapshotEditorState(editor);
@@ -664,8 +668,9 @@
     const optCtx=list.find(p=>typeof p.value?.applyOptimisticRevert==='function')?.value;
     const box=ibCtx?.inputBoxRef?.current||chatCtx?.inputBoxRef?.current;
     const editor=box?.lexicalRef?.current||ibCtx?.getLexicalEditor?.();
-    const view=element.closest?.('[data-testid="conversation-view"]');
-    const inputBox=view?.querySelector?.('[data-testid="agent-input-box"]')||box?.getInputCardElement?.()?.closest?.('[data-testid="agent-input-box"]')||null;
+    const dom=domOf();
+    const view=dom?.closest?dom.closest(element,'conversationView'):element.closest?.('[data-testid="conversation-view"]');
+    const inputBox=(dom?.query&&view?dom.query('agentInputBox',view):view?.querySelector?.('[data-testid="agent-input-box"]'))||(dom?.closest?dom.closest(box?.getInputCardElement?.(),'agentInputBox'):box?.getInputCardElement?.()?.closest?.('[data-testid="agent-input-box"]'))||null;
     const homeParent=inputBox?.parentElement||null;
     const homeNext=inputBox?.nextSibling||null;
     if(!chatCtx?.stepHandler?.revertToIndex||!box||!editor||!inputBox||!homeParent)return null;

@@ -826,7 +826,7 @@
       const curId = env.currentId?.() || '';
       const curParent = curId ? findSideQuestionParentFromStore(curId) : '';
       if (curId && curParent && curParent !== curId && !detachedSet.has(curId)) {
-        const view = doc.querySelector?.('[data-testid="conversation-view"]');
+        const view = env.dom?.query ? env.dom.query('conversationView', doc) : doc.querySelector?.('[data-testid="conversation-view"]');
         if (view) {
           if (view.style && !view.style.position) view.style.position = 'relative';
           let btn = view.querySelector?.(':scope > [data-agy-sq-merge-btn="1"]');

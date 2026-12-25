@@ -191,6 +191,18 @@ function main() {
   writeFileSync(join(outDir, collection), collectionBytes);
 
   const rows = assets.map(({ asset, bytes }) => `${asset}\t${bytes.length}`);
+  const compatRulesSrc = join(REPO_ROOT, 'compat-rules.json');
+  if (existsSync(compatRulesSrc)) {
+    const compatBytes = readFileSync(compatRulesSrc);
+    const parsedCompat = JSON.parse(compatBytes.toString('utf8'));
+    if (parsedCompat?.format !== 1 || parsedCompat?.kind !== 'agy-max-compat-rules' || !parsedCompat?.version) {
+      throw new Error('Invalid compat-rules.json format');
+    }
+    const compatSig = signBytes(privateKey, keyId, compatBytes);
+    writeFileSync(join(outDir, 'compat-rules.json'), compatBytes);
+    writeFileSync(join(outDir, 'compat-rules.json.sig'), JSON.stringify(compatSig));
+    rows.push(`compat-rules.json\t${compatBytes.length}`, `compat-rules.json.sig\t${Buffer.byteLength(JSON.stringify(compatSig))}`);
+  }
   rows.push(`catalog.json\t${catalogBytes.length}`, `catalog.json.sig\t${Buffer.byteLength(JSON.stringify(signature))}`, `${collection}\t${collectionBytes.length}`);
   console.log(`[agy-max-plugins] tag ${tag}, key ${keyId}, output ${outDir}`);
   console.log(rows.join('\n'));

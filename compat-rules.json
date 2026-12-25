@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "kind": "agy-max-compat-rules",
+  "version": "2026.12.25.1",
+  "updatedAt": "2026-12-25T00:00:00.000Z",
+  "bindings": {},
+  "selectors": {
+    "composerTrigger": [
+      "[data-testid=\"model-selector-trigger\"]"
+    ],
+    "conversationView": [
+      "[data-testid=\"conversation-view\"]"
+    ],
+    "agentResponse": [
+      "[data-testid=\"agent-response\"]"
+    ],
+    "responseToolbar": [
+      "[data-testid=\"cascade-system-message-toolbar\"]"
+    ],
+    "userInputStep": [
+      "[data-testid=\"user-input-step\"]"
+    ],
+    "settingsSidebar": [
+      "[data-testid=\"settings-sidebar\"]"
+    ]
+  },
+  "modelAliases": {}
+}

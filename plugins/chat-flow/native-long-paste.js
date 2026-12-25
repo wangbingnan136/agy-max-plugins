@@ -219,7 +219,7 @@
     return pasteButton(entry, React, target => {
       const adapter = globalThis.__agyNativeAdapter;
       if (sentRef) {
-        const step = target?.closest?.('[data-testid="user-input-step"]');
+        const step = adapter?.dom?.closest ? adapter.dom.closest(target, 'userInputStep') : target?.closest?.('[data-testid="user-input-step"]');
         const handler = step && adapter?.providers?.(step)?.find(p => p.value?.stepHandler)?.value.stepHandler;
         const canEdit = messageEdit && handler?.revertToIndex && !handler.isViewOnlyMode?.();
         recover(entry.text, chipTitle(entry), null, null, canEdit ? {

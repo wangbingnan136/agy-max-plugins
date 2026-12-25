@@ -743,11 +743,15 @@
 
     function readReactFiber(el) {
       if (!el || typeof el !== 'object') return null;
-      let raw = null;
-      for (const key of Object.keys(el)) {
-        if (key.startsWith('__reactFiber$') || key.startsWith('__reactInternalInstance$')) {
-          raw = el[key];
-          break;
+      const unified = globalThis.__agyNativeAdapter?.dom?.currentFiber;
+      if (typeof unified === 'function') return unified(el);
+      let raw = globalThis.__agyNativeAdapter?.fiber?.(el) || null;
+      if (!raw) {
+        for (const key of Object.keys(el)) {
+          if (key.startsWith('__reactFiber$') || key.startsWith('__reactInternalInstance$')) {
+            raw = el[key];
+            break;
+          }
         }
       }
       if (!raw) return null;

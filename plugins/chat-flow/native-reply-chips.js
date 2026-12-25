@@ -80,9 +80,11 @@
     if (best) parsed.set(el, best);
   }
 
+  const domOf = () => globalThis.__agyNativeAdapter?.dom || null;
   function mainComposer() {
+    const dom = domOf();
     const cards = [...document.querySelectorAll('.surface-composer-card')];
-    return cards.find(c => c.querySelector('[data-testid="model-selector-trigger"]')) || cards[0] || null;
+    return cards.find(c => dom?.query ? dom.query('composerTrigger', c) : c.querySelector('[data-testid="model-selector-trigger"]')) || cards[0] || null;
   }
 
   // Chips stay after a pick: users read them as drafting notes and splice several into one message.
@@ -134,7 +136,10 @@
 
   function sync() {
     if (!opts.enabled) return;
-    const replies = [...document.querySelectorAll(REPLY)];
+    const dom = domOf();
+    const replySel = dom?.selector?.('agentResponse') || REPLY;
+    const userSel = dom?.selector?.('userInputStep') || '[data-testid="user-input-step"]';
+    const replies = dom?.queryAll ? dom.queryAll('agentResponse') : [...document.querySelectorAll(REPLY)];
     for (const el of replies) harvest(el);
     clearTimeout(recheck);
     if (opts.isTurnRunning?.()) {
@@ -142,11 +147,11 @@
       recheck = setTimeout(sync, 800); // the running flag can flip after the last DOM change of the turn
       return;
     }
-    const view = document.querySelector('[data-testid="conversation-view"]') || document;
-    const steps = [...view.querySelectorAll(`[data-testid="user-input-step"], ${REPLY}`)]
-      .filter(el => !el.closest('[data-testid="subagent-tab-conversation"]'));
+    const view = (dom?.query ? dom.query('conversationView') : document.querySelector('[data-testid="conversation-view"]')) || document;
+    const steps = [...view.querySelectorAll(`${userSel}, ${replySel}`)]
+      .filter(el => !(dom?.closest ? dom.closest(el, 'subagentConversation') : el.closest('[data-testid="subagent-tab-conversation"]')));
     const last = steps.at(-1);
-    const reply = last?.matches(REPLY) ? parsed.get(last) : null;
+    const reply = (last && (dom?.matches ? dom.matches(last, 'agentResponse') : last.matches(REPLY))) ? parsed.get(last) : null;
     render(mainComposer(), reply?.marks || []);
   }
 

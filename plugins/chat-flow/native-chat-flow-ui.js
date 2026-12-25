@@ -1141,11 +1141,20 @@
     function readMarkdownSourceForRoot(root) {
       if (!root) return null;
       try {
-        const key = Object.keys(root).find(k => k.startsWith('__reactFiber'));
-        let fiber = key ? root[key] : null;
-        for (let depth = 0; fiber && depth < 8; depth++, fiber = fiber.return) {
-          if (typeof fiber.memoizedProps?.markdown === 'string') return fiber.memoizedProps.markdown;
-        }
+        const hit = adapter.dom?.walkFiber
+          ? adapter.dom.walkFiber(root, f => typeof f.memoizedProps?.markdown === 'string', 8)
+          : (() => {
+              let f = adapter.fiber?.(root) || null;
+              if (!f) {
+                const key = Object.keys(root).find(k => k.startsWith('__reactFiber'));
+                f = key ? root[key] : null;
+              }
+              for (let depth = 0; f && depth < 8; depth++, f = f.return) {
+                if (typeof f.memoizedProps?.markdown === 'string') return f;
+              }
+              return null;
+            })();
+        if (typeof hit?.memoizedProps?.markdown === 'string') return hit.memoizedProps.markdown;
       } catch {}
       return null;
     }
@@ -1314,11 +1323,13 @@
       }
       if (o.enabled && o.messageEdit && activeId && !adapter.pendingEdit && adapter.getSuspendedEdit?.(activeId) && resumeEditTargetId !== activeId) {
         const suspended = adapter.getSuspendedEdit(activeId);
-        const matchEl = [...document.querySelectorAll('[data-testid="user-input-step"]')].find(el => {
+        const userSteps = adapter.dom?.queryAll ? adapter.dom.queryAll('userInputStep') : [...document.querySelectorAll('[data-testid="user-input-step"]')];
+        const matchEl = userSteps.find(el => {
           const msg = adapter.userMessage?.(el);
           return msg && msg.cascadeId === activeId && typeof HU === 'function' && HU(msg.metadata) === suspended.stepIndex;
         });
-        if (matchEl && matchEl.closest?.('[data-testid="conversation-view"]')?.querySelector?.('[data-testid="agent-input-box"]')) {
+        const matchView = matchEl && (adapter.dom?.closest ? adapter.dom.closest(matchEl, 'conversationView') : matchEl.closest?.('[data-testid="conversation-view"]'));
+        if (matchView && (adapter.dom?.query ? adapter.dom.query('agentInputBox', matchView) : matchView.querySelector?.('[data-testid="agent-input-box"]'))) {
           resumeEditTargetId = activeId;
           resumeEditTimer = setTimeout(() => {
             resumeEditTimer = null;
@@ -1339,7 +1350,7 @@
         const pinSig = `${o.pinOverview ? 1 : 0}|${o.language || ''}`;
         renderRoot('overview-pin', overviewTrigger.parentElement, overviewTrigger, overviewTrigger, h(OverviewPinButton), 'overview-pin', pinSig);
       }
-      for (const model of document.querySelectorAll('[data-testid="model-selector-trigger"]')) {
+      for (const model of (adapter.dom?.queryAll ? adapter.dom.queryAll('composerTrigger') : document.querySelectorAll('[data-testid="model-selector-trigger"]'))) {
         const card = model.closest('.surface-composer-card');
         if (!card) continue;
         const cid = composerConversationId(model, card);
@@ -1380,15 +1391,15 @@
       const data = env.state();
       if (!data) return;
       const panels = env.getPanels?.();
-      const view = document.querySelector('[data-testid="conversation-view"]');
+      const view = adapter.dom?.query ? adapter.dom.query('conversationView') : document.querySelector('[data-testid="conversation-view"]');
       const nativeOutlineEl = view?.querySelector('[data-testid="conversation-navigator"]');
       const nativeOutline = nativeOutlineEl && !nativeOutlineEl.closest?.('.invisible') ? nativeOutlineEl : null;
       if (view && panels && o.keepTurnOutline && !nativeOutline && data.turns.length > 1) renderRoot(view, view, null, view, h(panels.Outline), 'outline');
-      if (o.messageEdit || o.goalBar) for (const user of document.querySelectorAll('[data-testid="user-input-step"]')) {
+      if (o.messageEdit || o.goalBar) for (const user of (adapter.dom?.queryAll ? adapter.dom.queryAll('userInputStep') : document.querySelectorAll('[data-testid="user-input-step"]'))) {
         const actions = user.querySelector('[data-testid="user-message-actions"]');
         if (actions) renderRoot(actions, actions, null, user, h(MessageEdit, { user }), 'message-edit');
       }
-      if (o.responseBranch || o.copySessionMarkdown) for (const response of document.querySelectorAll('[data-testid="agent-response"]')) {
+      if (o.responseBranch || o.copySessionMarkdown) for (const response of (adapter.dom?.queryAll ? adapter.dom.queryAll('agentResponse') : document.querySelectorAll('[data-testid="agent-response"]'))) {
         const turn = env.turnFor(response);
         if (!turn || turn.status === 'running') continue;
         const actionRow = env.findResponseActionRow(response);

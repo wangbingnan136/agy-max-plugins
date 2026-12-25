@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHookBus } from '@agy-max/core-src/packages/core/hook-bus.mjs';
 import { CORE_DIR } from '../scripts/core-path.mjs';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { assertSignedBundle, bundleSigningPayload, parseSignedCatalog } from '@agy-max/core-src/packages/core/plugin-trust.mjs';
+import { assertSignedBundle, bundleSigningPayload, parseSignedCatalog, verifySignature } from '@agy-max/core-src/packages/core/plugin-trust.mjs';
 import { createModuleRegistry } from '@agy-max/core-src/packages/core/module-registry.mjs';
 import { decodeModuleBundle } from '@agy-max/core-src/packages/core/module-bundle.mjs';
 
@@ -41,6 +41,12 @@ test('build signs bundles the core installs offline and purges only on request',
     const catalogBytes = readFileSync(join(outDir, 'catalog.json'));
     const catalog = parseSignedCatalog(catalogBytes, readFileSync(join(outDir, 'catalog.json.sig'), 'utf8'), keys);
     assert.equal(catalog.tag, tag);
+    const compatBytes = readFileSync(join(outDir, 'compat-rules.json'));
+    const compatSig = JSON.parse(readFileSync(join(outDir, 'compat-rules.json.sig'), 'utf8'));
+    assert.equal(verifySignature(compatBytes, compatSig, keys), true);
+    const compatRules = JSON.parse(compatBytes.toString('utf8'));
+    assert.equal(compatRules.kind, 'agy-max-compat-rules');
+    assert.ok(compatRules.version);
     assert.equal(catalog.plugins.length, readdirSync(join(REPO_ROOT, 'plugins')).length);
     assert.equal(catalogBytes.includes(Buffer.from(tag)), true);
 

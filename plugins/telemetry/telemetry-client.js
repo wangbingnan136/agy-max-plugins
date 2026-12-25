@@ -223,8 +223,9 @@
           seen.set(subId, { id: subId, parentId: conversationId, depth: 1, typeName: '', role: '', title: (node.textContent || '').trim().slice(0, 48) || 'Subagent', status: 'done', stepCount: 0, createdAtMs: null, lastModifiedAtMs: null });
         }
       }
+      const dom = adapter?.dom || null;
       for (const card of document.querySelectorAll('.surface-composer-card')) {
-        if (card.querySelector('[data-testid="model-selector-trigger"]')) continue;
+        if (dom?.query ? dom.query('composerTrigger', card) : card.querySelector('[data-testid="model-selector-trigger"]')) continue;
         const subId = adapter.composerCascadeId?.(card);
         if (subId) extraFetchIds.add(subId);
       }
@@ -2848,8 +2849,9 @@
       // Reuse the management page's helper kit when the host exposes it so cached degraded state is shared.
       const panelsApi = globalThis.__agyTelemetryPanelsApi?.(kit.panelsKit || panelsKit) || {};
 
+      const dom = kit.dom || adapter?.dom || null;
       for (const el of hiddenIndicators) if (!el.isConnected) hiddenIndicators.delete(el);
-      for (const model of document.querySelectorAll('[data-testid="model-selector-trigger"]')) {
+      for (const model of (dom?.queryAll ? dom.queryAll('composerTrigger') : document.querySelectorAll('[data-testid="model-selector-trigger"]'))) {
         const card = model.closest('.surface-composer-card');
         if (!card) continue;
         const composerQuotaInfo = options.composerQuota ? resolveComposerQuota((model.textContent || '').trim(), options.composerQuotaWindow) : null;
@@ -2864,13 +2866,13 @@
         // The native "Context and quota indicator" is redundant only while both of ours are on screen.
         const nativeIndicator = card.querySelector('[data-testid="context-usage-indicator"]');
         if (nativeIndicator) setIndicatorHidden(nativeIndicator, Boolean(inlineQuotaAnchor && options.contextRing
-          && card.closest('[data-testid="agent-input-box"]')?.querySelector('[data-testid="agy-context-ring-trigger"]')));
+          && (dom?.closest ? dom.closest(card, 'agentInputBox') : card.closest?.('[data-testid="agent-input-box"]'))?.querySelector?.('[data-testid="agy-context-ring-trigger"]')));
       }
       if (!options.composerQuota) dropRoots(['composer-quota']);
 
       if (options.subagentTelemetry) {
         for (const card of document.querySelectorAll('.surface-composer-card')) {
-          if (card.querySelector('[data-testid="model-selector-trigger"]')) {
+          if (dom?.query ? dom.query('composerTrigger', card) : card.querySelector('[data-testid="model-selector-trigger"]')) {
             kit.dropRoot?.(card);
             continue;
           }
@@ -2904,7 +2906,7 @@
       } else dropRoots(['progress']);
 
       if (!options.timing) restoreLabels();
-      for (const response of document.querySelectorAll('[data-testid="agent-response"]')) {
+      for (const response of (dom?.queryAll ? dom.queryAll('agentResponse') : document.querySelectorAll('[data-testid="agent-response"]'))) {
         const turn = turnFor ? turnFor(response) : null;
         if (!turn) continue;
         if (!options.timing || !turn.completedAtIso || turn.durationMs == null || turn.status === 'running') continue;

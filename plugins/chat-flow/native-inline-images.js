@@ -409,10 +409,11 @@
 
       // 1. Read from native agentStateProvider trajectory slice if available
       if (adapter && typeof document !== 'undefined') {
+        const dom = adapter.dom;
         const anchors = [
-          document.querySelector('[data-testid="conversation-view"]'),
-          document.querySelector('[data-testid="agent-input-box"]'),
-          document.querySelector('[data-testid="user-input-step"]')
+          dom?.query ? dom.query('conversationView') : document.querySelector('[data-testid="conversation-view"]'),
+          dom?.query ? dom.query('agentInputBox') : document.querySelector('[data-testid="agent-input-box"]'),
+          dom?.query ? dom.query('userInputStep') : document.querySelector('[data-testid="user-input-step"]')
         ].filter(Boolean);
         for (const el of anchors) {
           const provs = adapter.providers?.(el) || [];
@@ -430,7 +431,7 @@
           }
         }
         // 2. Fallback / supplement from mounted user-input-step fibers (skipping optimistic pending bubbles)
-        for (const el of document.querySelectorAll('[data-testid="user-input-step"]')) {
+        for (const el of (dom?.queryAll ? dom.queryAll('userInputStep') : document.querySelectorAll('[data-testid="user-input-step"]'))) {
           if ((excludedRefs.size || excludedUris.size) && el.querySelector?.('[data-testid="pending-bubble-pulse"]')) continue;
           const msg = adapter.userMessage?.(el);
           if (!msg?.step) continue;
@@ -1134,6 +1135,25 @@
     return typeof portal === 'function' && document?.body ? portal(overlay, document.body) : overlay;
   }
 
+  let LightboxBoundary = null;
+  function getLightboxBoundary(R) {
+    if (!R?.Component) return null;
+    if (LightboxBoundary && LightboxBoundary._react === R) return LightboxBoundary;
+    LightboxBoundary = class extends R.Component {
+      constructor(props) { super(props); this.state = { failed: false }; }
+      static getDerivedStateFromError() { return { failed: true }; }
+      componentDidCatch(error) {
+        globalThis.__agyModuleBus?.reportFault?.('chat-flow', 'native:mediaLightbox', error);
+      }
+      render() {
+        if (this.state.failed) return this.props.fallback || null;
+        return this.props.children;
+      }
+    };
+    LightboxBoundary._react = R;
+    return LightboxBoundary;
+  }
+
   function InlineLightbox({ gallery, activeIndex, onChangeIndex, onClose, resolveUrl, cascadeId, lang }) {
     const R = getReact();
     if (!R || activeIndex < 0 || !Array.isArray(gallery) || activeIndex >= gallery.length) return null;
@@ -1143,11 +1163,12 @@
     const fullSrc = mediaFullSrc(entry.media, resolveUrl);
     const caption = formatChipLabel(entry.number, lang);
     const cleanName = stripImagePrefix(entry.media.description || '');
+    const fallbackEl = R.createElement(FallbackLightbox, { gallery, activeIndex, onChangeIndex, onClose, resolveUrl, lang });
 
     if (typeof NativeLightbox === 'function') {
       // Antigravity 2.42 reads caption.title; a plain string there crashes the whole page. Older clients render the string.
       const objectCaption = String(NativeLightbox).includes('.title.trim()');
-      return R.createElement(NativeLightbox, {
+      const nativeEl = R.createElement(NativeLightbox, {
         media: entry.media,
         isOpen: true,
         onClose,
@@ -1159,8 +1180,10 @@
         onPrevious: gallery.length > 1 ? () => onChangeIndex((activeIndex - 1 + gallery.length) % gallery.length) : undefined,
         onNext: gallery.length > 1 ? () => onChangeIndex((activeIndex + 1) % gallery.length) : undefined
       });
+      const Guard = getLightboxBoundary(R);
+      return Guard ? R.createElement(Guard, { key: `lb-${entry.number}`, fallback: fallbackEl }, nativeEl) : nativeEl;
     }
-    return R.createElement(FallbackLightbox, { gallery, activeIndex, onChangeIndex, onClose, resolveUrl, lang });
+    return fallbackEl;
   }
 
   function InlineImageChip({ number, media, resolveUrl, cascadeId, onOpen, lang }) {

@@ -617,11 +617,14 @@
     }
     function pickerOptionFromEl(el){
       const row=el?.closest?.('[role="option"]');
-      const key=Object.keys(el||{}).find(k=>k.startsWith('__reactFiber$'))||
-        Object.keys(el?.parentElement||{}).find(k=>k.startsWith('__reactFiber$'));
       if(!row)return null;
-      if(!key)return null;
-      for(let fiber=el[key]||el.parentElement?.[key];fiber&&fiber.stateNode!==row;fiber=fiber.return){
+      const readFiber=target=>globalThis.__agyNativeAdapter?.dom?.fiber?.(target)||globalThis.__agyNativeAdapter?.fiber?.(target)||(()=>{
+        const key=Object.keys(target||{}).find(k=>k.startsWith('__reactFiber$'));
+        return key?target[key]:null;
+      })();
+      const start=readFiber(el)||readFiber(el?.parentElement);
+      if(!start)return null;
+      for(let fiber=start;fiber&&fiber.stateNode!==row;fiber=fiber.return){
         const option=fiber.pendingProps?.item||fiber.memoizedProps?.item;
         if(option?.item?.scopeItem)return option;
       }

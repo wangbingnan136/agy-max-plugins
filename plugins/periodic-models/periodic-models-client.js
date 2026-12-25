@@ -472,7 +472,8 @@
         const capModel = String(adapter?.capabilities?.()?.model || '').trim();
         if (capModel) return capModel;
       } catch {}
-      const triggerText = String(document.querySelector?.('[data-testid="model-selector-trigger"]')?.textContent || '').trim();
+      const triggerEl = adapter?.dom?.query ? adapter.dom.query('composerTrigger') : document.querySelector?.('[data-testid="model-selector-trigger"]');
+      const triggerText = String(triggerEl?.textContent || '').trim();
       return triggerText;
     }
 
@@ -1068,7 +1069,7 @@
     function openModal(triggerEl = null) {
       if (disposed) return false;
       const wasOpen = isOpen;
-      activeTrigger = triggerEl || document.querySelector?.('[data-testid="model-selector-trigger"]') || null;
+      activeTrigger = triggerEl || (adapter?.dom?.query ? adapter.dom.query('composerTrigger') : document.querySelector?.('[data-testid="model-selector-trigger"]')) || null;
       let snapshot;
       try { snapshot = collectLiveCatalog(activeTrigger); } catch { return false; }
       if (!snapshot.selector || !snapshot.catalog.byFamily.size) return false;
