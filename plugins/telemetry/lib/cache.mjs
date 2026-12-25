@@ -871,4 +871,7 @@ export function evaluateCacheKeepAliveState({
   };
 }
 
+// API 4 cores expose cacheObservation from the private helper scope. Carry the
+// same price lookups to the panels without installing new window globals.
+cacheObservation.pricing = Object.freeze({ findTelemetryRate, activeTelemetryRate });
 evaluateCacheKeepAliveState.selectPools = selectActiveCacheSessionPools;
