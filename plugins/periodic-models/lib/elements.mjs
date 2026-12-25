@@ -340,10 +340,12 @@ export function buildPeriodicModelCatalog(modelOptions = [], orchPlanners = [], 
   const compound = (label, planner) => {
     const plan = planner?.en || label.replace(/^Orchestrator\s*\((.+)\)$/i, '$1');
     const pair = planner && executorEl && planner.sym !== executorEl.sym;
+    const named = !/^orchestrator$/i.test(plan);
+    const display = (p, e) => 'Orchestrator (' + (named ? p + ' + ' : '') + e + ')';
     return {
       label,
-      displayLabel: executor ? 'Orchestrator (' + plan + ' + ' + (executorEl?.en || executor) + ')' : label,
-      shortLabel: executor ? 'Orchestrator (' + (planner?.sym || plan) + '+' + (executorEl?.sym || executor) + ')' : label,
+      displayLabel: executor ? display(plan, executorEl?.en || executor) : label,
+      shortLabel: executor ? 'Orchestrator (' + (named ? (planner?.sym || plan) + '+' : '') + (executorEl?.sym || executor) + ')' : label,
       atoms: pair ? [planner.sym, executorEl.sym] : null
     };
   };

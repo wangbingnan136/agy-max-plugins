@@ -1070,7 +1070,7 @@
       if (!notice || !Number.isFinite(notice.announcedAt)) return null;
       const time = new Date(notice.announcedAt).toLocaleString(options.language || 'zh-CN', { dateStyle: 'short', timeStyle: 'short' });
       const label = notice.provisional ? uiText('重置公告（待确认）', 'Reset notice (unconfirmed)')
-        : notice.scope === 'all' ? uiText('最近全量重置', 'Latest full reset') : uiText('最近重置公告', 'Recent reset');
+        : notice.scope === 'all' ? uiText('最近全员重置', 'Latest reset for all users') : uiText('最近重置公告', 'Recent reset');
       const link = { target: '_blank', rel: 'noopener noreferrer', style: { textDecoration: 'underline' } };
       return h('div', { className: 'flex flex-wrap items-center gap-2 px-3 py-2 border-t border-border/60 text-xs', 'data-testid': 'agy-quota-reset-notice' },
         h('a', { ...link, href: notice.source }, label + ' ' + time),
@@ -1079,7 +1079,7 @@
           onClick: () => { setNotice(null); void changeSettings({ quotaResetNotices: false }); } }, '×'));
     }
 
-    function ComposerQuotaDetails({ modelLabel, refreshing: controlledRefreshing, onRefresh, onClose }) {
+    function ComposerQuotaDetails({ modelLabel, refreshing: controlledRefreshing, onRefresh, onClose, open }) {
       useRevision();
       const [localRefreshing, setLocalRefreshing] = R.useState ? R.useState(false) : [false, () => {}];
       const refreshing = controlledRefreshing !== undefined ? Boolean(controlledRefreshing) : localRefreshing;
@@ -1265,7 +1265,7 @@
                   h(Md3WavyBar, { pct: b.pct, color: barColor, active: isCurrent, animated: isCurrent, tracked: isTracked }));
               })))
           : h('div', { className: 'border-t border-border/60 px-3 py-2.5 text-muted-foreground', style: { ...hairlineStyle, fontSize: 12 } }, uiText('暂无可用额度数据', 'No quota data available')),
-        options.quotaResetNotices === true && h(QuotaResetNotice),
+        open && options.quotaResetNotices === true && h(QuotaResetNotice),
         h('div', { className: 'border-t border-border/60 p-1.5', style: hairlineStyle },
           typeof KC === 'function' ? h(KC, { asChild: true }, openBtn) : openBtn));
     }
@@ -1303,7 +1303,7 @@
           'aria-label': uiText('账号额度', 'Account quota'),
           role: 'dialog'
         }, h(ComposerQuotaDetails, {
-          modelLabel,
+          open, modelLabel,
           refreshing,
           onRefresh: triggerRefresh,
           onClose: () => setOpen(false)
