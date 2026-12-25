@@ -356,6 +356,80 @@ test('chat-flow window controller drives the workbench factory and disposes it',
   assert.equal(calls.at(-1), 'dispose');
 });
 
+test('chat-flow keeps one outline across native navigation, view changes and missing state', t => {
+  let nativeVisible = false;
+  const newView = () => ({
+    isConnected: true,
+    querySelector: selector => nativeVisible && selector.includes('conversation-navigator') ? { closest: () => null } : null
+  });
+  let view = newView();
+  const views = [view];
+  let state = { conversationId: 'c1', turns: [{}, {}] };
+  const doc = {
+    head: { append() {} }, body: {},
+    documentElement: { toggleAttribute() {}, removeAttribute() {} },
+    createElement: () => ({ dataset: {}, textContent: '', setAttribute() {}, remove() {} }),
+    addEventListener() {}, removeEventListener() {},
+    querySelector: selector => selector === '[data-testid="conversation-view"]' ? views[0] : null,
+    querySelectorAll: selector => selector === '[data-testid="conversation-view"]' ? views : []
+  };
+  const roots = new Map();
+  const other = { kind: 'user-fold', mount: { isConnected: true }, source: view };
+  roots.set('other', other);
+  const options = { enabled: true, keepTurnOutline: true };
+  const context = vm.createContext({
+    document: doc, location: { pathname: '/c/c1', search: '' }, AbortController, setTimeout, clearTimeout,
+    __agyInstalledModules: ['chat-flow']
+  });
+  vm.runInContext(busSource, context);
+  vm.runInContext(chatFlowUiSource, context);
+  const controller = context.__agyModuleBus.listControllers()[0].create({
+    R: { createElement: () => ({}) }, h: () => ({}), document: doc, window: {}, adapter: {}, request: async () => ({}),
+    options: () => options, change: async () => {}, hasModule: id => id === 'chat-flow', getService: () => null,
+    getPanels: () => ({ Outline: () => ({}) }), isSsh: () => false, isMac: false, currentId: () => 'c1',
+    state: () => state, stateForConversation: () => null,
+    isExecActive: () => false, isTurnRunning: () => false, turnFor: () => null, findResponseActionRow: () => null,
+    refresh() {}, mount() {}, emit() {}, useRevision: () => 0, t: value => value, uiText: (_zh, en) => en,
+    navigateToConversation() {}, copyConversationMarkdown() {}, branchAndNavigate() {},
+    renderRoot: (key, _parent, _before, source, _tree, kind) => roots.set(key, { kind, source, mount: { isConnected: true } }),
+    rootsEntries: () => [...roots], dropRoot: key => roots.delete(key),
+    dropRoots(kinds) { for (const [key, entry] of roots) if (kinds.includes(entry.kind)) roots.delete(key); },
+    writeClipboardText: async () => {}, notify() {}, onConversationMoved() {}
+  });
+
+  t.after(() => controller.dispose());
+  const check = (expected, message) => {
+    controller.mountUi('c1');
+    assert.deepEqual([...roots.keys()], expected ? ['other', view] : ['other'], message);
+  };
+  check(true, 'fallback mounts while native navigation is absent');
+  check(true, 'a second repaint keeps exactly one root');
+  nativeVisible = true;
+  check(false, 'a late native navigator takes over');
+  nativeVisible = false;
+  check(true, 'the fallback returns when the navigator is hidden');
+  const prior = view;
+  prior.hidden = true;
+  view = newView();
+  views.push(view);
+  check(true, 'a hidden connected prior view must not keep its outline');
+  prior.hidden = false;
+  prior.dataset = { cascadeId: 'c2' };
+  view.dataset = { cascadeId: 'c1' };
+  check(true, 'only the selected conversation gets an outline in a split view');
+  view.hidden = true;
+  check(false, 'a visible neighbour never receives the hidden conversation outline');
+  view.hidden = false;
+  state = null;
+  check(false, 'no stale rail while loading a different conversation');
+  state = { conversationId: 'c1', turns: [{}] };
+  check(false, 'a single turn needs no outline');
+  state.turns.push({});
+  check(true, 'new turns restore the outline');
+  options.keepTurnOutline = false;
+  check(false, 'turning off the outline leaves other UI roots alone');
+});
+
 test('chat-flow single-tilde guard unstrikes ~ranges~ while preserving ~~strikethrough~~ and <del>, and cleans up on dispose', () => {
   const makeNode = (tag, attrs = {}, text = '') => {
     const node = {
