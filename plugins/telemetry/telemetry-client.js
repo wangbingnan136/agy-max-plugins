@@ -1069,7 +1069,8 @@
       }, []);
       if (!notice || !Number.isFinite(notice.announcedAt)) return null;
       const time = new Date(notice.announcedAt).toLocaleString(options.language || 'zh-CN', { dateStyle: 'short', timeStyle: 'short' });
-      const label = notice.scope === 'all' ? uiText('最近全量重置', 'Latest full reset') : uiText('最近重置公告', 'Recent reset');
+      const label = notice.provisional ? uiText('重置公告（待确认）', 'Reset notice (unconfirmed)')
+        : notice.scope === 'all' ? uiText('最近全量重置', 'Latest full reset') : uiText('最近重置公告', 'Recent reset');
       const link = { target: '_blank', rel: 'noopener noreferrer', style: { textDecoration: 'underline' } };
       return h('div', { className: 'flex flex-wrap items-center gap-2 px-3 py-2 border-t border-border/60 text-xs', 'data-testid': 'agy-quota-reset-notice' },
         h('a', { ...link, href: notice.source }, label + ' ' + time),

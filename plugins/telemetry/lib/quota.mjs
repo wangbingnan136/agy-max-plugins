@@ -851,11 +851,13 @@ export function createResetReader({ directory, enabled, now = Date.now, fetcher 
         chunks.push(chunk);
       }
       const item = JSON.parse(Buffer.concat(chunks).toString('utf8'))?.data?.latest_reset;
+      if (item?.announced === false || (item?.kind && item.kind !== 'reset')) return null;
       const announcedAt = Date.parse(item?.announced_at);
       const source = item?.source?.url;
       if (!Number.isFinite(announcedAt) || announcedAt > now() + 300000 || typeof source !== 'string'
           || !/^https:\/\/(?:www\.)?(?:x|twitter)\.com\/[A-Za-z0-9_]{1,32}\/status\/\d{1,25}\/?$/.test(source)) return null;
-      return { announcedAt, source, scope: item.scope === 'all' ? 'all' : 'limited' };
+      return { announcedAt, source, scope: item.scope === 'all' ? 'all' : 'limited',
+        ...(item.verification === 'provisional' ? { provisional: true } : {}) };
     })().catch(() => null).then(item => {
       current = enabled() ? item : null;
       return current;

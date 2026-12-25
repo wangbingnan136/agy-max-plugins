@@ -1032,3 +1032,16 @@ test('quota reset notice is opt-in, bounded, shared and only links to a post', a
     assert.equal(await createResetReader({enabled:()=>true,fetcher})(), null);
   }
 });
+
+test('quota notices distinguish provisional reports and omit unannounced events', async () => {
+  const { createResetReader } = await import('../plugins/telemetry/lib/quota.mjs');
+  const source = 'https://x.com/fixture/status/1234';
+  const item = { kind: 'reset', announced: true, announced_at: '2026-12-20T08:00:00Z', verification: 'provisional', scope: 'all', source: {url: source} };
+  const read = patch => createResetReader({
+    enabled: () => true, now: () => Date.parse('2026-12-21T09:00:00Z'),
+    fetcher: async () => new Response(JSON.stringify({ data: { latest_reset: { ...item, ...patch } } }))
+  })();
+  assert.equal((await read({})).provisional, true);
+  assert.equal(await read({ announced: false }), null);
+  assert.equal(await read({ kind: 'maintenance' }), null);
+});

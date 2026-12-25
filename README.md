@@ -10,6 +10,14 @@ scripts/build.mjs    打包、签名、生成 catalog.json 与离线合集
 scripts/dev.mjs      把插件目录挂到本机 Max 上调试
 ```
 
+## 从 2026.12.23.1 升级
+
+- 聊天大纲会让位给可见的原生导航，切换会话时会清理旧大纲。回复建议和全屏侧面提问支持更新后的页面定位规则。
+- 统计面板可以再次查看模型价格。远程统计按大小分批请求，超限快照只按会话编号查询已有统计。
+- 模型台按当前执行模型展示 Orchestrator 组合。统计和实时消耗优先读取本次实际执行模型。旧记录没有执行模型信息时沿用旧计价规则。
+- 可在「底栏与概览」打开「额度重置公告」。默认关闭。启用后，打开额度浮窗时最多每小时向第三方 [Gemini Resets](https://gemini-resets.com/zh-CN?ref=gh-agy-max) 查询一次，不附带账号或会话数据。点击公告可查看来源，点击关闭按钮可停用查询。公告不更改实际额度或刷新时间。
+- 插件继续支持 API 4 核心。开发命令 `npm run check:compat` 需要包含 `scripts/check-compat.mjs` 的核心检出，正式版 v1.6.7 中没有该脚本。
+
 ## 从 2026.12.20 升级
 
 - 更新主题外观、工作区导航、聊天增强和统计与额度后，请完全退出并重新打开 Antigravity。主题外观仍是可选插件。
@@ -277,6 +285,7 @@ node scripts/build.mjs /tmp/out --tag plugins-2026.12.20 --carry /path/agy-plugi
   - `agy-plugin-<id>-v<version>.bundle.gz`：签名覆盖 id、版本和每个文件的 sha256；
   - `catalog.json` / `catalog.json.sig`：插件中心显示的名字、说明、分类、是否推荐都来自这里，由各插件的 `module.json` 生成；
   - `agy-max-plugins-offline-<tag>.collection.gz`：离线合集。
+  - `compat-rules.json` 和 `compat-rules.json.sig` 随发布单独上传，支持该能力的核心验签后才会应用。
 - **兼容旧核心**：插件需要更高的 `coreApi` 时，用 `--carry` 把旧核心还在用的已发布版本原样带进新目录（要求同一把密钥签名），旧核心会挑自己支持的最新一版。
 - **发布**：把产物上传到 `wangbingnan136/agy-max-plugins` 的 GitHub Release，并标为 latest。核心从 `releases/latest/download/catalog.json` 读取目录，新插件发布后用户就能在插件中心看到并安装，不需要更新核心。
 
