@@ -69,8 +69,30 @@
       .replace(/(claude-(?:opus|sonnet|haiku|fable)-\d+)\.(\d+)/, '$1-$2');
   }
 
-  function pricingKey(request) {
+  // Standalone API 4 installs may not have the host resolver yet. Use the
+  // executor attached to this generation, never the current picker selection.
+  function executorLabel(request) {
     const raw = String(request?.model || '').trim();
+    if (request?.role !== 'execution' || (raw && !/^(?:gemini[ -]pro[ -])?orchestrator\b/i.test(raw))) return raw;
+    const resolve = globalThis.__agyDashboard?.resolveRequestModel;
+    if (typeof resolve === 'function') return resolve(request);
+    for (const value of [request.executionModelName, request.responseModel, request.responseModelFull]) {
+      if (typeof value === 'string' && value.trim() && !/^(?:orchestrator\b|gemini[ -]pro[ -]orchestrator\b|MODEL_PLACEHOLDER_)/i.test(value.trim())) return value.trim();
+    }
+    const id = Number(request.executionModelEnum || request.modelEnum);
+    if (!id) return raw;
+    if ([1400, 1401, 1402].includes(id)) return 'Claude Opus 5.5';
+    if ([1403, 1404, 1405].includes(id)) return 'Claude Sonnet 5.5';
+    if ([1417, 1418, 1419].includes(id)) return 'Gemini Argon';
+    if ([1427, 1437, 1438].includes(id)) return 'Gemini Carbon';
+    if ([1525, 1526, 1527, 1528, 1530, 1669].includes(id)) return 'Gemini Hydrogen';
+    if ([1532, 1533, 1534, 1535].includes(id)) return 'Gemini Neon';
+    if ([1556, 1557, 1558, 1559].includes(id)) return 'Gemini Helium';
+    return id === 1026 ? 'Claude Opus 4.6' : id === 1035 ? 'Claude Sonnet 4.6' : 'model-' + id;
+  }
+
+  function pricingKey(request) {
+    const raw = executorLabel(request);
     if (/^(?:gemini[\s-]*)?nano[\s-]*banana[\s-]*3(?:\b|[-_])/i.test(raw)) return 'gemini-nano-banana-3';
     if (/^(?:gemini[\s-]*)?nano[\s-]*banana[\s-]*2[.-]1(?:\b|[-_])/i.test(raw)) return 'gemini-nano-banana-2.1';
     if (/^(?:gemini[\s-]*)?nano[\s-]*banana[\s-]*2[\s-]*lite(?:\b|[-_])/i.test(raw)) return 'gemini-3.1-flash-lite-image';
@@ -152,7 +174,7 @@
 
   function estimateCostClient(request, rates) {
     if (!request || !Array.isArray(rates) || !rates.length) return null;
-    const active = resolveRate(request.model, request.role, rates, request.timestampMs);
+    const active = resolveRate(executorLabel(request), request.role, rates, request.timestampMs);
     if (!active) return null;
     const inputTokens = Number(request.inputTokens) || 0;
     const cacheReadTokens = Number(request.cacheReadTokens) || 0;
@@ -261,7 +283,7 @@
     }
     const hasArgonPool = poolMap.has('argon');
     const hasCarbonPool = poolMap.has('carbon');
-    const poolKey = poolKeyFn(req.model, hasArgonPool, hasCarbonPool, req.role);
+    const poolKey = poolKeyFn(executorLabel(req), hasArgonPool, hasCarbonPool, req.role);
     const pool = poolKey ? poolMap.get(poolKey) : null;
     const effectiveFetchedAtMs = resolveEffectiveFetchedAtMs(accountFetchedAt, accounts, activeEmail);
 
@@ -863,7 +885,7 @@
         conversationId: String(raw.conversationId || cid || ''),
         timestampMs: ts,
         durationMs: Number.isFinite(raw.durationMs) ? raw.durationMs : 0,
-        model: String(raw.model || ''),
+        model: executorLabel(raw),
         role: String(raw.role || ''),
         status: String(raw.status || 'success'),
         error: typeof raw.error === 'string' ? raw.error : '',
@@ -978,8 +1000,13 @@
         state.lastModelByCid.get(cid),
         adapter?.capabilities?.()?.model
       );
-      const role = String(lastGen?.role || chatModel?.role || '').trim();
-      return { model, role };
+      const planner = lastGen?.plannerConfig?.plannerTypeConfig;
+      const executionModelEnum = lastGen?.executionModelEnum ?? (planner?.case === 'planExecute' ? planner.value?.executionModel : null);
+      const modelEnum = lastGen?.modelEnum ?? chatModel?.model ?? chatModel?.usage?.model;
+      const role = String(lastGen?.role || chatModel?.role || '').trim()
+        || (executionModelEnum && modelEnum ? (Number(modelEnum) === Number(executionModelEnum) ? 'execution' : 'planner') : '');
+      return { model: executorLabel({ model, role, executionModelEnum, modelEnum,
+        executionModelName: lastGen?.executionModelName, responseModel: chatModel?.responseModel || lastGen?.responseModel }), role };
     }
 
     function freezeSlot(slot, nowMs) {

@@ -1,6 +1,7 @@
 import { readJsonFile, writeAtomicFile } from '@agy-max/core/settings.mjs';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { executorLabel } from './cache.mjs';
 import { estimateCost } from './pricing.mjs';
 import { quotaPoolIdentity, requestQuotaPoolKey } from '@agy-max/core/dashboard.mjs';
 import { calibrateModelCaps, clampSafetyCost, healRefundedCheckpoints, sumSafetyEvents, trimActiveLeaseSpikes } from './quota-calibration.mjs';
@@ -48,7 +49,7 @@ function normalizePlanKey(value) {
 }
 
 function shortQuotaModelLabel(request) {
-  const raw = String(request?.model || '').trim();
+  const raw = executorLabel(request);
   if (!raw) return 'Other';
   if (/orchestrator/i.test(raw) && request?.role === 'execution' && /^orchestrator\b/i.test(raw)) return 'Hydrogen';
   if (/\bhelium\b/i.test(raw)) return 'Helium';
@@ -572,7 +573,8 @@ export function createQuotaTracker(directory) {
               const reqTokens = (Number(request?.inputTokens) || 0) + (Number(request?.cacheReadTokens) || 0) + (Number(request?.outputTokens) || 0);
               if (reqTokens <= 0) continue;
               // Cores through v1.6.2 treat unknown orchestrators as Carbon.
-              const quotaModel = /\bhelium\b/i.test(request.model) ? 'Gemini Helium' : request.model || '';
+              const label = executorLabel(request);
+              const quotaModel = /\bhelium\b/i.test(label) ? 'Gemini Helium' : label;
               const reqPoolKey = requestQuotaPoolKey(quotaModel, hasArgonPool, hasCarbonPool, request.role);
               if (!reqPoolKey || reqPoolKey !== bucketPoolKey) continue;
               const billedAt = Number.isFinite(request.timestampMs)

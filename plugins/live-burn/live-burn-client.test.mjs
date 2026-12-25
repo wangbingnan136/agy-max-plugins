@@ -5144,3 +5144,16 @@ test('renderSettingsSection warns when Eco mode or OS reduced-motion pauses anim
   R._unmountAll();
   engine.dispose();
 });
+
+test('live prices follow the executor instead of the planner label', t => {
+  const { createLiveBurn } = loadFactoryInVm();
+  const engine = createLiveBurn({ options: () => ({ enabled: true }) });
+  t.after(() => engine.dispose());
+  const { pricingKey, estimateCostClient } = engine.getDebugState()._helpers;
+  const req = { model: 'Orchestrator (Neon)', role: 'execution', executionModelEnum: 1400, inputTokens: 1e6 };
+  assert.equal(pricingKey(req), 'claude-opus-5-5');
+  assert.equal(estimateCostClient(req, [{ model: 'claude-opus-5-5', input: 8, cache: 1, output: 30 }]), 8);
+  assert.equal(pricingKey({ ...req, role: 'planner' }), 'gemini-4-neon');
+  assert.equal(pricingKey({ ...req, responseModel: 'Gemini Carbon (High)' }), 'gemini-carbon');
+  assert.equal(pricingKey({ ...req, executionModelEnum: 1417 }), 'gemini-argon');
+});

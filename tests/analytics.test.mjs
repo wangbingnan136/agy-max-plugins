@@ -921,3 +921,25 @@ test('refreshed Gemini prices override built-in aliases in both directions and p
     for (const model of ['Orchestrator (Helium)', 'Gemini 4 Helium', 'Gemini Helium']) assert.equal(cost(model, '2026-12-20'), 9);
   }
 });
+
+test('custom executors determine prices and the quota pool, even with a planner display label', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-real-executor-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const now = Date.UTC(2026, 11, 25);
+  const base = { model: 'Orchestrator (Neon)', role: 'execution', inputTokens: 1e6, outputTokens: 0 };
+  const req = { ...base, executionModelEnum: 1400 };
+  const rates = [{ model: 'claude-opus-5-5', input: 8, cache: 1, output: 30 }];
+  assert.equal(pricingKey(req), 'claude-opus-5-5');
+  assert.equal(pricingKey({ ...req, role: 'planner' }), 'gemini-4-neon');
+  assert.equal(pricingKey({ ...req, responseModel: 'Gemini Carbon (Medium)' }), 'gemini-carbon');
+  assert.equal(pricingKey({ ...base, executionModelEnum: 1417 }), 'gemini-argon');
+  assert.equal(estimateCost(req, rates), 8);
+  assert.equal(estimateCost({ ...req, executionModelEnum: 99999 }, rates), null);
+  const groups = ['Claude', 'Gemini'].map(name => ({ displayName: name, buckets: [{
+    bucketId: name.toLowerCase() + '-5h', window: '5h', remainingFraction: .9, resetTimeMs: now + 4 * 3600000
+  }] }));
+  const rows = [1, 2, 3].map(i => ({ ...req, id: String(i), timestampMs: now - i * 30000 }));
+  const { estimates } = createQuotaTracker(dir).observe(groups, rows, rates, now, '');
+  assert.deepEqual(estimates.find(e => e.bucketId === 'claude-5h').modelMix, [{ model: 'Opus 5.5', pct: 100 }]);
+  assert.ok(!estimates.find(e => e.bucketId === 'gemini-5h').modelMix?.length);
+});

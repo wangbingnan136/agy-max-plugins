@@ -318,8 +318,30 @@ export function calibrateModelCacheTtl(requests = [], model = '', { baseWindowMs
 // This module is also inlined into the window. Keep model aliases and rate selection
 // here so the browser and the server use the same pure functions without filesystem imports.
 export function modelKey(label) { return String(label||'').toLowerCase().replace(/\([^)]*\)/g,'').trim().replace(/\s+/g,'-').replace(/(claude-(?:opus|sonnet|haiku|fable)-\d+)\.(\d+)/,'$1-$2'); }
-export function pricingKey(request) {
+// Standalone API 4 installs may not have the host resolver yet. Use the
+// executor attached to this generation, never the current picker selection.
+export function executorLabel(request) {
   const raw = String(request?.model || '').trim();
+  if (request?.role !== 'execution' || (raw && !/^(?:gemini[ -]pro[ -])?orchestrator\b/i.test(raw))) return raw;
+  const resolve = globalThis.__agyDashboard?.resolveRequestModel;
+  if (typeof resolve === 'function') return resolve(request);
+  for (const value of [request.executionModelName, request.responseModel, request.responseModelFull]) {
+    if (typeof value === 'string' && value.trim() && !/^(?:orchestrator\b|gemini[ -]pro[ -]orchestrator\b|MODEL_PLACEHOLDER_)/i.test(value.trim())) return value.trim();
+  }
+  const id = Number(request.executionModelEnum || request.modelEnum);
+  if (!id) return raw;
+  if ([1400, 1401, 1402].includes(id)) return 'Claude Opus 5.5';
+  if ([1403, 1404, 1405].includes(id)) return 'Claude Sonnet 5.5';
+  if ([1417, 1418, 1419].includes(id)) return 'Gemini Argon';
+  if ([1427, 1437, 1438].includes(id)) return 'Gemini Carbon';
+  if ([1525, 1526, 1527, 1528, 1530, 1669].includes(id)) return 'Gemini Hydrogen';
+  if ([1532, 1533, 1534, 1535].includes(id)) return 'Gemini Neon';
+  if ([1556, 1557, 1558, 1559].includes(id)) return 'Gemini Helium';
+  return id === 1026 ? 'Claude Opus 4.6' : id === 1035 ? 'Claude Sonnet 4.6' : 'model-' + id;
+}
+
+export function pricingKey(request) {
+  const raw = executorLabel(request);
   if (/^(?:gemini[\s-]*)?nano[\s-]*banana[\s-]*3(?:\b|[-_])/i.test(raw)) return 'gemini-nano-banana-3';
   if (/^(?:gemini[\s-]*)?nano[\s-]*banana[\s-]*2[.-]1(?:\b|[-_])/i.test(raw)) return 'gemini-nano-banana-2.1';
   if (/^(?:gemini[\s-]*)?nano[\s-]*banana[\s-]*2[\s-]*lite(?:\b|[-_])/i.test(raw)) return 'gemini-3.1-flash-lite-image';
