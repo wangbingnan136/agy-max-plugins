@@ -140,6 +140,32 @@
     return Boolean(val && typeof val === 'object' && typeof val.forEach === 'function' && typeof val.size === 'number');
   }
 
+  function readExecutorLabel(selector, providers) {
+    if (selector?.orchestratorPick?.model === 'default') return '';
+    const list = Array.isArray(selector?.orchestratorExecutors) ? selector.orchestratorExecutors : [];
+    let selected = selector?.orchestratorExecutorModel ?? selector?.orchestratorPick?.executorModel;
+    // The Antigravity settings context is itself a store. Read its current snapshot,
+    // never call setters or infer the active model from the order of the choices.
+    for (const provider of providers) {
+      if (selected != null) break;
+      try {
+        const prefs = typeof provider?.getPrefValue === 'function' ? provider : provider?.getState?.();
+        selected = prefs?.getPrefValue?.('orchestratorExecutorModel') ?? prefs?.userSettings?.orchestratorExecutorModel;
+      } catch { /* a provider may be between mounts */ }
+    }
+    const value = selected?.value ?? selected?.modelId ?? selected;
+    if (!value || value === 'default' || value === '0') return '';
+    const match = list.find(row => [row?.value, row?.modelId, row?.label].some(v => v != null && String(v) === String(value)));
+    if (list.length && (!match || match.disabled)) return '';
+    const name = match?.label || match?.displayName || selected?.label || selected?.displayName;
+    if (name) return String(name);
+    const dashboard = globalThis.__agyDashboard;
+    if (/^\d+$/.test(String(value))) return dashboard?.knownModelName?.(value) || '';
+    if (typeof value !== 'string') return '';
+    if (/^MODEL_PLACEHOLDER_/i.test(value)) return dashboard?.resolveModelAlias?.(value) || '';
+    return value;
+  }
+
   // The core adapter owns React traversal. A changed provider shape must leave the native menu usable.
   function readModelSelector(adapter, triggerEl) {
     if (!triggerEl) return null;
@@ -176,6 +202,7 @@
       modelOptions,
       selectedModel,
       orchPlanners,
+      executorLabel: readExecutorLabel(selectorCtx, values),
       orchDefault: selectorCtx?.orchestratorDefaultPlanner || null,
       orchPick: selectorCtx?.orchestratorPick && typeof selectorCtx.orchestratorPick === 'object' ? selectorCtx.orchestratorPick : null,
       conversationId: convId,
@@ -646,7 +673,7 @@
       };
       try { appendList(adapter?.capabilities?.()?.models); } catch {}
       try { appendList(adapter?.store?.()?.getState?.()?.userStatus?.cascadeModelConfigData?.clientModelConfigs); } catch {}
-      const catalog = H.buildPeriodicModelCatalog(merged, selector?.orchPlanners || []);
+      const catalog = H.buildPeriodicModelCatalog(merged, selector?.orchPlanners || [], selector?.executorLabel || '');
       let activeLabel = '';
       try { activeLabel = adapter?.capabilities?.()?.model; } catch {}
       const currentLabel = String(
@@ -801,9 +828,8 @@
       const grid = host?.querySelector?.('[data-pm-grid]');
       const svg = host?.querySelector?.('[data-pm-arc]');
       if (!grid || !svg) return true;
-      const pair = selectedItem?.kind === 'compound' && Array.isArray(selectedItem.atoms)
-        ? selectedItem.atoms
-        : ['H', 'C'];
+      const pair = selectedItem?.kind === 'compound' ? selectedItem.atoms : ['H', 'C'];
+      if (!Array.isArray(pair) || pair.length !== 2) { svg.innerHTML = ''; return true; }
       const aEl = grid.querySelector(`[data-atom-sym="${pair[0]}"]`);
       const bEl = grid.querySelector(`[data-atom-sym="${pair[1]}"]`);
       if (!aEl || !bEl) { svg.innerHTML = ''; return true; }
@@ -973,8 +999,8 @@
               <div class="agy-pm-atom-side">
                 ${renderAtomSvg(symDisplay, accent)}
                 <div class="agy-pm-specs">
-                  <div class="agy-pm-model-name">${escapeHtml(selectedItem.label)}</div>
-                  <div class="agy-pm-model-sub">${escapeHtml(selectedItem.element ? `No.${selectedItem.element.z} ${selectedItem.element.zh} (${selectedItem.element.en})` : (selectedItem.kind === 'compound' ? uiText('双元素分子编排模型', 'Multi-element orchestrator') : uiText('非元素周期外域模型', 'External model')))}</div>
+                  <div class="agy-pm-model-name">${escapeHtml(selectedItem.displayLabel || selectedItem.label)}</div>
+                  <div class="agy-pm-model-sub">${escapeHtml(selectedItem.element ? `No.${selectedItem.element.z} ${selectedItem.element.zh} (${selectedItem.element.en})` : (selectedItem.kind === 'compound' ? uiText('编排模型', 'Orchestrator') : uiText('非元素周期外域模型', 'External model')))}</div>
                   <div class="agy-pm-kpis">
                     <span class="agy-pm-kpi"><span style="color:var(--pm-faint)">${escapeHtml(uiText('原生压缩线', 'Native ceiling'))}</span><strong>${formatWindowCap(maxK)}</strong></span>
                     ${quotaPct != null ? `<span class="agy-pm-kpi">${renderQuotaRingSvg(quotaPct, accent, 17)}<strong>${quotaPct}%</strong><span style="color:var(--pm-faint)">${escapeHtml(uiText('额度', 'Quota'))}</span></span>` : ''}

@@ -333,7 +333,20 @@ export function resolveModelAutoCompactThreshold(modelLabel, options = {}) {
   return fallback > 0 ? fallback : 0;
 }
 
-export function buildPeriodicModelCatalog(modelOptions = [], orchPlanners = []) {
+export function buildPeriodicModelCatalog(modelOptions = [], orchPlanners = [], executorLabel = '') {
+  // Keep the original planner label for selection, thresholds and quota lookup.
+  const executor = parsePeriodicModelLabel(executorLabel).base;
+  const executorEl = matchPeriodicElement(executor);
+  const compound = (label, planner) => {
+    const plan = planner?.en || label.replace(/^Orchestrator\s*\((.+)\)$/i, '$1');
+    const pair = planner && executorEl && planner.sym !== executorEl.sym;
+    return {
+      label,
+      displayLabel: executor ? 'Orchestrator (' + plan + ' + ' + (executorEl?.en || executor) + ')' : label,
+      shortLabel: executor ? 'Orchestrator (' + (planner?.sym || plan) + '+' + (executorEl?.sym || executor) + ')' : label,
+      atoms: pair ? [planner.sym, executorEl.sym] : null
+    };
+  };
   const byFamily = new Map();
   const ensure = (familyKey, seed) => {
     let entry = byFamily.get(familyKey);
@@ -343,6 +356,7 @@ export function buildPeriodicModelCatalog(modelOptions = [], orchPlanners = []) 
         kind: seed.kind,
         element: seed.element || null,
         label: seed.label,
+        displayLabel: seed.displayLabel || seed.label,
         shortLabel: seed.shortLabel || seed.label,
         efforts: new Map(),
         defaultOption: seed.defaultOption || null,
@@ -364,11 +378,9 @@ export function buildPeriodicModelCatalog(modelOptions = [], orchPlanners = []) 
       const key = normalizeModelFamilyKey(rawLabel);
       const entry = ensure(key, {
         kind: 'compound',
-        label: rawLabel,
-        shortLabel: planEl ? `Orchestrator (${planEl.sym}+H)` : rawLabel,
+        ...compound(rawLabel, planEl),
         defaultOption: opt,
-        isNew: Boolean(opt.isNew || opt.badge),
-        atoms: [planEl ? planEl.sym : 'C', 'H']
+        isNew: Boolean(opt.isNew || opt.badge)
       });
       const parsed = parsePeriodicModelLabel(rawLabel);
       if (parsed.effort && !entry.efforts.has(parsed.effort)) entry.efforts.set(parsed.effort, opt);
@@ -405,11 +417,9 @@ export function buildPeriodicModelCatalog(modelOptions = [], orchPlanners = []) 
       const key = `orchestrator-${planEl.en.toLowerCase()}`;
       const entry = ensure(key, {
         kind: 'compound',
-        label: `Orchestrator (${planEl.en} + Hydrogen)`,
-        shortLabel: `Orchestrator (${planEl.sym}+H)`,
+        ...compound('Orchestrator (' + planEl.en + ')', planEl),
         defaultOption: planner,
-        isNew: true,
-        atoms: [planEl.sym, 'H']
+        isNew: true
       });
       // A native option and a planner can describe the same model. Never
       // pass an ordinary model option to the planner selector.

@@ -730,3 +730,43 @@ test('the server default comes from the longest matching group', () => {
   assert.equal(serverDefaultEffort(groups, 'gemini-3-flashy'), '');
   assert.equal(serverDefaultEffort(undefined, undefined), '');
 });
+
+test('orchestrator keeps planner selection independent from the executor and only links known elements', () => {
+  const option = {label:'Orchestrator (Neon)'};
+  const planner = {label:'Gemini 4 Carbon', value:1427};
+  const unknown = buildPeriodicModelCatalog([option], [planner]);
+  assert.ok(unknown.compounds.every(m => !m.atoms && !m.shortLabel.includes('+H')));
+  const carbon = buildPeriodicModelCatalog([option], [planner], 'Gemini 4 Carbon (High)');
+  assert.deepEqual(carbon.byFamily.get('orchestrator-neon').atoms, ['Ne','C']);
+  assert.equal(carbon.byFamily.get('orchestrator-neon').defaultOption, option);
+  assert.equal(carbon.byFamily.get('orchestrator-carbon').defaultOption, planner);
+  const claude = buildPeriodicModelCatalog([option], [planner], 'Claude Opus 5.5');
+  assert.ok(claude.compounds.every(m => !m.atoms && m.shortLabel.includes('Claude Opus 5.5')));
+});
+
+test('picker reads Antigravity executor preference on every open and respects server defaults', () => {
+  const h = createClientHarness();
+  const selector = h.adapter.providers(h.triggerEl)[0].value;
+  selector.modelOptions.push({ label:'Orchestrator (Neon)' });
+  selector.orchestratorExecutors = [{value:1525,label:'Gemini 4 Hydrogen'}, {value:1427,label:'Gemini 4 Carbon'}];
+  let selected = 1427;
+  h.adapter.providers = () => [{value:selector},{value:{getState:()=>({getPrefValue:key=>key==='orchestratorExecutorModel'?selected:null})}}];
+  h.setActiveModel('Orchestrator (Neon)');
+  const ctrl = h.ctx.__agyPeriodicModels;
+  const read = () => {
+    ctrl.open(h.triggerEl);
+    const output = h.elementsById.get('agy-periodic-models-host').innerHTML;
+    ctrl.close();
+    return output;
+  };
+  try {
+    assert.ok(read().includes('Ne+C'));
+    selected = 1525;
+    assert.ok(read().includes('Ne+H'));
+    selected = 9999;
+    assert.ok(!read().includes('Ne+H'));
+    selected = 1427;
+    selector.orchestratorPick = {model:'default'};
+    assert.ok(!read().includes('Ne+C'));
+  } finally { ctrl.dispose(); }
+});
