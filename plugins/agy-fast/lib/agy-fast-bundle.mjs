@@ -50,26 +50,52 @@ function managedUpdater(home, statePath, targetDir, restore = false) {
   const path = assertSafeOwned(home, join(home, '.gemini', 'cache', 'agy-fast', 'config.json'));
   const state = assertSafeOwned(home, statePath);
   const marker = managedState(home, state, targetDir);
+  const fileExisted = existsSync(path);
   let cfg = {};
   try {
-    if (existsSync(path)) cfg = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
+    if (fileExisted) cfg = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
     if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return;
   } catch { return; }
   if (restore) {
-    if (cfg.autoUpdate !== 'off') return;
-    const prior = marker.previousUpdater;
-    if (!prior) return;
-    if (prior.present) cfg.autoUpdate = prior.value;
-    else delete cfg.autoUpdate;
-    if (!prior.file && !Object.keys(cfg).length) unlinkSync(path);
+    if (!fileExisted) return;
+    const priorUpd = marker.previousUpdater;
+    const priorSwarm = marker.previousSwarmRules;
+    let changed = false;
+    if (priorUpd && cfg.autoUpdate === 'off') {
+      if (priorUpd.present) cfg.autoUpdate = priorUpd.value;
+      else delete cfg.autoUpdate;
+      changed = true;
+    }
+    if (priorSwarm && cfg.swarmRules === false) {
+      if (priorSwarm.present) cfg.swarmRules = priorSwarm.value;
+      else delete cfg.swarmRules;
+      changed = true;
+    }
+    if (!changed) return;
+    const existedBefore = (priorUpd ? priorUpd.file : true) && (priorSwarm ? priorSwarm.file : true);
+    if (!existedBefore && !Object.keys(cfg).length) unlinkSync(path);
     else writeAtomicJson(path, cfg);
-  } else if (cfg.autoUpdate !== 'off') {
-    if (marker.previousUpdater) return;
-    const previousUpdater = { file: existsSync(path), present: Object.hasOwn(cfg, 'autoUpdate'), value: cfg.autoUpdate };
-    writeAtomicJson(state, { ...marker, previousUpdater });
-    writeAtomicJson(assertSafeOwned(home, join(targetDir, MANAGED_MARKER)), { ...marker, previousUpdater });
-    writeAtomicJson(path, { ...cfg, autoUpdate: 'off' });
+    return;
   }
+  const originalFile = marker.previousUpdater ? Boolean(marker.previousUpdater.file)
+    : marker.previousSwarmRules ? Boolean(marker.previousSwarmRules.file) : fileExisted;
+  let nextMarker = marker;
+  let cfgChanged = false;
+  if (!marker.previousUpdater && cfg.autoUpdate !== 'off') {
+    nextMarker = { ...nextMarker, previousUpdater: { file: originalFile, present: Object.hasOwn(cfg, 'autoUpdate'), value: cfg.autoUpdate } };
+    cfg = { ...cfg, autoUpdate: 'off' };
+    cfgChanged = true;
+  }
+  // agy-fast 0.4.1+ enables workspace GEMINI.md injection by default; keep it opt-in for managed installs.
+  if (!marker.previousSwarmRules && !Object.hasOwn(cfg, 'swarmRules')) {
+    nextMarker = { ...nextMarker, previousSwarmRules: { file: originalFile, present: false } };
+    cfg = { ...cfg, swarmRules: false };
+    cfgChanged = true;
+  }
+  if (!cfgChanged) return;
+  writeAtomicJson(state, nextMarker);
+  writeAtomicJson(assertSafeOwned(home, join(targetDir, MANAGED_MARKER)), nextMarker);
+  writeAtomicJson(path, cfg);
 }
 
 function assertSafeOwned(root, target) {
@@ -426,9 +452,9 @@ export function syncBundledAgyFast({ home = homedir(), enabled = true, vendorDir
       const replace = existsSync(targetDir);
       if (!existsSync(join(sourceDir, 'plugin.json'))) return { ok: false, enabled: true, reason: 'missing-vendor' };
       if (replace) assertCleanTree(targetDir);
-      const vendorVer = JSON.parse(readFileSync(join(sourceDir, 'plugin.json'), 'utf8')).version || '0.4.0';
-      const { previousUpdater } = managedState(resolvedHome, managedStateFile, targetDir);
-      const marker = { managedBy: 'agy-max', version: vendorVer, previousUpdater };
+      const vendorVer = JSON.parse(readFileSync(join(sourceDir, 'plugin.json'), 'utf8')).version || '0.4.1';
+      const { previousUpdater, previousSwarmRules } = managedState(resolvedHome, managedStateFile, targetDir);
+      const marker = { managedBy: 'agy-max', version: vendorVer, previousUpdater, previousSwarmRules };
       const localRules = replace ? snapshotLocalRules(targetDir) : readLocalRulesFromDir(localRulesBackupDir);
       const disabledMcpServers = replace ? snapshotDisabledMcpServers(targetDir) : readSavedDisabledMcpServers(managedStateFile);
       stagePlugin(sourceDir, targetDir, stage => {

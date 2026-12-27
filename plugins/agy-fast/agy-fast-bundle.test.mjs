@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, lstatSync, rmSync, symlinkSync } from 'node:fs';
@@ -26,7 +27,7 @@ const VENDOR = (() => {
   const dir = join(mkdtempSync(join(tmpdir(), 'agy-fast-vendor-')), 'agy-fast');
   mkdirSync(join(dir, 'dist'), { recursive: true });
   mkdirSync(join(dir, 'rules'), { recursive: true });
-  writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ name: 'agy-fast', version: '0.4.0' }));
+  writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ name: 'agy-fast', version: '0.4.1' }));
   writeFileSync(join(dir, 'mcp_config.json'), JSON.stringify({ mcpServers: { fast: { command: 'node', args: ['${PLUGIN_ROOT}/dist/mcp-server.mjs'] } } }));
   writeFileSync(join(dir, 'hooks.json'), '{}');
   writeFileSync(join(dir, 'dist', 'mcp-server.mjs'), '');
@@ -54,8 +55,8 @@ test('syncing deploys the managed agy-fast, toggle disables/restores it while pr
     assert.equal(existsSync(join(fastDir, 'plugin.json')), true);
     assert.equal(existsSync(join(fastDir, 'dist', 'mcp-server.mjs')), true);
     assert.equal(existsSync(join(fastDir, MANAGED_MARKER)), true);
-    assert.equal(JSON.parse(readFileSync(join(fastDir, 'plugin.json'), 'utf8')).version, '0.4.0');
-    assert.equal(JSON.parse(readFileSync(join(fastDir, MANAGED_MARKER), 'utf8')).version, '0.4.0');
+    assert.equal(JSON.parse(readFileSync(join(fastDir, 'plugin.json'), 'utf8')).version, '0.4.1');
+    assert.equal(JSON.parse(readFileSync(join(fastDir, MANAGED_MARKER), 'utf8')).version, '0.4.1');
     assert.equal(JSON.parse(readFileSync(s.paths.config, 'utf8')).plugins['agy-fast'].enabled, true);
 
     // User adds a personal rules/AGENTS.local.md and then turns agyFast OFF
@@ -82,7 +83,7 @@ test('syncing deploys the managed agy-fast, toggle disables/restores it while pr
   }
 });
 
-test('managed install disables agy-fast self-updater without touching unrelated cache settings', () => {
+test('managed install disables agy-fast self-updater and defaults swarmRules off without overriding user opt-in', async () => {
   const s = createSandbox();
   try {
     const cacheDir = join(s.paths.root, 'cache', 'agy-fast');
@@ -90,9 +91,27 @@ test('managed install disables agy-fast self-updater without touching unrelated 
     const cacheConfig = join(cacheDir, 'config.json');
     atomicJson(cacheConfig, { toolLoading: 'lazy', channel: 'main' });
     sync({ home: s.home });
-    assert.deepEqual(JSON.parse(readFileSync(cacheConfig, 'utf8')), { toolLoading: 'lazy', channel: 'main', autoUpdate: 'off' });
-    // The 0.4.0 workspace GEMINI.md swarm-rules writer stays off unless the user opts in.
-    assert.equal(JSON.parse(readFileSync(cacheConfig, 'utf8')).swarmRules, undefined);
+    // The 0.4.1+ workspace GEMINI.md swarm-rules writer defaults on upstream, so managed installs pin false unless opted in.
+    assert.deepEqual(JSON.parse(readFileSync(cacheConfig, 'utf8')), {
+      toolLoading: 'lazy',
+      channel: 'main',
+      autoUpdate: 'off',
+      swarmRules: false
+    });
+    await uninstall(s);
+    assert.deepEqual(JSON.parse(readFileSync(cacheConfig, 'utf8')), { toolLoading: 'lazy', channel: 'main' });
+
+    // Explicit user opt-in (e.g. swarmRules: 'on') is preserved across sync and uninstall.
+    atomicJson(cacheConfig, { toolLoading: 'lazy', swarmRules: 'on' });
+    sync({ home: s.home });
+    assert.deepEqual(JSON.parse(readFileSync(cacheConfig, 'utf8')), {
+      toolLoading: 'lazy',
+      swarmRules: 'on',
+      autoUpdate: 'off'
+    });
+    await uninstall(s);
+    assert.deepEqual(JSON.parse(readFileSync(cacheConfig, 'utf8')), { toolLoading: 'lazy', swarmRules: 'on' });
+
     // An unreadable cache config is left as is and does not block the sync.
     writeFileSync(cacheConfig, '{not json');
     sync({ home: s.home });
@@ -457,4 +476,37 @@ test('a damaged installation marker is recovered from independent state, but amb
   assert.equal(report.ok, false);
   assert.match(notices[0][1], /无法确认 agy-fast 目录归属/);
   assert.ok(existsSync(join(target, 'plugin.json')));
+});
+
+test('the installed session hook writes workspace rules only after explicit opt-in, even with an unusable cache', t => {
+  const s = createSandbox();
+  t.after(s.clean);
+  const workspace = join(s.root, 'project');
+  const config = join(s.paths.root, 'cache', 'agy-fast', 'config.json');
+  const hook = join(s.paths.root, 'config', 'plugins', 'agy-fast', 'dist', 'session-start.mjs');
+  const rules = join(workspace, 'GEMINI.md');
+  const exclude = join(workspace, '.git', 'info', 'exclude');
+  mkdirSync(workspace);
+  const env = { PATH: process.env.PATH, HOME: s.home, USERPROFILE: s.home, AGY_FAST_AUTO_UPDATE: 'off' };
+  if (process.platform === 'win32') env.SystemRoot = process.env.SystemRoot;
+  execFileSync('git', ['init', '-q'], { cwd: workspace, env });
+  writeFileSync(join(workspace, 'README.md'), '# example');
+  const originalExclude = existsSync(exclude) ? readFileSync(exclude, 'utf8') : null;
+  const start = () => {
+    const output = execFileSync(process.execPath, [hook], {
+      cwd: workspace, env, input: JSON.stringify({ cwd: workspace }), encoding: 'utf8', timeout: 10000
+    });
+    assert.match(output, /agy-fast startup snapshot/);
+  };
+  syncBundledAgyFast({ home: s.home, runCli: false });
+  for (const value of [null, '{broken', '{"swarmRules":null}', JSON.stringify({ padding: 'x'.repeat(65537) })]) {
+    if (value === null) rmSync(config);
+    else writeFileSync(config, value);
+    start();
+    assert.equal(existsSync(rules), false);
+    assert.equal(existsSync(exclude) ? readFileSync(exclude, 'utf8') : null, originalExclude);
+  }
+  atomicJson(config, { swarmRules: true });
+  start();
+  assert.match(readFileSync(rules, 'utf8'), /agy-fast:swarm-cli:start/);
 });
