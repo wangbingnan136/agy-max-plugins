@@ -238,6 +238,7 @@
     function ensureMounted() {
       if (!doc) return;
       if (!styleEl && doc.head) {
+        for (const s of doc.querySelectorAll?.('style[data-agy-sidebar-uniform-style]') || []) s.remove?.();
         styleEl = doc.createElement('style');
         styleEl.setAttribute('data-agy-sidebar-uniform-style', '1');
         styleEl.textContent = STYLE_CSS;
@@ -295,7 +296,8 @@
         ensureMounted();
         if (changed) decorate();
         else scheduleDecorate();
-      } else if (changed || styleEl || taggedNodes.size || doc?.documentElement?.getAttribute?.(ROOT_ATTR) === '1') {
+      } else if (changed || styleEl || taggedNodes.size || doc?.documentElement?.getAttribute?.(ROOT_ATTR) === '1'
+        || doc?.querySelector?.('style[data-agy-sidebar-uniform-style]')) {
         teardownDom();
       }
     }
@@ -304,6 +306,7 @@
       sync,
       decorate,
       dispose() {
+        if (disposed) return;
         disposed = true;
         enabled = false;
         if (doc && doc[ACTIVE_KEY] === api) delete doc[ACTIVE_KEY];

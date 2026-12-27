@@ -1012,7 +1012,8 @@
           if (pid) ids.add(pid);
         }
       }
-      return [...ids];
+      // Native conversation groups share the collapse list but are not project folders.
+      return [...ids].filter(id => typeof id === 'string' && !id.startsWith('convgroup:'));
     }
 
     function syncAllBtwThreads(folded) {
@@ -1025,56 +1026,40 @@
       }
     }
 
-    function expandAllProjects() {
+    function setAllProjectsCollapsed(collapsed) {
       if (disposed || !enabled) return;
       const ids = collectAllKnownProjectIds();
-      collapsedSet.clear();
-      expandAllFlag = true;
-      if (usesNativeCollapse()) {
-        expandedSet.clear();
-        env.adapter?.setNativeCollapsedProjects?.([], { preserveUnknown: true, knownProjectIds: ids });
-      } else {
-        expandedSet = new Set(ids);
-      }
+      const native = usesNativeCollapse();
+      if (native && !env.adapter.setNativeCollapsedProjects(collapsed ? ids : [], {
+        preserveUnknown: true, knownProjectIds: ids
+      })) return;
+      collapsedSet = new Set(!native && collapsed ? ids : []);
+      expandedSet = new Set(!native && !collapsed ? ids : []);
+      expandAllFlag = !collapsed;
       savePersisted();
       pushFoldStateToAdapter();
-      syncAllBtwThreads(false);
+      syncAllBtwThreads(collapsed);
       scheduleDecorate();
     }
 
-    function collapseAllProjects() {
-      if (disposed || !enabled) return;
-      const ids = collectAllKnownProjectIds();
-      expandedSet.clear();
-      expandAllFlag = false;
-      if (usesNativeCollapse()) {
-        collapsedSet.clear();
-        env.adapter?.setNativeCollapsedProjects?.(ids, { preserveUnknown: true, knownProjectIds: ids });
-      } else {
-        collapsedSet = new Set(ids);
-      }
-      savePersisted();
-      pushFoldStateToAdapter();
-      syncAllBtwThreads(true);
-      scheduleDecorate();
-    }
+    function expandAllProjects() { setAllProjectsCollapsed(false); }
+    function collapseAllProjects() { setAllProjectsCollapsed(true); }
 
     function toggleSingleProject(projectId, currentlyClosed) {
       if (disposed || !enabled) return;
       const pid = typeof projectId === 'string' ? projectId.trim() : '';
-      if (!pid) return;
+      if (!pid || pid.startsWith('convgroup:')) return;
       if (usesNativeCollapse()) {
-        const nativeList = env.adapter?.getNativeCollapsedProjects?.() || [];
-        const isClosedNow = typeof currentlyClosed === 'boolean'
-          ? currentlyClosed
-          : nativeList.includes(pid);
-        const wantClosed = !isClosedNow;
+        // Virtualized headers can outlive the rows below them or lag a previous click.
+        const nativeList = env.adapter.getNativeCollapsedProjects();
+        if (!nativeList) return;
+        const wantClosed = !nativeList.includes(pid);
+        if (!env.adapter.toggleNativeProjectCollapsed(pid, wantClosed)) return;
         if (wantClosed && expandAllFlag) {
           expandAllFlag = false;
           savePersisted();
           pushFoldStateToAdapter();
         }
-        env.adapter?.toggleNativeProjectCollapsed?.(pid, wantClosed);
         scheduleDecorate();
         return;
       }
@@ -1394,6 +1379,9 @@
       if (!boundHeaderListeners.has(hdr)) {
         const onHdrClick = e => {
           if (disposed || !enabled) return;
+          const hitBtn = e?.target?.closest?.('button');
+          if (hitBtn && hitBtn !== hdr) return;
+          if (e?.target?.closest?.(`[${PT_ATTR}="${PT_VAL}"], [aria-haspopup], [data-testid="project-header-actions"], [data-agy-drawer-action-bar], [data-agy-drawer-act]`)) return;
           // Let Antigravity handle native project-header clicks directly when native collapse storage is available.
           if (usesNativeCollapse()) {
             if (expandAllFlag && hdr.getAttribute?.('data-agy-drawer-closed') !== '1') {
@@ -1403,9 +1391,6 @@
             }
             return;
           }
-          const hitBtn = e?.target?.closest?.('button');
-          if (hitBtn && hitBtn !== hdr) return;
-          if (e?.target?.closest?.(`[${PT_ATTR}="${PT_VAL}"], [aria-haspopup], [data-testid="project-header-actions"], [data-agy-drawer-action-bar], [data-agy-drawer-act]`)) return;
           const curPid = hdr.getAttribute?.('data-agy-drawer-pid') || resolveProjectIdFromHeader(hdr);
           const closedNow = hdr.getAttribute?.('data-agy-drawer-closed') === '1';
           if (curPid && closedNow) {
@@ -1602,10 +1587,22 @@
       return sidebar;
     }
 
+    function releaseHeadersExcept(visible) {
+      for (const [hdr, fn] of boundHeaderListeners) {
+        if (visible?.has(hdr)) continue;
+        hdr.removeEventListener?.('click', fn);
+        hdr.removeAttribute?.('data-agy-drawer-hdr-bound');
+        hdr.removeAttribute?.('data-agy-drawer-pid');
+        hdr.removeAttribute?.('data-agy-drawer-closed');
+        hdr.querySelector?.('[data-testid="agy-project-drawer-chevron"]')?.remove?.();
+        boundHeaderListeners.delete(hdr);
+      }
+    }
+
     function decorate() {
       if (!doc || disposed || !enabled) return;
       const sidebar = env.adapter?.dom?.query?.('sidebarList', doc) || doc.querySelector?.('[data-testid="conversation-list-sidebar"]');
-      if (!sidebar) return;
+      if (!sidebar) return releaseHeadersExcept();
 
       const d = dict();
       const prioHead = doc.querySelector?.('.agy-priority-head');
@@ -1674,9 +1671,12 @@
         return { vRow, kind: 'other' };
       });
 
+      releaseHeadersExcept(new Set(entries.filter(entry => entry.projHdr).map(entry => entry.projHdr)));
+
       // Pre-compute open/closed state of rendered project headers so segmented [Expand | Collapse] reflects real state
       const nativeMode = usesNativeCollapse();
-      const nativeCollapsedSet = nativeMode ? new Set(env.adapter?.getNativeCollapsedProjects?.() || []) : null;
+      const nativeIds = nativeMode ? env.adapter.getNativeCollapsedProjects() : null;
+      const nativeCollapsedSet = nativeIds ? new Set(nativeIds) : null;
       let renderedProjCount = 0;
       let closedProjCount = 0;
       for (let i = 0; i < entries.length; i++) {
@@ -1692,11 +1692,12 @@
           ) && (nativeMode || !(pid && collapsedSet.has(pid)))
         );
         const totalForProj = pid && pid in countsByProject ? countsByProject[pid] : 0;
-        const nativeCollapsed = cur.vRow.getAttribute?.('data-sidebar-section-collapsed') === 'true'
-          || cur.projHdr.getAttribute?.('aria-expanded') === 'false'
-          || Boolean(nativeCollapsedSet && pid && nativeCollapsedSet.has(pid));
+        const nativeCollapsed = nativeCollapsedSet && pid
+          ? nativeCollapsedSet.has(pid)
+          : cur.vRow.getAttribute?.('data-sidebar-section-collapsed') === 'true'
+            || cur.projHdr.getAttribute?.('aria-expanded') === 'false';
         const isClosed = nativeMode
-          ? (nativeCollapsed || (!nextBelongsHere && totalForProj > 0))
+          ? nativeCollapsed
           : (Boolean(pid && collapsedSet.has(pid)) || (!nextBelongsHere && (totalForProj > 0 || !expandAllFlag)));
         cur.isClosed = isClosed;
         if (isClosed) closedProjCount += 1;
@@ -1852,10 +1853,7 @@
       unsubStore = null;
       domAc?.abort?.();
       domAc = null;
-      for (const [hdr, fn] of boundHeaderListeners) {
-        try { hdr.removeEventListener?.('click', fn); } catch {}
-      }
-      boundHeaderListeners.clear();
+      releaseHeadersExcept();
       styleEl?.remove?.();
       styleEl = null;
       if (doc) {
@@ -1916,6 +1914,7 @@
         return ids.every(id => collapsedSet.has(id));
       },
       dispose() {
+        if (disposed) return;
         disposed = true;
         enabled = false;
         if (doc && doc[ACTIVE_KEY] === api) delete doc[ACTIVE_KEY];

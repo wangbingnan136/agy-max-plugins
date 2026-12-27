@@ -132,6 +132,7 @@ function makeMiniDom() {
         if (!listeners.has(type)) listeners.set(type, new Set());
         listeners.get(type).add(fn);
       },
+      removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
       click() {
         const ev = {
           type: 'click',
@@ -705,6 +706,8 @@ test('sidebar-drawers + native-sidebar-core use Antigravity native sidebar_colla
   chevClosed.click();
   assert.deepEqual(JSON.parse(persisted.get('sidebar_collapsed_sections')), ['convgroup:custom']);
 
+  // Custom conversation groups can also appear in the sidebar snapshot.
+  ctx.VWc({ groups: [...groups, { id: 'convgroup:custom', items: [] }, { id: 'convgroup:other', items: [] }], groupBy: 'project' });
   // 3. Collapse All writes all project IDs while preserving non-project convgroup IDs
   projSec.querySelector('[data-testid="agy-sidebar-collapse-all"]').click();
   assert.deepEqual(JSON.parse(persisted.get('sidebar_collapsed_sections')).sort(), ['convgroup:custom', 'proj-closed', 'proj-open']);
@@ -716,11 +719,37 @@ test('sidebar-drawers + native-sidebar-core use Antigravity native sidebar_colla
   assert.equal(expanded.filter(x => x.type === 'row' && x.groupId === 'proj-open').length, 7);
   assert.equal(expanded.some(x => x.type === 'show-more'), false);
 
+  // Rows outside the virtual viewport must not make an open project look closed.
+  ctrl.decorate();
+  assert.equal(btnOpen.getAttribute('data-agy-drawer-closed'), '0');
+  const chevOpen = btnOpen.querySelector('[data-testid="agy-project-drawer-chevron"]');
+  chevOpen.click();
+  assert.deepEqual(JSON.parse(persisted.get('sidebar_collapsed_sections')), ['convgroup:custom', 'proj-open']);
+  chevOpen.click();
+  assert.deepEqual(JSON.parse(persisted.get('sidebar_collapsed_sections')), ['convgroup:custom']);
+  ctrl.expandAllProjects();
+
   // 5. Even while expandAll is active, natively collapsing one project is never overridden back open
   adapter.toggleNativeProjectCollapsed('proj-open', true);
   const afterSingleCollapse = runItems();
   assert.equal(afterSingleCollapse.find(x => x.id === 'header-proj-open').isCollapsed, true);
   assert.equal(afterSingleCollapse.filter(x => x.type === 'row' && x.groupId === 'proj-open').length, 0);
+
+  // A failed read must never discard other collapsed groups.
+  const originalGet = storageService.get;
+  const before = persisted.get('sidebar_collapsed_sections');
+  storageService.get = () => { throw new Error('temporarily unavailable'); };
+  assert.equal(adapter.toggleNativeProjectCollapsed('another', true), false);
+  assert.equal(persisted.get('sidebar_collapsed_sections'), before);
+  storageService.get = originalGet;
+  persisted.set('sidebar_collapsed_sections', '{invalid');
+  assert.equal(adapter.setNativeCollapsedProjects(['proj-open']), false);
+  assert.equal(persisted.get('sidebar_collapsed_sections'), '{invalid');
+  persisted.set('sidebar_collapsed_sections', before);
+  storageService.store = () => { throw new Error('failed write'); };
+  ctrl.collapseAllProjects();
+  assert.equal(adapter.sidebarDrawerSnapshot().forceExpandAll, true);
+  assert.equal(persisted.get('sidebar_collapsed_sections'), before);
 
   ctrl.dispose();
   adapter.dispose();
@@ -793,5 +822,33 @@ test('sidebar-drawers enforces single active instance per document, removes list
   c2.sync({ enabled: false });
   assert.equal(doc.querySelectorAll('style[data-agy-sidebar-drawers-style]').length, 0);
   assert.equal(doc.querySelector('[data-testid="agy-pinned-drawer-count"]'), null);
+  c2.sync({ enabled: true });
+  c1.dispose();
+  assert.equal(doc.querySelectorAll('style[data-agy-sidebar-drawers-style]').length, 1, 'late teardown preserves the replacement');
+  assert.equal(doc.querySelector('[data-testid="agy-pinned-drawer-count"]')?.textContent, '4 项');
+  vProj.remove();
+  c2.decorate();
+  assert.equal(removedClicks, 2, 'virtualized headers are released on removal');
   c2.dispose();
+});
+
+test('sidebar-uniform keeps the replacement active through late cleanup and removes orphan styles', () => {
+  const { doc } = makeMiniDom();
+  const ctx = vm.createContext({});
+  vm.runInContext(readFileSync(new URL('../plugins/workspace-nav/sidebar-uniform.js', import.meta.url), 'utf8'), ctx);
+  const first = ctx.__agyCreateSidebarUniform({ document: doc });
+  first.sync({ enabled: true });
+  const next = ctx.__agyCreateSidebarUniform({ document: doc });
+  next.sync({ enabled: true });
+  first.dispose();
+  assert.equal(doc.querySelectorAll('style[data-agy-sidebar-uniform-style]').length, 1);
+  assert.equal(doc.documentElement.getAttribute('data-agy-sidebar-uniform'), '1');
+  next.dispose();
+  const stale = doc.createElement('style');
+  stale.setAttribute('data-agy-sidebar-uniform-style', '1');
+  doc.head.appendChild(stale);
+  const disabled = ctx.__agyCreateSidebarUniform({ document: doc });
+  disabled.sync({ enabled: false });
+  assert.equal(doc.querySelector('style[data-agy-sidebar-uniform-style]'), null);
+  disabled.dispose();
 });

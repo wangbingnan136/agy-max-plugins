@@ -15,9 +15,16 @@
 
   // Reads the client's usePersistentState backing store synchronously; storage changes re-render the sidebar instead of a hook subscription.
   function resolveSidebarStorage(){
+    if(disposed)return null;
     if(!pinStorage){
-      pinStorage=kit.storageService?.()||kit.providers(kit.pageSource()).map(p=>p.value?.core?.storageService).find(s=>typeof s?.get==='function')||null;
-      if(pinStorage&&typeof pinStorage.onDidChange==='function')stopPinStorageWatch=pinStorage.onDidChange(changes=>{if(changes&&('pinnedProjectIds' in changes||'pinned_workspace_row_order' in changes))refreshSidebarList();});
+      try{
+        pinStorage=kit.storageService?.()||kit.providers(kit.pageSource()).map(p=>p.value?.core?.storageService).find(s=>typeof s?.get==='function')||null;
+      }catch{return null;}
+      try{
+        stopPinStorageWatch=pinStorage?.onDidChange?.(changes=>{
+          if(changes&&typeof changes==='object'&&('pinnedProjectIds' in changes||'pinned_workspace_row_order' in changes))refreshSidebarList();
+        });
+      }catch{}
     }
     return pinStorage;
   }
@@ -30,14 +37,18 @@
   }
   function getNativeCollapsedProjects(){
     if(!hasNativeSidebarCollapse())return null;
-    const raw=persistedSidebarValue('sidebar_collapsed_sections');
-    return Array.isArray(raw)?raw.filter(x=>typeof x==='string'&&x.trim()):[];
+    // An absent key means no collapsed projects. A failed read must not overwrite other groups.
+    try{
+      const raw=resolveSidebarStorage().get('sidebar_collapsed_sections');
+      if(raw==null)return [];
+      const ids=typeof raw==='string'?JSON.parse(raw):raw;
+      return Array.isArray(ids)&&ids.every(id=>typeof id==='string'&&id.trim())?ids:null;
+    }catch{return null;}
   }
   function setNativeCollapsedProjects(ids,{preserveUnknown=false,knownProjectIds=null}={}){
-    const st=resolveSidebarStorage();
-    if(!st||typeof st.get!=='function'||typeof st.store!=='function')return false;
-    const current=getNativeCollapsedProjects()||[];
-    const cleanNext=[...new Set((Array.isArray(ids)?ids:[]).map(x=>typeof x==='string'?x.trim():'').filter(Boolean))];
+    const current=getNativeCollapsedProjects();
+    if(!current||!Array.isArray(ids))return false;
+    const cleanNext=[...new Set(ids.map(x=>typeof x==='string'?x.trim():'').filter(Boolean))];
     let finalList=cleanNext;
     if(preserveUnknown&&Array.isArray(knownProjectIds)){
       const knownSet=new Set(knownProjectIds.map(x=>typeof x==='string'?x.trim():'').filter(Boolean));
@@ -45,12 +56,12 @@
       finalList=[...new Set([...kept,...cleanNext])];
     }
     if(finalList.length===current.length&&finalList.every((id,i)=>id===current[i]))return true;
-    try{st.store('sidebar_collapsed_sections',JSON.stringify(finalList));return true;}catch{return false;}
+    try{resolveSidebarStorage().store('sidebar_collapsed_sections',JSON.stringify(finalList));return true;}catch{return false;}
   }
   function toggleNativeProjectCollapsed(projectId,collapsed){
     const pid=typeof projectId==='string'?projectId.trim():'';
-    if(!pid||!hasNativeSidebarCollapse())return false;
-    const current=getNativeCollapsedProjects()||[];
+    const current=getNativeCollapsedProjects();
+    if(!pid||!current)return false;
     const wantCollapsed=typeof collapsed==='boolean'?collapsed:!current.includes(pid);
     const next=wantCollapsed
       ?(current.includes(pid)?current:[...current,pid])
