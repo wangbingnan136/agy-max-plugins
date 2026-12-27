@@ -439,6 +439,16 @@
       });
     }
 
+    const KEEP_ALIVE_PROMPT = 'Reply OK only. Do not call any tools.';
+    const lastVisibleTurn = turns => {
+      if (!Array.isArray(turns)) return null;
+      for (let i = turns.length - 1; i >= 0; i--) {
+        const turn = turns[i];
+        if (String(turn?.prompt || turn?.promptTitle || '').trim() !== KEEP_ALIVE_PROMPT) return turn;
+      }
+      return null;
+    };
+
     function SidebarFocusPanel() {
       env.useRevision();
       const visible = Boolean(options().enabled && options().sidebarFocusBell && sidebarFocusOpen);
@@ -574,7 +584,7 @@
           ? h('div', { className: 'px-2 py-2 text-xs text-muted-foreground', 'data-testid': 'agy-sidebar-focus-empty' }, uiText('所选时间范围内暂无对话', 'No conversations in selected time window'))
           : h('div', { className: 'agy-priority-list', 'data-testid': 'agy-priority-list', role: 'region', 'aria-label': uiText('优先事项会话列表', 'Priority conversations'), tabIndex: 0, style: { '--agy-priority-visible-rows': options().priorityVisibleRows } }, items.map(item => {
               const cached = env.stateForConversation(item.id);
-              const lastTurn = cached?.turns?.at(-1);
+              const lastTurn = lastVisibleTurn(cached?.turns);
               const rawPreview = String(lastTurn?.assistantPreview || lastTurn?.promptTitle || '')
                 .replace(/<!--[\s\S]*?-->/g, '')
                 .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')

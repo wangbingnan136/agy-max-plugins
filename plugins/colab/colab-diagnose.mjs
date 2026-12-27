@@ -5,6 +5,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { isFakeIp } from './colab-net.mjs';
+import { COLAB_LINK_PREFIX } from './colab.mjs';
+import { assertLocalPortFree, probeLocalPortListening } from './colab-gateway.mjs';
 
 const execFileAsync = promisify(execFileProcess);
 const fmtDisk = mb => (mb == null ? '未知' : mb >= 1024 ? `${(mb / 1024).toFixed(mb >= 10240 ? 0 : 1)} GB` : `${Math.round(mb)} MB`);
@@ -52,7 +54,9 @@ export function createColabDiagnoser({
   home = homedir(),
   dnsLookup = host => dnsLookupDefault(host, { all: true }),
   execute = execFileAsync,
-  env = process.env
+  env = process.env,
+  checkPortFree = port => assertLocalPortFree(port),
+  probeGatewayPort = port => probeLocalPortListening(port)
 } = {}) {
   const ssh = env.ANTIGRAVITY_SSH_BIN || 'ssh';
 
@@ -63,7 +67,7 @@ export function createColabDiagnoser({
       const cmd = 'os=$(. /etc/os-release 2>/dev/null && printf %s "${PRETTY_NAME:-Linux}" || uname -s); disk=$(df -Pm "$HOME" 2>/dev/null | awk "NR==2{print \\$4}"); printf "os=%s\\ndisk=%s\\n" "$os" "$disk"';
       const { stdout } = await execute(ssh, [
         '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=10',
-        ...(configFile ? ['-F', configFile] : []), '--', host, cmd
+        ...(configFile ? ['-F', configFile] : []), '--', `${COLAB_LINK_PREFIX}${host}`, cmd
       ], { timeout: 15000, windowsHide: true });
       const map = Object.fromEntries(String(stdout || '').split(/\r?\n/).filter(l => l.includes('=')).map(l => {
         const idx = l.indexOf('=');
@@ -88,11 +92,11 @@ export function createColabDiagnoser({
     try {
       const st = await colab.status({ includeEmail: true });
       if (st?.supported === false) {
-        items.push({ id: 'colab-auth', label: 'Colab 算力账号与工具', status: 'error', value: '当前系统不支持 Colab', detail: 'Colab 集成目前仅支持 macOS。', fix: '' });
+        items.push({ id: 'colab-auth', label: 'Colab 算力账号与工具', status: 'error', value: '当前系统不支持 Colab', detail: 'Colab 网关目前仅在 macOS 完成验证。', fix: '' });
       } else if (!st?.installed) {
         items.push({ id: 'colab-auth', label: 'Colab 算力账号与工具', status: 'error', value: '未安装 google-colab-cli', detail: '找不到 colab 命令行工具。', fix: '在 Colab 控制台点一键安装，或在终端运行 uv tool install google-colab-cli。' });
       } else if (!st?.signedIn) {
-        items.push({ id: 'colab-auth', label: 'Colab 算力账号与工具', status: 'error', value: 'Google 登录已失效', detail: 'colab CLI 需要重新授权才能查询额度或开机。', fix: '打开「Colab GPU」或新增 Colab 对话框重新完成 Google 登录。' });
+        items.push({ id: 'colab-auth', label: 'Colab 算力账号与工具', status: 'error', value: 'Google 登录已失效', detail: 'colab CLI 需要重新授权才能查询额度或开机。', fix: '打开「Colab GPU」或编辑主机重新完成 Google 登录。' });
       } else {
         cliOk = true;
         reportedCount = Number.isInteger(st.assignments) ? st.assignments : null;
@@ -102,7 +106,7 @@ export function createColabDiagnoser({
           label: 'Colab 算力账号与工具',
           status: low ? 'warn' : 'ok',
           value: `已登录（余 ${Math.max(0, Math.round(st.balance))} CU，运行中 ${st.assignments || 0} 台）`,
-          detail: `${st.email ? `算力账号：${st.email}；` : ''}当前消耗 ${Number(st.ratePerHour || 0).toFixed(2)} CU/小时（独立于 Antigravity / Drive 账号）`,
+          detail: `${st.email ? `算力账号：${st.email}；` : ''}当前消耗 ${Number(st.ratePerHour || 0).toFixed(2)} CU/小时`,
           fix: low ? '剩余计算单元偏低，可能无法申请高配 GPU（A100/H100），建议改选 T4 或补充额度。' : ''
         });
       }
@@ -169,7 +173,7 @@ export function createColabDiagnoser({
         label: '云端运行时状态',
         status: confirmed ? 'ok' : 'warn',
         value: !confirmed ? '状态未确认，可能仍在计费' : refreshed.running ? `运行中（${refreshed.activeGpu || refreshed.gpu}）` : '云端未发现此运行时',
-        detail: count !== null ? `当前账号云端共 ${count} 台运行中机器；Drive 目录：${refreshed.driveFolder || `agy-max/${host}`}` : `Drive 目录：${refreshed.driveFolder || `agy-max/${host}`}`,
+        detail: count !== null ? `当前账号云端共 ${count} 台运行中机器；固定入口：127.0.0.1:${refreshed.localPort || '-'}` : `固定入口：127.0.0.1:${refreshed.localPort || '-'}`,
         fix: confirmed ? '' : '请核对当前算力账号及 Colab 管理会话。'
       });
     }
@@ -182,30 +186,66 @@ export function createColabDiagnoser({
       id: 'colab-config',
       label: '机器规格与最近报错',
       status: highMemA100 ? 'warn' : (lastErr || recent.assignLine ? 'warn' : 'ok'),
-      value: `${refreshed.gpu || '未设置'}${refreshed.highMem ? ' · 大内存（High-RAM）' : ' · 标准内存'}`,
+      value: `${refreshed.gpu || '未设置'} / ${refreshed.highMem ? '大内存（High-RAM）' : '标准内存'}`,
       detail: [
         lastErr?.message ? `最近报错：${lastErr.message.split('\n')[0]}` : '',
         recent.assignLine ? `CLI 日志：${recent.assignLine}` : '',
         recent.sshLine ? `SSH 日志：${recent.sshLine}` : ''
       ].filter(Boolean).join(' ｜ ') || '近期无失败记录',
       fix: highMemA100
-        ? 'A100/H100 + 大内存经常被 Google 返回 HTTP 503（无货）。开机弹窗里取消勾选「大内存机器」，或在「编辑 Colab 配置」里关闭大内存 / 换选 L4 或 T4。'
+        ? 'A100/H100 + 大内存经常被 Google 返回 HTTP 503（无货）。开机弹窗里取消勾选「大内存机器」，或在「编辑」里关闭大内存或换选 L4 / T4。'
         : ''
     });
 
-    // 3b. Google Drive mount mode check (decoupled rclone Drive vs official Colab Drive).
+    // 3b. Fixed SSH gateway port check (read-only).
+    const port = refreshed.gateway?.port || refreshed.localPort;
+    if (port) {
+      if (refreshed.running && refreshed.gateway?.connected) {
+        const listening = await probeGatewayPort(port).catch(() => false);
+        items.push({
+          id: 'colab-gateway',
+          label: '本机 SSH 网关端口',
+          status: listening ? 'ok' : 'error',
+          value: listening ? `127.0.0.1:${port} 正在转发` : `127.0.0.1:${port} 未监听`,
+          detail: `可供 Antigravity、Codex、DioCode 或终端直接执行 ssh -p ${port} root@127.0.0.1（已记住 ${refreshed.savedKeyCount || 0} 把免密公钥）`,
+          fix: listening ? '' : '点卡片上的「重置密码」或刷新页面重新接通本地转发端口。'
+        });
+      } else if (!refreshed.running) {
+        let portErr = '';
+        try { await checkPortFree(port); } catch (e) { portErr = e?.message || String(e); }
+        items.push({
+          id: 'colab-gateway',
+          label: '本机 SSH 网关端口',
+          status: portErr ? 'error' : 'ok',
+          value: portErr ? `127.0.0.1:${port} 已被占用` : `127.0.0.1:${port} 空闲可用`,
+          detail: portErr || `开机后将在此固定端口暴露标准 SSH 入口（已记住 ${refreshed.savedKeyCount || 0} 把免密公钥）`,
+          fix: portErr ? '请关闭占用该端口的程序，或在「编辑」中更换固定端口。' : ''
+        });
+      }
+    }
+
+    // 3c. Optional Google Drive mount check.
     const driveInfo = colab.driveInfo ? await colab.driveInfo({ probeQuota: false }).catch(() => null) : null;
-    if (refreshed.rcloneRemote) {
+    if (refreshed.driveMode === 'none') {
+      items.push({
+        id: 'colab-drive',
+        label: 'Google Drive 存储（可选）',
+        status: 'ok',
+        value: '未启用（纯临时盘模式）',
+        detail: '开机直接暴露 SSH，不弹 Drive 授权页；运行中如需要存大文件，可在卡片上随时点「挂载 Drive」。',
+        fix: ''
+      });
+    } else if (refreshed.driveMode === 'rclone' && refreshed.rcloneRemote) {
       const matched = (driveInfo?.remotes || []).find(r => r.name === refreshed.rcloneRemote);
       const ready = Boolean(matched?.ready);
       items.push({
         id: 'colab-drive',
-        label: 'Google Drive 挂载（独立账号）',
+        label: 'Google Drive 存储（独立账号）',
         status: ready ? 'ok' : 'error',
         value: ready ? `rclone: ${refreshed.rcloneRemote}（已就绪，免浏览器授权）` : `rclone: ${refreshed.rcloneRemote}（配置异常）`,
         detail: `工作目录：/content/drive/MyDrive/${refreshed.driveFolder || `agy-max/${host}`}`,
         fix: ready ? '' : (!driveInfo?.installed
-          ? '本机未找到 rclone，请先安装 rclone 或在「编辑」里改用官方挂载。'
+          ? '本机未找到 rclone，请先安装 rclone 或在「编辑」里改用官方挂载 / 关闭 Drive。'
           : !matched
             ? `本机 rclone 中找不到名为 ${refreshed.rcloneRemote} 的 Google Drive remote，请在「编辑」里重新选择。`
             : !matched.customOauth
@@ -216,11 +256,11 @@ export function createColabDiagnoser({
       const readyRemotes = (driveInfo?.remotes || []).filter(r => r.ready);
       items.push({
         id: 'colab-drive',
-        label: 'Google Drive 挂载',
+        label: 'Google Drive 存储',
         status: 'ok',
         value: '官方挂载（跟随 Colab 算力账号）',
         detail: `工作目录：/content/drive/MyDrive/${refreshed.driveFolder || `agy-max/${host}`}${readyRemotes.length ? `；本机已检测到独立 Drive remote：${readyRemotes.map(r => r.name).join(', ')}` : ''}`,
-        fix: readyRemotes.length ? `如需挂与 Colab 不同的 Google Drive 账号（免每次点授权），点「编辑」即可切到本机 rclone（${readyRemotes[0].name}）。` : ''
+        fix: readyRemotes.length ? `如需挂独立 Drive 账号免每次点授权，点「编辑」即可切到本机 rclone（${readyRemotes[0].name}）。` : ''
       });
     }
 
@@ -237,7 +277,7 @@ export function createColabDiagnoser({
     items.push({
       id: 'fakeip',
       label: '本机代理与 Fake-IP 自愈',
-      status: netInfo?.lastError || fakeIp && !bypassVerified ? 'warn' : 'ok',
+      status: netInfo?.lastError || (fakeIp && !bypassVerified) ? 'warn' : 'ok',
       value: fakeIp
         ? `检测到 Fake-IP（${(netInfo?.colabDevIps?.[0] || osIps.find(isFakeIp) || '198.18.x.x')}），${bypassVerified ? '已由本地桥自动绕过' : '尚未确认连接'}`
         : (netInfo?.upstreamProxy ? `经由代理 ${netInfo.upstreamProxy}` : `正常（${osIps[0] || '直连'}）`),
@@ -258,7 +298,7 @@ export function createColabDiagnoser({
       if (remote.ok && remote.data) {
         items.push({
           id: 'ssh',
-          label: 'Colab SSH 连通性',
+          label: 'Colab 控制通道连通性',
           status: remote.latencyMs > 5000 ? 'warn' : 'ok',
           value: `通畅（${remote.latencyMs} ms）`,
           detail: `系统 ${remote.data.os}${remote.data.arch ? ` (${remote.data.arch})` : ''}，磁盘余 ${fmtDisk(remote.data.diskHomeMb)}`,
@@ -268,11 +308,11 @@ export function createColabDiagnoser({
         const stderr = String(remote.error?.stderr || remote.error?.message || '').trim();
         items.push({
           id: 'ssh',
-          label: 'Colab SSH 连通性',
+          label: 'Colab 控制通道连通性',
           status: 'error',
-          value: '运行时在线但 SSH 不通',
+          value: '运行时在线但控制通道不通',
           detail: recent.sshLine || stderr.split('\n').at(-1) || 'SSH 无响应',
-          fix: '点击「重试」会先清理本机僵死连接并自动切换代理/DoH 链路。'
+          fix: '点击「开机」或刷新后会先清理本机僵死连接并自动切换代理/DoH 链路重接。'
         });
         actions.push('recover');
       }
@@ -283,7 +323,7 @@ export function createColabDiagnoser({
     const errCount = items.filter(i => i.status === 'error').length;
     const overall = hasError ? 'error' : warnCount > 0 ? 'warn' : 'healthy';
     const summary = overall === 'healthy'
-      ? (refreshed.running ? 'Colab 运行时与网络健康，可直接使用' : 'Colab 账号与网络正常（机器未开机，点连接即可启动）')
+      ? (refreshed.running ? 'Colab 运行时与 SSH 网关健康，可直接连接' : 'Colab 账号、端口与网络正常（机器未开机，点开机即可获取 SSH）')
       : hasError
         ? `发现 ${errCount} 项阻塞问题${warnCount ? `、${warnCount} 项提醒` : ''}，按下方建议处理即可`
         : `发现 ${warnCount} 项提醒，按下方建议调整后连接更顺畅`;

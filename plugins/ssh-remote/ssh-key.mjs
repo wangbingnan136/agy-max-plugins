@@ -11,7 +11,7 @@ export function markSshConfig(content) {
   return content + '# agy-max sha256 ' + createHash('sha256').update(content).digest('hex') + '\n';
 }
 
-// Antigravity Max's own key, created on first use and shared by password-installed servers and Colab runtimes.
+// Antigravity Max's own key, created on first use for password-installed SSH servers.
 export async function ensureMaxKey({ home = homedir(), platform = process.platform, execute = execFileAsync,
   keygen = platform === 'win32' ? 'ssh-keygen.exe' : 'ssh-keygen' } = {}) {
   const keyPath = join(home, '.ssh', 'agy-max_ed25519');

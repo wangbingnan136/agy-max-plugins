@@ -9,26 +9,48 @@ import { COLAB_IDLE_PROBE, createColabIdleClock } from './colab-idle.mjs';
 import { COLAB_RCLONE_CHECK, COLAB_RCLONE_FLUSH, COLAB_RCLONE_MOUNT, RCLONE_REMOTE, colabRcloneConfig, findRclone, inspectLocalRclone } from './colab-rclone.mjs';
 import { COLAB_WORKSPACE_PREP } from './colab-workspace.mjs';
 import { COLAB_DRIVE_FLUSH } from './colab-drive.mjs';
+import {
+  COLAB_GATEWAY_SSHD_SETUP,
+  COLAB_READ_AUTHORIZED_KEYS,
+  GATEWAY_HOST,
+  GATEWAY_USER,
+  REMOTE_GATEWAY_SSHD_PORT,
+  allocateLocalPort,
+  assertLocalPortFree,
+  clearSavedAuthorizedKeys,
+  createLocalForwardTransport,
+  ensureHostKey,
+  formatSshCommand,
+  generateGatewayPassword,
+  hostKeyPaths,
+  isValidPort,
+  readSavedAuthorizedKeys,
+  saveAuthorizedKeys
+} from './colab-gateway.mjs';
 
-// Google Colab runtimes as SSH hosts, through Google's own `colab` CLI (google-colab-cli).
-// Colab lets one SSH connection into a runtime; Antigravity's ssh turns multiplexing off, so every
-// connection goes one hop further in, through a shared ControlMaster that holds that single slot.
-// The runtime is thrown away on every stop, so Google Drive is the only place that survives it.
+const execFileAsync = promisify(execFile);
 
+// Colab allows one WebSocket SSH slot per runtime. We hold that single slot with a verified ControlMaster
+// and expose an isolated in-runtime sshd through a pluggable transport (default: local loopback port forward).
 export const COLAB_GPUS = Object.freeze(['T4', 'L4', 'A100', 'H100', 'G4']);
+export const COLAB_DRIVE_MODES = Object.freeze(['none', 'official', 'rclone']);
 export const COLAB_LINK_PREFIX = 'agy-colab-link-';
+
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/;
 // Each path segment becomes a quoted positional argument, not shell source.
 const FOLDER_RE = /^[\p{L}\p{N}._ /-]{1,200}$/u;
 // Paths are written into ProxyCommand lines that a shell runs.
 const SAFE_PATH_RE = /^\/[^"'`$\\\r\n\0]*$/;
 const AUTH_CODE_RE = /^[A-Za-z0-9/_.~-]{10,512}$/;
-const ALLOCATION_UNKNOWN = '上次开机结果尚未确认，可能正在计费；已阻止重复开机。请在 Colab「管理会话」核对未识别的运行时；若没有机器，5 分钟后可重试。';
-const NETWORK_ERROR_RE = /UNEXPECTED_EOF_WHILE_READING|SSLEOFError|EOF occurred in violation of protocol|failed CONNECT via proxy|WebSocketProxyException|ProxyError|WebSocketTimeoutException|Connection timed out|ECONNRESET|NameResolutionError/i;
-// A transport error, even an HTTP gateway error, is not proof that allocation failed.
-const DEFINITE_REJECT_RE = /Backend rejected accelerator|Allocation refused|No such option|Invalid value/i;
+const ALLOCATION_LOCK_MS = 300000;
+const ALLOCATION_FIRST_UNKNOWN = '本次开机结果尚未确认，可能正在计费；已暂时锁定以阻止重复开机。请在 Colab「管理会话」核对未识别的运行时；若没有机器，点「核对解锁」或在 5 分钟后重试。';
+const ALLOCATION_UNKNOWN = '上次开机结果尚未确认，可能正在计费；已阻止重复开机。请在 Colab「管理会话」核对未识别的运行时；若没有机器，点「核对解锁」或在 5 分钟后重试。';
+const NETWORK_ERROR_RE = /UNEXPECTED_EOF_WHILE_READING|SSLEOFError|EOF occurred in violation of protocol|failed CONNECT via proxy|WebSocketProxyException|WebSocketConnectionClosedException|Connection to remote host was lost|ProxyError|WebSocketTimeoutException|Connection timed out|ECONNRESET|NameResolutionError/i;
+// Cloud-verified HTTP 503 out-of-stock (checked alongside syncSessions) and explicit rejects do not need a duplicate-billing lock.
+const DEFINITE_REJECT_RE = /Backend rejected accelerator|Allocation refused|No such option|Invalid value|Backend returned HTTP 503/i;
 const UNCERTAIN_TIMEOUT_RE = /ReadTimeout|timed out|ETIMEDOUT|ECONNRESET/i;
-const execFileAsync = promisify(execFile);
+const isAllocationLockActive = (pending, now = Date.now()) =>
+  Boolean(pending) && (!Number.isFinite(pending.at) || now - pending.at < ALLOCATION_LOCK_MS);
 
 export function parseColabUsage(text) {
   const out = String(text || '');
@@ -81,10 +103,12 @@ export function colabErrorMessage(stderr, fallback, { gpu = '', highMem = false 
   const http5xx = text.match(/Backend returned HTTP (502|503|504)/);
   if (http5xx) {
     const code = http5xx[1];
-    const wantsHm = highMem || /--high-mem/.test(text);
     const label = gpu || 'GPU';
+    const ignoredHm = /--high-mem ignored/i.test(text) || label === 'L4';
+    const wantsHm = !ignoredHm && (highMem || /--high-mem/.test(text));
+    const altGpus = ['T4', 'L4'].filter(id => id !== label).join(' / ');
     const summary = wantsHm
-      ? `Colab 暂时没有可用的 ${label} 大内存机器（HTTP ${code}），建议关闭「大内存机器」或改选 T4 / L4 后重试。`
+      ? `Colab 暂时没有可用的 ${label} 大内存机器（HTTP ${code}），建议关闭「大内存机器」${altGpus ? `或改选 ${altGpus} ` : ''}后重试。`
       : `Colab 暂时分配不出 ${label} 机器（HTTP ${code}，常见于当前无货，或新账号需先在浏览器打开 colab.research.google.com 同意条款）。请稍后再试或换一种 GPU。`;
     return detail ? `${summary}\n${detail}` : summary;
   }
@@ -93,6 +117,10 @@ export function colabErrorMessage(stderr, fallback, { gpu = '', highMem = false 
   }
   if (/UNEXPECTED_EOF_WHILE_READING|SSLEOFError|EOF occurred in violation of protocol/.test(text)) {
     const summary = '连接 Colab 节点时 TLS 握手中断（常见于本机代理/TUN Fake-IP 拦截了 *.r.colab.dev）。请点「一键体检」排查代理或重试。';
+    return detail ? `${summary}\n${detail}` : summary;
+  }
+  if (/WebSocketConnectionClosedException|Connection to remote host was lost/.test(text)) {
+    const summary = '连接 Colab 节点时 WebSocket 通道意外断开（常见于代理抖动或运行时刚重置）。请重试或点「一键体检」排查网络。';
     return detail ? `${summary}\n${detail}` : summary;
   }
   const proxyMatch = text.match(/failed CONNECT via proxy status:\s*(\d+)/);
@@ -105,15 +133,14 @@ export function colabErrorMessage(stderr, fallback, { gpu = '', highMem = false 
     return detail ? `${summary}\n${detail}` : summary;
   }
   if (/accounts\.google\.com|RefreshError|invalid_grant|not authenticated/i.test(text)) {
-    return 'Colab 的 Google 登录已失效，请在「新增服务器 → Google Colab」里重新登录账号。';
+    return 'Colab 的 Google 登录已失效，请在「Colab GPU」面板里重新登录账号。';
   }
-  if (/mount failed/.test(text)) return 'Drive 授权后挂载失败，请重新连接以重试挂载；运行时仍然保留。';
+  if (/mount failed/.test(text)) return 'Drive 授权后挂载失败，请重试挂载；运行时仍然保留。';
   // Progress lines ("Creating session…") come first; the reason is the last one.
   return detail || fallback;
 }
 
 export function findColabCli({ env = process.env, home = homedir(), exists = existsSync } = {}) {
-  // Apps started from the Dock get a short PATH, so also look where uv, pipx and Homebrew put the command.
   const dirs = [...String(env.PATH || '').split(delimiter), join(home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin'];
   if (env.AGY_COLAB_BIN && exists(env.AGY_COLAB_BIN)) return env.AGY_COLAB_BIN;
   return dirs.filter(Boolean).map(dir => join(dir, 'colab')).find(file => exists(file)) || '';
@@ -124,6 +151,8 @@ export function findUv({ env = process.env, home = homedir(), exists = existsSyn
   return dirs.filter(Boolean).map(dir => join(dir, 'uv')).find(file => exists(file)) || '';
 }
 
+// Internal SSH config used solely by the Colab plugin to hold the single verified ControlMaster slot per runtime.
+// External SSH clients (Antigravity, Codex, DioCode, Terminal) never use this file; they connect to 127.0.0.1:<localPort>.
 export function renderColabSshConfig({ hosts, configPath, storePath, colabPath, keyPath, logPath, endpoints = {}, proxyUrlFile = '' }) {
   const dataDir = dirname(storePath);
   const checkedPaths = [configPath, storePath, colabPath, keyPath, logPath, dataDir, ...(proxyUrlFile ? [proxyUrlFile] : [])];
@@ -143,13 +172,6 @@ export function renderColabSshConfig({ hosts, configPath, storePath, colabPath, 
       : '';
     const proxyArg = proxyUrlFile ? ` "${proxyUrlFile}"` : '';
     lines.push(
-      `Host ${alias}`,
-      '  HostName 127.0.0.1',
-      '  Port 2222',
-      '  User root',
-      `  ProxyCommand ssh -F "${configPath}" -W %h:%p ${link}`,
-      ...auth,
-      '',
       `Host ${link}`,
       '  User root',
       // The CLI's command mode refuses missing sessions even if the store changes after the local check.
@@ -158,7 +180,6 @@ export function renderColabSshConfig({ hosts, configPath, storePath, colabPath, 
       ...auth,
       '  ControlMaster auto',
       `  ControlPath ~/.ssh/agy-colab-v2-${socketId}`,
-      // Antigravity Max keeps its own connection open while a host runs, so the runtime never idles out under it.
       '  ControlPersist 10m',
       '  ServerAliveInterval 30',
       '  ServerAliveCountMax 4',
@@ -182,24 +203,78 @@ function writePrivate(file, text) {
   renameSync(tmp, file);
 }
 
+// Smoothly migrates legacy colab-hosts.json entries: assigns deterministic fixed local ports starting at 24101,
+// preserves legacy Drive mount choices, and strips removed Antigravity-coupled fields (keepSignIn, installRequirements).
+export function normalizeColabHosts(rawList) {
+  if (!Array.isArray(rawList) || rawList.some(item => !NAME_RE.test(item?.alias || '') || !COLAB_GPUS.includes(item.gpu))) {
+    throw Error('Colab 主机记录异常，已保留原文件，请先核对。');
+  }
+  const claimedPorts = [];
+  for (const item of rawList) {
+    if (isValidPort(item.localPort) && !claimedPorts.includes(Number(item.localPort))) {
+      claimedPorts.push(Number(item.localPort));
+    }
+  }
+  const used = new Set();
+  return rawList.map(item => {
+    let localPort;
+    if (isValidPort(item.localPort) && !used.has(Number(item.localPort))) {
+      localPort = Number(item.localPort);
+    } else {
+      localPort = allocateLocalPort([...used, ...claimedPorts]);
+    }
+    used.add(localPort);
+    const remote = typeof item.rcloneRemote === 'string' ? item.rcloneRemote.trim() : '';
+    let driveMode;
+    if (COLAB_DRIVE_MODES.includes(item.driveMode)) {
+      driveMode = item.driveMode === 'rclone' && !remote ? 'none' : item.driveMode;
+    } else {
+      // Legacy hosts always mounted Drive (rclone if configured, else official).
+      driveMode = remote ? 'rclone' : 'official';
+    }
+    const driveFolder = typeof item.driveFolder === 'string' && item.driveFolder.trim()
+      ? item.driveFolder.trim().replace(/^\/+|\/+$/g, '')
+      : `agy-max/${item.alias}`;
+    return {
+      alias: item.alias,
+      gpu: item.gpu,
+      highMem: Boolean(item.highMem),
+      localPort,
+      transport: item.transport || 'local-forward',
+      driveMode,
+      driveFolder,
+      ...(driveMode === 'rclone' && remote ? { rcloneRemote: remote } : {}),
+      autoStop: item.autoStop === true,
+      ...(item.computeOwner ? { computeOwner: item.computeOwner } : {}),
+      ...(item.allocationPending ? { allocationPending: item.allocationPending } : {}),
+      ...(item.startedAt ? { startedAt: item.startedAt } : {})
+    };
+  });
+}
+
 export function createColab({
   home = homedir(), dataDir, platform = process.platform, env = process.env,
-  execute = execFileAsync, spawnProcess = spawn, exists = existsSync, vault = null,
+  execute = execFileAsync, spawnProcess = spawn, exists = existsSync,
   netBridge = null, signal,
-  timers = { setTimeout, clearTimeout }, ssh = env.ANTIGRAVITY_SSH_BIN || 'ssh'
+  timers = { setTimeout, clearTimeout }, ssh = env.ANTIGRAVITY_SSH_BIN || 'ssh',
+  transport = null,
+  checkPortFree = port => assertLocalPortFree(port),
+  waitPortListening = null,
+  ensureHostKeyFn = null,
+  generatePassword = generateGatewayPassword
 }) {
   const configPath = join(home, '.ssh', 'agy-max-colab.conf');
   const storePath = join(dataDir, 'colab-sessions.json');
   const registryPath = join(dataDir, 'colab-hosts.json');
   const knownHostPath = alias => join(dataDir, `colab-known-${alias}`);
   const logPath = join(dataDir, 'colab-ssh.log');
-  // shortcut: the shared SSH connection is only tested on macOS; validate other platforms before enabling them.
+  // shortcut: validated on macOS first; transport and gateway scripts avoid macOS-only assumptions for future platforms.
   const supported = platform === 'darwin';
   const cli = () => findColabCli({ env, home, exists });
   let login = null; // { child, done } while the CLI waits for the pasted authorization code
-  const mounts = new Map(); // alias -> { child, output, url, done } while drivemount waits or runs
-  const keepAlive = new Map(); // alias -> ssh child holding the runtime open while it runs
-  const reconnects = new Map();
+  const mounts = new Map(); // alias -> { child, output, url, done, mode, driveFolder, rcloneRemote }
+  const runtimeDrives = new Map(); // alias -> { mode, driveFolder, rcloneRemote, mounted }
+  const activePasswords = new Map(); // alias -> ephemeral random root password (memory only, never written to disk)
   const idleBaselines = new Map();
   const lastErrors = new Map(); // alias -> { message, raw, at }
   const observeIdle = createColabIdleClock();
@@ -225,7 +300,7 @@ export function createColab({
 
   // Shared by overlapping windows, plugin instances and sidecar restarts.
   // A crash leaves the persistent allocationPending record in the registry.
-  async function withRuntimeLock(fn) {
+  async function withRuntimeLock(fn, { waitMs = 0 } = {}) {
     signal?.throwIfAborted();
     mkdirSync(dataDir, { recursive: true });
     const lock = join(dataDir, 'colab-operation.lock');
@@ -233,29 +308,43 @@ export function createColab({
     const temp = lock + '.' + randomUUID();
     const busy = () => Error('正在开机、核对或释放 Colab，请稍后重试。');
     const publish = path => {
-      try { linkSync(temp, path); }
-      catch (error) { if (error.code === 'EEXIST') throw busy(); throw error; }
+      try { linkSync(temp, path); return true; }
+      catch (error) { if (error.code === 'EEXIST') return false; throw error; }
     };
     const release = path => {
       if (readFileSafe(path) === owner) rmSync(path, { force: true });
     };
     writeFileSync(temp, owner, { flag: 'wx', mode: 0o600 });
     try {
-      const previous = readFileSafe(lock);
-      if (previous) {
-        const pid = Number(previous.split(':')[0]);
-        if (!Number.isSafeInteger(pid) || pid <= 0) throw busy();
-        try { process.kill(pid, 0); throw busy(); }
-        catch (error) { if (error.code !== 'ESRCH') throw busy(); }
-        // Only one contender may reap this exact dead owner's lock.
-        const guard = lock + '.reap-' + createHash('sha256').update(previous).digest('hex');
-        publish(guard);
-        try {
-          if (readFileSafe(lock) !== previous) throw busy();
-          rmSync(lock);
-          publish(lock);
-        } finally { release(guard); }
-      } else publish(lock);
+      const deadline = Date.now() + Math.max(0, Number(waitMs) || 0);
+      while (true) {
+        signal?.throwIfAborted();
+        const previous = readFileSafe(lock);
+        if (previous) {
+          const pid = Number(previous.split(':')[0]);
+          let dead = false;
+          if (Number.isSafeInteger(pid) && pid > 0) {
+            try { process.kill(pid, 0); }
+            catch (error) { if (error.code === 'ESRCH') dead = true; }
+          }
+          if (dead) {
+            // Only one contender may reap this exact dead owner's lock.
+            const guard = lock + '.reap-' + createHash('sha256').update(previous).digest('hex');
+            if (publish(guard)) {
+              try {
+                if (readFileSafe(lock) === previous) {
+                  rmSync(lock, { force: true });
+                  if (publish(lock)) break;
+                }
+              } finally { release(guard); }
+            }
+          }
+        } else if (publish(lock)) {
+          break;
+        }
+        if (Date.now() >= deadline) throw busy();
+        await new Promise(resolve => timers.setTimeout(resolve, 120));
+      }
       try { return await fn(); } finally { release(lock); }
     } finally { rmSync(temp, { force: true }); }
   }
@@ -263,27 +352,78 @@ export function createColab({
   const hosts = () => {
     if (!supported || !existsSync(registryPath)) return [];
     const list = readJson(registryPath, null)?.hosts;
-    if (!Array.isArray(list) || list.some(item => !NAME_RE.test(item?.alias || '') || !COLAB_GPUS.includes(item.gpu))) {
-      throw Error('Colab 主机记录异常，已保留原文件，请先核对。');
-    }
-    return list;
+    return normalizeColabHosts(list);
   };
   const find = alias => hosts().find(item => item.alias === alias) || null;
   const running = alias => Boolean(readSessions()[alias]);
   const configFor = alias => (find(alias) ? configPath : '');
+
+  const gatewayTransport = transport || createLocalForwardTransport({
+    ssh,
+    configPath,
+    linkPrefix: COLAB_LINK_PREFIX,
+    platform,
+    execute,
+    spawnProcess,
+    timers,
+    checkPortFree,
+    waitListening: waitPortListening,
+    reconcileRuntime: async (alias, expectedEndpoint) => {
+      if (signal?.aborted || stopping.has(alias)) return false;
+      try {
+        await withRuntimeLock(() => syncSessions());
+      } catch {
+        return false;
+      }
+      if (stopping.has(alias) || readJson(storePath, {})?.[alias]?.endpoint !== expectedEndpoint) return false;
+      try {
+        await prepareTransport(alias);
+        await openShared(alias);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  });
+
+  function gatewaySnapshot(item, isRunning) {
+    const live = isRunning ? gatewayTransport.get(item.alias) : null;
+    const password = isRunning && live ? (activePasswords.get(item.alias) || '') : '';
+    return {
+      type: live?.type || item.transport || 'local-forward',
+      host: live?.host || GATEWAY_HOST,
+      port: live?.port || item.localPort,
+      user: live?.user || GATEWAY_USER,
+      command: live?.command || formatSshCommand(item.localPort),
+      connected: Boolean(isRunning && live),
+      ...(password ? { password } : {})
+    };
+  }
+
   const describe = () => {
     let sessions;
     try { sessions = readSessions(); } catch { sessions = null; }
-    return hosts().map(({ computeOwner, ...item }) => ({
-      ...item,
-      highMem: Boolean(item.highMem),
-      driveMode: item.rcloneRemote ? 'rclone' : 'official',
-      running: Boolean(sessions?.[item.alias]),
-      uncertain: !sessions || Boolean(item.allocationPending),
-      mounting: mounts.has(item.alias),
-      activeGpu: sessions?.[item.alias]?.accelerator || '',
-      ...(lastErrors.has(item.alias) ? { lastError: { message: lastErrors.get(item.alias).message, at: lastErrors.get(item.alias).at } } : {})
-    }));
+    return hosts().map(({ computeOwner, ...item }) => {
+      const isRunning = Boolean(sessions?.[item.alias]);
+      const rtDrive = isRunning ? runtimeDrives.get(item.alias) : null;
+      const savedKeyCount = readSavedAuthorizedKeys(dataDir, item.alias).length;
+      return {
+        ...item,
+        highMem: Boolean(item.highMem),
+        driveMode: rtDrive?.mode || item.driveMode,
+        driveFolder: rtDrive?.driveFolder || item.driveFolder,
+        ...(rtDrive?.rcloneRemote ? { rcloneRemote: rtDrive.rcloneRemote } : item.rcloneRemote ? { rcloneRemote: item.rcloneRemote } : {}),
+        driveMounted: Boolean(rtDrive?.mounted),
+        running: isRunning,
+        uncertain: !sessions || Boolean(item.allocationPending),
+        allocationLockActive: isAllocationLockActive(item.allocationPending),
+        mounting: mounts.has(item.alias),
+        activeGpu: sessions?.[item.alias]?.accelerator || '',
+        savedKeyCount,
+        gateway: gatewaySnapshot(item, isRunning),
+        ...(lastErrors.has(item.alias) ? { lastError: { message: lastErrors.get(item.alias).message, at: lastErrors.get(item.alias).at } } : {})
+      };
+    });
   };
 
   async function colabExecEnv(extra = {}) {
@@ -354,7 +494,7 @@ export function createColab({
     writePrivate(registryPath, `${JSON.stringify({ hosts: list }, null, 2)}\n`);
   }
 
-  // Runs a script through the one verified shared SSH connection.
+  // Runs a script through the one verified shared ControlMaster SSH connection.
   async function remoteScript(alias, script, { timeout = 120000, args = [], input } = {}) {
     signal?.throwIfAborted();
     const encoded = Buffer.from(script, 'utf8').toString('base64');
@@ -399,10 +539,10 @@ export function createColab({
     return remoteScript(alias, script, options);
   }
 
-  const driveFolderOf = host => (host.driveFolder || `agy-max/${host.alias}`).replace(/^\/+|\/+$/g, '');
-  const driveRoot = host => `/content/drive/MyDrive/${driveFolderOf(host)}`;
+  const driveFolderOf = (host, overrideFolder = '') => (overrideFolder || host.driveFolder || `agy-max/${host.alias}`).replace(/^\/+|\/+$/g, '');
+  const driveRoot = (host, overrideFolder = '') => `/content/drive/MyDrive/${driveFolderOf(host, overrideFolder)}`;
 
-  // One session of the shared connection, so later ssh calls ride it at once.
+  // Opens the single ControlMaster session so subsequent control calls and the gateway port forward ride it at once.
   async function openShared(alias) {
     if (netBridge) await netBridge.ensureStarted();
     const attempt = () => execute(ssh, ['-F', configPath, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=60', `${COLAB_LINK_PREFIX}${alias}`, 'true'],
@@ -424,7 +564,6 @@ export function createColab({
         }
       }
       if (/Already-active SSH session|SSH session limit/.test(reason)) {
-        // Clear any local stale ControlMaster socket and try once more before reporting HTTP 429.
         await execute(ssh, ['-F', configPath, '-O', 'exit', `${COLAB_LINK_PREFIX}${alias}`], { timeout: 5000, windowsHide: true }).catch(() => {});
         writePrivate(logPath, '');
         try { return await attempt(); }
@@ -456,10 +595,11 @@ export function createColab({
     const uv = findUv({ env, home, exists });
     if (!colab) return { supported: true, installed: false, uv: Boolean(uv) };
     try {
-      // A signed-out CLI asks for an authorization code on stdin; closed stdin makes it stop instead of waiting.
-      const usage = parseColabUsage((await execColab(['usage'], { timeout: 30000, stdin: '' })).stdout);
+      const usageP = execColab(['usage'], { timeout: 30000, stdin: '' });
+      const emailP = includeEmail ? readAccountEmail() : Promise.resolve('');
+      const [usageRes, email] = await Promise.all([usageP, emailP]);
+      const usage = parseColabUsage(usageRes.stdout);
       if (!usage) throw Error('无法读取 Colab 额度');
-      const email = includeEmail ? await readAccountEmail() : '';
       return { supported: true, installed: true, signedIn: true, uv: Boolean(uv), ...(email ? { email } : {}), ...usage };
     } catch (error) {
       if (parseColabAuthUrl(error.stderr)) return { supported: true, installed: true, signedIn: false, uv: Boolean(uv) };
@@ -487,7 +627,6 @@ export function createColab({
       const { computeOwner, ...rest } = item;
       return rest;
     }));
-    // Colab compute account is decoupled from each host's Antigravity remote sign-in and Drive rclone remote.
     return { ok: true, supported: true, installed: true, signedIn: false, uv: Boolean(findUv({ env, home, exists })) };
   }
 
@@ -497,7 +636,6 @@ export function createColab({
     return { supported: true, ...info };
   }
 
-  // One-click install for computers that already have uv; without uv the dialog shows the command.
   async function installCli() {
     if (!supported) throw Error('Colab 连接暂只支持 macOS');
     const uv = findUv({ env, home, exists });
@@ -507,7 +645,6 @@ export function createColab({
     return status();
   }
 
-  // Google's copy-paste flow: the CLI prints a sign-in URL, the page shows a code, and the CLI reads that code.
   async function startLogin() {
     const colab = requireCli();
     assertAccountCanChange();
@@ -540,7 +677,6 @@ export function createColab({
       current.done.then(({ code }) => {
         clearTimeout(giveUp);
         const usage = parseColabUsage(stdout);
-        // Already signed in: there is nothing to paste.
         if (usage) resolve('');
         else reject(Error(colabErrorMessage(stderr, `Colab 命令行工具意外退出（${code}）`)));
       });
@@ -558,373 +694,254 @@ export function createColab({
     const result = await done;
     const usage = parseColabUsage(result.stdout);
     if (result.code !== 0 || !usage) throw Error(colabErrorMessage(result.stderr, '授权码无效或已过期，请重新登录'));
-    // Colab compute account is decoupled from remote Antigravity sign-in; keep saved remote sign-ins unless the user clears them explicitly.
     const email = await readAccountEmail();
     return { supported: true, installed: true, signedIn: true, ...(email ? { email } : {}), ...usage };
   }
 
-  async function saveHost({ alias, gpu, highMem = false, driveFolder = '', keepSignIn, rcloneRemote, installRequirements, autoStop, allowChangeDrive = false }) {
+  async function saveHost({
+    alias, gpu, highMem = false, localPort,
+    driveMode, driveFolder = '', rcloneRemote, autoStop, allowChangeDrive = false
+  }) {
     const name = String(alias || '').trim();
     if (!NAME_RE.test(name) || name.startsWith(COLAB_LINK_PREFIX)) throw Error('名称只能用字母、数字、点、横线和下划线');
     if (!COLAB_GPUS.includes(gpu)) throw Error('不支持的 GPU 类型');
-    const folder = String(driveFolder || '').trim().replace(/\/+$/g, '');
+
+    const currentList = hosts();
+    const prev = currentList.find(item => item.alias === name) || null;
+    const otherHosts = currentList.filter(item => item.alias !== name);
+    const otherPorts = otherHosts.map(item => item.localPort);
+
+    const resolvedPort = localPort !== undefined && localPort !== null && String(localPort).trim() !== ''
+      ? allocateLocalPort(otherPorts, localPort)
+      : (prev ? prev.localPort : allocateLocalPort(otherPorts));
+    if (prev && running(name) && resolvedPort !== prev.localPort) {
+      throw Error('这台 Colab 机器正在运行中，请先关机释放后再修改固定端口。');
+    }
+
+    const remoteRaw = rcloneRemote === undefined ? (prev?.rcloneRemote || '') : String(rcloneRemote).trim();
+    let mode;
+    if (driveMode !== undefined && driveMode !== '') {
+      if (!COLAB_DRIVE_MODES.includes(driveMode)) throw Error('不支持的 Google Drive 挂载方式');
+      mode = driveMode;
+    } else if (prev) {
+      mode = prev.driveMode;
+    } else {
+      mode = remoteRaw ? 'rclone' : 'none';
+    }
+    const remote = mode === 'rclone' ? remoteRaw : '';
+    if (mode === 'rclone') {
+      if (!remote || !RCLONE_REMOTE.test(remote)) throw Error('rclone remote 名称无效，只填本机配置的 remote 名，不带冒号。');
+    }
+
+    const folder = String(driveFolder || '').trim().replace(/^\/+|\/+$/g, '');
     if (folder && (!FOLDER_RE.test(folder) || folder.split('/').some(part => !part.trim() || part === '.' || part === '..'))) {
       throw Error('Drive 文件夹必须是相对于「我的云端硬盘」的路径，例如 训练/实验一');
     }
-    const prev = find(name);
     const selected = folder || prev?.driveFolder || `agy-max/${name}`;
-    const remote = rcloneRemote === undefined ? prev?.rcloneRemote || '' : String(rcloneRemote).trim();
-    if (remote && !RCLONE_REMOTE.test(remote)) throw Error('rclone remote 名称无效，只填本机配置的 remote 名，不带冒号。');
-    const driveChanged = Boolean(prev && (selected !== driveFolderOf(prev) || remote !== (prev.rcloneRemote || '')));
+    const driveChanged = Boolean(prev && (
+      mode !== prev.driveMode
+      || (mode !== 'none' && (selected !== driveFolderOf(prev) || remote !== (prev.rcloneRemote || '')))
+    ));
     if (driveChanged) {
       if (prev.allocationPending) throw Error('上次开机尚未确认，暂不能更换 Drive。');
-      if (running(name)) throw Error('这台 Colab 机器正在运行中，请先关机释放后再更换 Drive 挂载方式或工作目录。');
-      if (!allowChangeDrive) throw Error('更换 Drive 或工作目录请新建一个 Colab 主机。');
+      if (running(name) && runtimeDrives.get(name)?.mounted) {
+        throw Error('这台 Colab 机器正在运行并已挂载 Drive，请先关机释放后再更换 Drive 配置。');
+      }
+      if (!allowChangeDrive) throw Error('更换 Drive 或工作目录请确认保存变更，或新建一个 Colab 主机。');
     }
-    if (hosts().some(item => item.alias !== name && (item.rcloneRemote || '') === remote && driveFolderOf(item) === selected)) {
+    if (mode !== 'none' && otherHosts.some(item => item.driveMode !== 'none' && (item.rcloneRemote || '') === remote && driveFolderOf(item) === selected)) {
       throw Error('这个 Drive 工作目录已被另一台 Colab 主机使用。');
     }
+
     const colab = requireCli();
     const { keyPath } = await ensureMaxKey({ home, platform, execute });
-    if (prev?.keepSignIn && keepSignIn === false && !vault?.deleteSecret(signInScope(name))?.ok) {
-      throw Error('无法从本机钥匙串删除已保存的登录，请解锁钥匙串后重试。');
-    }
     const entry = {
       alias: name,
       gpu,
       highMem: Boolean(highMem),
+      localPort: resolvedPort,
+      transport: prev?.transport || 'local-forward',
+      driveMode: mode,
       driveFolder: selected,
-      ...(remote ? { rcloneRemote: remote } : {}),
-      keepSignIn: keepSignIn === undefined ? prev?.keepSignIn === true : keepSignIn === true,
-      installRequirements: installRequirements === undefined ? prev?.installRequirements === true : installRequirements === true,
+      ...(mode === 'rclone' && remote ? { rcloneRemote: remote } : {}),
       autoStop: autoStop === undefined ? prev?.autoStop === true : autoStop === true,
       ...(prev?.computeOwner ? { computeOwner: prev.computeOwner } : {}),
       ...(prev?.allocationPending ? { allocationPending: prev.allocationPending } : {}),
       ...(prev?.startedAt ? { startedAt: prev.startedAt } : {})
     };
-    const list = [...hosts().filter(item => item.alias !== name), entry];
+    const list = [...otherHosts, entry];
     writeConfig(list, keyPath, colab);
     saveHosts(list);
-    return { ok: true, alias: name, configFile: configPath };
+    return { ok: true, alias: name, localPort: resolvedPort, command: formatSshCommand(resolvedPort), configFile: configPath };
   }
 
-  const signInPath = '"$HOME/.gemini/jetski-standalone-oauth-token"';
-  const signInScope = alias => `colab-signin:${alias}`;
-  function clearSavedSignIn(alias) {
-    const host = find(alias);
-    if (!host) throw Error('不是 Colab 服务器');
-    const res = vault?.deleteSecret(signInScope(alias));
-    if (vault && !res?.ok && res?.reason !== 'missing') throw Error('无法从本机钥匙串删除已保存的远端登录，请解锁钥匙串后重试。');
-    return { ok: true };
-  }
-  const validSignIn = value => typeof value === 'string' && value.length <= 65536 && /^[A-Za-z0-9+/]+={0,2}$/.test(value);
-  async function saveSignIn(alias) {
-    if (!vault) throw Error('macOS 钥匙串不可用，请先关闭「记住远端登录」或解锁钥匙串。');
-    try {
-      const { stdout } = await trustedScript(alias, `set -eu
-T=${signInPath}
-[ ! -L "$T" ] || exit 1
-if [ -f "$T" ]; then
-  [ "$(wc -c < "$T")" -le 49152 ]
-  base64 -w 0 "$T"
-fi`, { timeout: 30000 });
-      const value = stdout.trim();
-      if (value && (!validSignIn(value) || !vault.writeSecret(signInScope(alias), value)?.ok)) throw Error('Cannot save sign-in');
-    } catch {
-      throw Error('未能把远端登录保存到本机钥匙串，已取消关机。可解锁钥匙串后重试，或关闭「记住远端登录」。');
+  async function deleteHost(alias) {
+    const name = String(alias || '').trim();
+    const currentList = hosts();
+    const host = currentList.find(item => item.alias === name);
+    if (!host) throw Error('不是 Colab 主机');
+    if (running(name) || stopping.has(name) || mounts.has(name)) {
+      throw Error('这台 Colab 机器正在运行或操作中，请先释放关机后再删除。');
     }
-  }
-
-  async function restoreSignIn(alias) {
-    const saved = vault?.readSecret(signInScope(alias));
-    if (!saved?.ok) throw Error('无法读取本机钥匙串，请解锁钥匙串后重试，或关闭「记住远端登录」。');
-    if (!saved.exists) return;
-    if (!validSignIn(saved.value)) throw Error('保存的远端登录记录格式不正确。');
-    try {
-      await trustedScript(alias, `set -eu
-umask 077
-T=${signInPath}
-[ ! -L "$T" ] || exit 1
-[ ! -e "$T" ] || exit 0
-mkdir -p "$HOME/.gemini"
-tmp=$(mktemp "$HOME/.gemini/.agy-colab-auth.XXXXXX")
-trap 'rm -f "$tmp"' EXIT
-base64 -d > "$tmp"
-[ -s "$tmp" ]
-mv -n "$tmp" "$T"`, { timeout: 30000, input: saved.value });
-    } catch { throw Error('没能在验证过的 Colab 运行时恢复远端登录。'); }
-  }
-
-  // beforeRelease runs once Drive is confirmed written, just before the runtime is given back (e.g. to close its window).
-  async function stop(alias, { beforeRelease, expectedEndpoint, stillIdle } = {}) {
-    if (stopping.has(alias)) throw Error('这台 Colab 运行时正在释放。');
-    stopping.add(alias);
-    try { return await withRuntimeLock(() => stopRuntime(alias, beforeRelease, expectedEndpoint, stillIdle)); }
-    finally { stopping.delete(alias); }
-  }
-
-  async function stopRuntime(alias, beforeRelease, expectedEndpoint, stillIdle) {
-    const host = find(alias);
-    if (!host) throw Error('不是 Colab 服务器');
-    requireCli();
-    const endpoint = readSessions()[alias]?.endpoint;
-    if (expectedEndpoint && endpoint !== expectedEndpoint) throw Error('原运行时已更换，已取消自动关机。');
-    if (!endpoint || host.allocationPending) throw Error('未能确认要释放的运行时，请先核对 Colab 管理会话。');
-    const assertCurrent = () => {
-      signal?.throwIfAborted();
-      if (readSessions()[alias]?.endpoint !== endpoint) throw Error('Colab 运行时已变更，已取消关机。');
-    };
-    const owner = await accountId();
-    const active = await syncSessions({ readOnly: true, owner });
-    assertCurrent();
-    if (!active.some(row => row.endpoint === endpoint)) throw Error('当前算力账号下无法核对原运行时，已取消关机。');
-    const pending = mounts.get(alias);
-    if (pending) {
-      if (!pending.url || !pending.child) throw Error('Google Drive 正在挂载，请等挂载结束再关机。');
-      pending.child.kill();
-      await pending.done;
-    }
-    assertCurrent();
-    if (stillIdle && !await stillIdle()) throw Error('运行时已恢复活动，已取消自动关机。');
-    if (host.keepSignIn) await saveSignIn(alias);
-    assertCurrent();
-    // DriveFS needs the Colab kernel's environment; a local sync does not confirm upload.
-    try {
-      const stdout = host.rcloneRemote
-        ? (await trustedScript(alias, COLAB_RCLONE_FLUSH, { timeout: 140000 })).stdout
-        : await kernelExec(alias, COLAB_DRIVE_FLUSH, 125);
-      if (!String(stdout).split(/\r?\n/).some(line => line.trim() === 'AGY_DRIVE_FLUSHED')) throw Error('Drive flush was not confirmed');
-    } catch (error) {
-      throw new Error('未能确认 Google Drive 已写完，已取消关机。请稍后重试。', { cause: error });
-    }
-    assertCurrent();
-    if (stillIdle && !await stillIdle()) throw Error('运行时已恢复活动，已取消自动关机。');
-    await beforeRelease?.();
-    if (await accountId() !== owner) throw Error('算力账号已变化，已取消关机。');
-    assertCurrent();
-    // CLI accepts an endpoint. An empty config prevents a same-named alias
-    // from redirecting the command after the final check.
-    await withIsolatedStore(async file => {
-      await execColab(['--config', file, 'stop', '-s', endpoint], { timeout: 60000, stdin: '', retryNetwork: false })
-        .catch(error => { throw Error(colabErrorMessage(error.stderr, 'Drive 已卸载，关机结果未确认，请核对管理会话。')); });
-    });
-    if (await accountId() !== owner) throw Error('账号已变化，无法核对关机结果。');
-    const after = await syncSessions({ readOnly: true, owner, stoppingEndpoint: endpoint });
-    if (after.some(row => row.endpoint === endpoint)) throw Error('原运行时仍在云端，请稍后核对关机结果。');
-    const sessions = readSessions();
-    if (sessions[alias]?.endpoint && sessions[alias].endpoint !== endpoint) throw Error('运行时已更换，新机器未关闭。');
-    if (sessions[alias]) {
-      delete sessions[alias];
-      writePrivate(storePath, JSON.stringify(sessions, null, 2));
-    }
-    saveHosts(hosts().map(item => {
-      if (item.alias !== alias) return item;
-      const { computeOwner, startedAt, ...saved } = item;
-      return saved;
-    }));
-    dropKeepAlive(alias);
-    idleBaselines.delete(alias);
-    pins.delete(alias);
-    observeIdle(alias, false);
-    await execute(ssh, ['-F', configPath, '-O', 'exit', `${COLAB_LINK_PREFIX}${alias}`], { timeout: 10000, windowsHide: true }).catch(() => {});
-    return { ok: true };
-  }
-
-  async function withIsolatedStore(run) {
-    mkdirSync(dataDir, { recursive: true });
-    const root = mkdtempSync(join(dataDir, '.colab-query-'));
-    try { return await run(join(root, 'sessions.json')); }
-    finally { rmSync(root, { recursive: true, force: true }); }
-  }
-
-  async function accountId() {
-    // Retry only this read, never an allocation or a shutdown.
-    const email = ((await readAccountEmail()) || (await readAccountEmail())).toLowerCase();
-    if (!email) throw Error('无法确认 Colab 算力账号，请先核对登录。');
-    return createHash('sha256').update(email).digest('hex');
-  }
-
-  async function syncSessions({ readOnly = false, owner, stoppingEndpoint } = {}) {
-    const sessions = readSessions();
-    const identity = owner || await accountId();
-    for (const item of hosts()) {
-      if ((sessions[item.alias] || item.allocationPending) && item.computeOwner && item.computeOwner !== identity) {
-        throw Error('算力账号已变化，请切回原账号核对运行时。本地会话已保留。');
+    // Never silently delete a host with an unconfirmed allocation lock until cloud confirms zero untracked machines.
+    if (host.allocationPending) {
+      const active = await syncSessions({ readOnly: true }).catch(error => {
+        throw new Error('无法核对云端 Colab 运行时，暂不能删除防重锁定中的主机。请检查网络后重试或先点「核对解锁」。', { cause: error });
+      });
+      const unexpected = active.filter(row => row.name === '?' || !(host.allocationPending.endpoints || []).includes(row.endpoint));
+      if (unexpected.length) {
+        throw Error(`云端检测到未识别的运行中机器（${unexpected.map(r => r.endpoint).join(', ')}），请先到 Colab「管理会话」确认是否正在计费并释放后再删除。`);
       }
     }
-    // 'sessions' prunes the store passed to it. Probe an isolated store and
-    // associate the returned endpoints with local names only after validation.
-    const rows = await withIsolatedStore(async file => {
-      const result = await execColab(['--config', file, 'sessions'], { timeout: 30000, stdin: '', retryNetwork: true });
-      return parseColabSessions(result.stdout);
-    });
-    // With no local records the CLI can print "no active sessions" on an
-    // authentication failure. Require an independent authenticated count.
-    if (!rows.length || Object.values(sessions).some(s => !rows.some(row => row.endpoint === s.endpoint))) {
-      const usage = await execColab(['usage'], { timeout: 30000, stdin: '' });
-      const count = /^Active assignments:\s*(\d+)\s*$/m.exec(usage.stdout);
-      if (!count || Number(count[1]) !== rows.length || !parseColabUsage(usage.stdout)) {
-        throw Error('Colab 额度与会话状态不一致，暂时无法确认关机或开机结果。');
-      }
-    }
-    if (await accountId() !== identity) throw Error('核对期间算力账号已变化');
-    const names = new Map(Object.entries(sessions).map(([name, s]) => [s.endpoint, name]));
-    for (const row of rows) row.name = names.get(row.endpoint) || '?';
-    const missing = Object.keys(sessions).filter(alias => !rows.some(r => r.endpoint === sessions[alias].endpoint));
-    if (missing.some(alias => sessions[alias].endpoint !== stoppingEndpoint && find(alias)?.computeOwner !== identity)) {
-      throw Error('无法确认旧会话所属账号，请核对原账号和云端运行时。已保留本地记录。');
-    }
-    if (missing.length && !readOnly) {
-      const latest = readSessions();
-      for (const alias of missing) {
-        if (latest[alias]?.endpoint === sessions[alias].endpoint) delete latest[alias];
-      }
-      writePrivate(storePath, JSON.stringify(latest, null, 2));
-    }
-    return rows;
-  }
-
-  async function clearAllocationPending(alias) {
-    const host = find(alias);
-    if (!host) throw Error('不是 Colab 服务器');
-    if (!host.allocationPending) return { ok: true, cleared: false };
-    if (running(alias)) throw Error('已经发现运行时，请先重新连接核对，不能直接解除锁定。');
-    const active = await syncSessions({readOnly:true}).catch(error => {
-      throw new Error('无法核对云端 Colab 运行时，暂不能解除锁定。请检查网络后重试。', { cause: error });
-    });
-    const unexpected = active.filter(row => row.name === '?' || !(host.allocationPending.endpoints || []).includes(row.endpoint));
-    if (unexpected.length) {
-      throw Error(`云端检测到未识别的运行中机器（${unexpected.map(r => r.endpoint).join(', ')}），请先到 Colab「管理会话」确认是否正在计费，或手动释放后再试。`);
-    }
-    saveHosts(hosts().map(item => {
-      if (item.alias !== alias) return item;
-      const { allocationPending: _, computeOwner, ...rest } = item;
-      return rest;
-    }));
-    clearError(alias);
-    return { ok: true, cleared: true };
-  }
-
-  function formatAllocationUnknown(pending) {
-    const reason = String(pending?.reason || '').trim();
-    return reason ? `${ALLOCATION_UNKNOWN}\n上次失败原因：${reason}` : ALLOCATION_UNKNOWN;
-  }
-
-  // Starts the runtime if needed and opens the shared connection, so later ssh calls ride it at once.
-  async function ensureRunning(alias, onStage = () => {}, gpu, { highMem, allowCreate = true, onDetail = () => {} } = {}) {
-    const host = find(alias);
-    if (!host) return false;
-    if (stopping.has(alias)) throw Error('这台 Colab 运行时正在释放。');
-    observeIdle(alias, false);
-    if (gpu !== undefined && !COLAB_GPUS.includes(gpu)) throw Error('不支持的 GPU 类型');
-    requireCli();
-    if (login) throw Error('请先完成或取消正在进行的算力账号登录。');
-    const targetGpu = gpu || host.gpu;
-    const targetHighMem = typeof highMem === 'boolean' ? highMem : Boolean(host.highMem);
-    // Do not allocate when we cannot reconcile active runtimes against the local store.
-    const owner = await accountId();
-    const originalEndpoint = readSessions()[alias]?.endpoint;
-    const before = await syncSessions({ owner }).catch(error => {
-      const msg = colabErrorMessage(error?.stderr || error?.message, '无法核对 Colab 运行时，没有开新机器。请检查网络后重试。');
-      recordError(alias, msg, error?.stderr || error?.message);
-      throw new Error(`无法核对 Colab 运行时，没有开新机器。${msg.includes('无法核对') ? '' : `\n${msg}`}`, { cause: error });
-    });
-    if (running(alias) && readSessions()[alias].endpoint !== originalEndpoint) {
-      throw Error('核对期间运行时已变化，请重新连接。');
-    }
-    if (!running(alias)) {
-      if (!allowCreate || originalEndpoint) throw Error('原运行时已不可用，未自动申请新机器。请核对后再开机。');
-      if (before.some(row => row.name === '?')) throw Error(ALLOCATION_UNKNOWN);
-      if (host.allocationPending) {
-        const pending = host.allocationPending;
-        const hasUnexpected = before.some(row => !(pending.endpoints || []).includes(row.endpoint));
-        if (!Number.isFinite(pending.at) || Date.now() - pending.at < 300000 || hasUnexpected) {
-          const msg = formatAllocationUnknown(pending);
-          recordError(alias, msg, pending.reason || '');
-          throw Error(msg);
-        }
-        // Expired and verified clean on server: drop stale lock before starting fresh.
-        saveHosts(hosts().map(item => { if (item.alias !== alias) return item; const { allocationPending: _, ...rest } = item; return rest; }));
-      }
-      onStage('colab');
-      onDetail('colab', `申请 ${targetGpu}${targetHighMem ? '（大内存）' : ''}`);
-      const allocationPending = { at: Date.now(), endpoints: before.map(row => row.endpoint) };
-      saveHosts(hosts().map(item => item.alias === alias ? { ...item, computeOwner: owner, allocationPending } : item));
-      const newExtraEnv = { COLAB_CLI_ASSIGN_RETRIES: '0' };
+    const remaining = currentList.filter(item => item.alias !== name);
+    saveHosts(remaining);
+    const colabBin = cli();
+    if (colabBin) {
       try {
-        await execColab(
-          ['--config', storePath, 'new', '-s', alias, '--gpu', targetGpu, ...(targetHighMem ? ['--high-mem'] : [])],
-          { timeout: 300000, extraEnv: newExtraEnv, retryNetwork: false }
-        );
-      } catch (error) {
-        // A failed allocation request may have committed on Google's side before the response was lost.
-        const rawErr = String(error?.stderr || error?.message || '');
-        const after = await syncSessions({readOnly:true,owner}).catch(() => null);
-        if (running(alias) && (!after || !after.some(row => row.endpoint === readSessions()[alias].endpoint))) {
-          throw new Error(ALLOCATION_UNKNOWN, { cause: error });
-        }
-        if (!running(alias)) {
-          const hasUnexpected = !after || after.some(row => !allocationPending.endpoints.includes(row.endpoint));
-          const uncertainTimeout = Boolean(error?.killed || error?.signal) || UNCERTAIN_TIMEOUT_RE.test(rawErr);
-          if (netBridge && NETWORK_ERROR_RE.test(rawErr)) netBridge.reportFailure(rawErr);
-          const definiteReject = !uncertainTimeout && DEFINITE_REJECT_RE.test(rawErr);
-          const friendly = colabErrorMessage(rawErr, '没能开出 Colab 机器', { gpu: targetGpu, highMem: targetHighMem });
-          if (hasUnexpected || !definiteReject) {
-            const reason = friendly.split('\n')[0];
-            const locked = { ...allocationPending, reason };
-            saveHosts(hosts().map(item => item.alias === alias ? { ...item, allocationPending: locked } : item));
-            const msg = formatAllocationUnknown(locked);
-            recordError(alias, msg, rawErr);
-            throw new Error(msg, { cause: error });
-          }
-          // Only a definitive refusal can clear the pending marker without a cooldown.
-          saveHosts(hosts().map(item => { if (item.alias !== alias) return item; const { allocationPending: _, ...rest } = item; return rest; }));
-          recordError(alias, friendly, rawErr);
-          throw Error(friendly);
-        }
+        const { keyPath } = await ensureMaxKey({ home, platform, execute });
+        writeConfig(remaining, keyPath, colabBin);
+      } catch {}
+    }
+    try { rmSync(knownHostPath(name), { force: true }); } catch {}
+    try {
+      const kp = hostKeyPaths(dataDir, name);
+      rmSync(kp.privatePath, { force: true });
+      rmSync(kp.publicPath, { force: true });
+    } catch {}
+    try { clearSavedAuthorizedKeys(dataDir, name); } catch {}
+    gatewayTransport.close(name);
+    activePasswords.delete(name);
+    runtimeDrives.delete(name);
+    idleBaselines.delete(name);
+    pins.delete(name);
+    observeIdle(name, false);
+    clearError(name);
+    return { ok: true, alias: name };
+  }
+
+  // Provisions the isolated sshd (persistent host key, fresh random password, restored authorized_keys)
+  // and opens the configured transport (default: local loopback port forward).
+  async function provisionGateway(alias, { onDetail = () => {} } = {}) {
+    if (stopping.has(alias)) throw Error('这台 Colab 运行时正在释放。');
+    const host = find(alias);
+    if (!host) throw Error('不是 Colab 服务器');
+    const endpoint = readSessions()[alias]?.endpoint;
+    if (!endpoint) throw Error('Colab 运行时未启动');
+
+    onDetail('gateway', '准备稳定主机密钥与隔离 SSH 服务');
+    const keyLoader = ensureHostKeyFn || (name => ensureHostKey(name, { dataDir, platform, execute }));
+    const hostKey = await keyLoader(alias);
+    const savedKeys = readSavedAuthorizedKeys(dataDir, alias);
+    const password = generatePassword();
+
+    const payload = JSON.stringify({
+      port: REMOTE_GATEWAY_SSHD_PORT,
+      hostKey: hostKey.privateKey,
+      hostPub: hostKey.publicKey,
+      password,
+      authorizedKeys: savedKeys
+    });
+    const { stdout } = await remoteScript(alias, COLAB_GATEWAY_SSHD_SETUP, { timeout: 60000, input: payload })
+      .catch(error => {
+        const detail = String(error?.stderr || '').trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' | ');
+        throw Error(detail ? `隔离 SSH 服务启动失败：${detail}` : `隔离 SSH 服务启动失败：${error?.message || error}`);
+      });
+    if (!String(stdout).includes('AGY_GATEWAY_SSHD_READY')) {
+      throw Error('未能在 Colab 运行时内启动隔离 SSH 服务。');
+    }
+
+    onDetail('gateway', `打开本机端口转发 127.0.0.1:${host.localPort}`);
+    const gw = await gatewayTransport.open(alias, {
+      localPort: host.localPort,
+      remotePort: REMOTE_GATEWAY_SSHD_PORT,
+      endpoint
+    });
+    activePasswords.set(alias, password);
+    return { ...gw, password };
+  }
+
+  async function syncAuthorizedKeys(alias) {
+    if (signal?.aborted || stopping.has(alias) || !find(alias) || !running(alias)) return null;
+    try {
+      const { stdout } = await remoteScript(alias, COLAB_READ_AUTHORIZED_KEYS, { timeout: 15000 });
+      const text = String(stdout || '');
+      if (!text.trim()) return { count: readSavedAuthorizedKeys(dataDir, alias).length };
+      return saveAuthorizedKeys(dataDir, alias, text);
+    } catch {
+      return null;
+    }
+  }
+
+  function clearAuthorizedKeys(alias) {
+    if (!find(alias)) throw Error('不是 Colab 服务器');
+    return clearSavedAuthorizedKeys(dataDir, alias);
+  }
+
+  async function captureIdleBaseline(alias) {
+    const baseline = idleBaselines.get(alias);
+    if (!baseline || baseline.processes !== null) return;
+    // Snapshot once after isolated sshd starts and before external clients connect.
+    baseline.processes = '';
+    try {
+      const { stdout } = await remoteScript(alias, COLAB_IDLE_PROBE, { timeout: 20000, args: ['baseline'] });
+      const rows = JSON.parse(stdout);
+      if (Array.isArray(rows) && rows.length && rows.every(row => typeof row === 'string')) {
+        baseline.processes = JSON.stringify(rows);
       }
-      if (!running(alias) || await accountId() !== owner) throw Error(ALLOCATION_UNKNOWN);
-      const list = hosts().map(item => { if (item.alias !== alias) return item; const { allocationPending: _, ...rest } = item; return { ...rest, startedAt: Date.now() }; });
-      saveHosts(list);
-      const endpoint = readSessions()[alias]?.endpoint;
-      if (endpoint) idleBaselines.set(alias, { endpoint, processes: null });
+    } catch { /* Without a clean baseline this runtime is only released manually. */ }
+  }
+
+  async function probeDriveState(alias) {
+    const script = `set -eu
+if mountpoint -q /content/drive/MyDrive 2>/dev/null && [ "$(findmnt -rn -M /content/drive/MyDrive -o FSTYPE 2>/dev/null || true)" = fuse.rclone ]; then
+  ${COLAB_RCLONE_CHECK}
+  echo rclone
+elif mountpoint -q /content/drive 2>/dev/null && [ -d /content/drive/MyDrive ]; then
+  echo official
+elif [ -f /content/.agy-drive-active ]; then
+  echo official-dropped
+else
+  echo none
+fi`;
+    const { stdout } = await remoteScript(alias, script, { timeout: 30000 });
+    const state = String(stdout || '').trim().split(/\r?\n/).at(-1)?.trim() || '';
+    if (!['rclone', 'official', 'official-dropped', 'none'].includes(state)) {
+      throw Error('Unknown mount status');
     }
-    if ((host.allocationPending || !host.computeOwner) && running(alias)) {
-      saveHosts(hosts().map(item => {
-        if (item.alias !== alias) return item;
-        const { allocationPending, ...rest } = item;
-        return { ...rest, computeOwner: owner };
-      }));
-    }
-    signal?.throwIfAborted();
-    // Obtain the runtime key through the Colab kernel before opening the only SSH slot.
-    onDetail('colab', '校验主机密钥');
-    await prepareTransport(alias);
-    // Fresh log per start, so a failure shows this attempt's reason.
-    writePrivate(logPath, '');
-    onDetail('colab', '建立 SSH 通道');
-    await openShared(alias);
-    clearError(alias);
-    ensureKeepAlive(alias);
-    return true;
+    return state;
   }
 
   async function isMounted(alias) {
     try {
-      const cmd = find(alias)?.rcloneRemote
-        ? `set -e\nif ! mountpoint -q /content/drive/MyDrive; then echo no; exit 0; fi\n[ "$(findmnt -rn -M /content/drive/MyDrive -o FSTYPE)" = fuse.rclone ]\n${COLAB_RCLONE_CHECK}\necho yes`
-        : 'mountpoint -q /content/drive && [ -d /content/drive/MyDrive ] && echo yes || echo no';
-      const { stdout } = await remoteScript(alias, cmd, { timeout: 30000 });
-      if (!['yes', 'no'].includes(stdout.trim())) throw Error('Unknown mount status');
-      return stdout.trim() === 'yes';
-    } catch (error) { throw new Error('无法确认 Drive 挂载状态，已保留现有挂载和缓存；请恢复连接后重试。', { cause: error }); }
+      const state = await probeDriveState(alias);
+      return state === 'official' || state === 'rclone';
+    } catch (error) {
+      throw new Error('无法确认 Drive 挂载状态，已保留现有挂载和缓存；请恢复连接后重试。', { cause: error });
+    }
   }
 
-  // `colab drivemount` opens a Google consent page and then waits for Enter on stdin, so the mount
-  // runs as a child the user can release from the dialog once the browser shows "allowed".
-  function startMount(alias) {
+  async function prepareDriveWorkspace(alias, { mode, driveFolder, rcloneRemote }) {
+    if (stopping.has(alias)) throw Error('这台 Colab 运行时正在释放。');
+    signal?.throwIfAborted();
+    const host = find(alias);
+    if (!host) throw Error('不是 Colab 服务器');
+    const folder = driveFolderOf(host, driveFolder);
+    const root = `/content/drive/MyDrive/${folder}`;
+    const isRclone = mode === 'rclone';
+    const script = `set -eu
+${isRclone ? '[ "$(findmnt -rn -M /content/drive/MyDrive -o FSTYPE)" = fuse.rclone ]' : 'mountpoint -q /content/drive'}
+[ -d /content/drive/MyDrive ]
+${isRclone ? '' : ': > /content/.agy-drive-active\nrm -f /content/.agy-drive-flushed'}
+${COLAB_WORKSPACE_PREP}`;
+    await remoteScript(alias, script, { timeout: 60000, args: [root] })
+      .catch(error => { throw new Error('Colab Drive 工作目录（~/workspace）准备失败，运行时仍保留，可重试挂载。', { cause: error }); });
+    runtimeDrives.set(alias, { mode, driveFolder: folder, rcloneRemote: isRclone ? rcloneRemote : '', mounted: true });
+    return { ok: true, driveRoot: root };
+  }
+
+  function startOfficialMount(alias, { driveFolder }) {
     const colab = requireCli();
-    const state = { child: null, output: '', url: '', done: null, ready: null };
+    const state = { child: null, output: '', url: '', done: null, ready: null, mode: 'official', driveFolder, rcloneRemote: '' };
     mounts.set(alias, state);
     state.ready = (async () => {
       let mountEnv;
@@ -960,43 +977,74 @@ mv -n "$tmp" "$T"`, { timeout: 30000, input: saved.value });
         const poll = setInterval(() => {
           if (state.url) { clearInterval(poll); resolve({ needsConsent: state.url }); }
         }, 400);
-        state.done.then(({ code }) => {
+        state.done.then(async ({ code }) => {
           clearInterval(poll); clearTimeout(waitTimer);
-          if (code === 0 && /Mounted at/.test(state.output)) resolve({ mounted: true });
-          else resolve({ failed: colabErrorMessage(state.output, `挂载 Google Drive 失败（退出码 ${code}）`) });
+          if (code === 0 && /Mounted at/.test(state.output)) {
+            try {
+              const ws = await prepareDriveWorkspace(alias, { mode: 'official', driveFolder });
+              resolve({ mounted: true, driveRoot: ws.driveRoot });
+            } catch (err) {
+              resolve({ failed: err.message });
+            }
+          } else {
+            resolve({ failed: colabErrorMessage(state.output, `挂载 Google Drive 失败（退出码 ${code}）`) });
+          }
         });
       });
     })();
     return state.ready;
   }
 
-  async function ensureMounted(alias) {
+  // Mounts Google Drive either during start (when host.driveMode !== 'none') or on-demand while running.
+  async function mountDrive(alias, { driveMode, driveFolder, rcloneRemote } = {}) {
     if (stopping.has(alias)) throw Error('这台 Colab 运行时正在释放。');
     signal?.throwIfAborted();
-    const mounted = await isMounted(alias);
+    const host = find(alias);
+    if (!host) throw Error('不是 Colab 服务器');
+    if (!running(alias)) throw Error('请先开机后再挂载 Google Drive。');
+
+    const mode = driveMode && driveMode !== 'none'
+      ? driveMode
+      : (host.driveMode !== 'none' ? host.driveMode : (rcloneRemote ? 'rclone' : 'official'));
+    if (mode !== 'official' && mode !== 'rclone') throw Error('请选择官方 Google Drive 或独立 rclone Drive。');
+    const folder = driveFolderOf(host, driveFolder);
+    const remote = mode === 'rclone' ? String(rcloneRemote || host.rcloneRemote || '').trim() : '';
+    if (mode === 'rclone' && (!remote || !RCLONE_REMOTE.test(remote))) {
+      throw Error('rclone remote 名称无效，只填本机配置的 remote 名，不带冒号。');
+    }
+
+    const stateNow = await probeDriveState(alias).catch(error => {
+      throw new Error('无法确认 Drive 挂载状态，已保留现有挂载和缓存；请恢复连接后重试。', { cause: error });
+    });
     signal?.throwIfAborted();
     if (stopping.has(alias)) throw Error('这台 Colab 运行时正在释放。');
-    if (mounted) return { mounted: true };
+    if (stateNow === 'official' || stateNow === 'rclone') {
+      const ws = await prepareDriveWorkspace(alias, { mode: stateNow, driveFolder: folder, rcloneRemote: remote });
+      return { mounted: true, driveRoot: ws.driveRoot };
+    }
     const pending = mounts.get(alias);
     if (pending) return pending.url ? { needsConsent: pending.url } : pending.ready;
-    const host = find(alias);
-    if (!host?.rcloneRemote) return startMount(alias);
-    const entry = { url: '' };
+    if (mode === 'official') return startOfficialMount(alias, { driveFolder: folder });
+
+    const entry = { url: '', mode: 'rclone', driveFolder: folder, rcloneRemote: remote };
     mounts.set(alias, entry);
     entry.ready = (async () => {
       const rclone = findRclone({ env, home, exists });
       if (!rclone) return { failed: '请先在 Mac 上安装 rclone，并配置好使用自有 OAuth 客户端的 Drive remote。' };
       let config;
       try {
-        const { stdout } = await execute(rclone, ['config', 'show', host.rcloneRemote], { timeout: 15000 });
-        config = colabRcloneConfig(stdout, host.rcloneRemote);
+        const { stdout } = await execute(rclone, ['config', 'show', remote], { timeout: 15000 });
+        config = colabRcloneConfig(stdout, remote);
       } catch {
         return { failed: '本机 rclone remote 不可用；请检查名称、自有 OAuth 客户端和 Google 授权。' };
       }
       try {
         await trustedScript(alias, COLAB_RCLONE_MOUNT, { timeout: 180000, input: config });
-        return { mounted: true };
-      } catch { return { failed: 'rclone 未能安全挂载；请检查 Colab 网络与 Drive 授权，或改用官方挂载新建主机。' }; }
+        const ws = await prepareDriveWorkspace(alias, { mode: 'rclone', driveFolder: folder, rcloneRemote: remote });
+        return { mounted: true, driveRoot: ws.driveRoot };
+      } catch (err) {
+        return { failed: err?.message || 'rclone 未能安全挂载；请检查 Colab 网络与 Drive 授权，或改用官方挂载。' };
+      }
     })().finally(() => { if (mounts.get(alias) === entry) mounts.delete(alias); });
     return entry.ready;
   }
@@ -1005,12 +1053,15 @@ mv -n "$tmp" "$T"`, { timeout: 30000, input: saved.value });
   async function mountContinue(alias) {
     if (stopping.has(alias)) throw Error('这台 Colab 运行时正在释放。');
     signal?.throwIfAborted();
+    const state = mounts.get(alias);
     const mounted = await isMounted(alias);
     signal?.throwIfAborted();
     if (stopping.has(alias)) throw Error('这台 Colab 运行时正在释放。');
-    if (mounted) return { mounted: true };
-    const state = mounts.get(alias);
-    if (!state) return { failed: '没有等待中的挂载，请重新连接' };
+    if (mounted) {
+      const ws = await prepareDriveWorkspace(alias, { mode: state?.mode || 'official', driveFolder: state?.driveFolder || '' });
+      return { mounted: true, driveRoot: ws.driveRoot };
+    }
+    if (!state) return { failed: '没有等待中的挂载，请重新点「挂载 Drive」' };
     if (!state.url) return state.ready;
     state.output = '';
     state.url = '';
@@ -1022,94 +1073,390 @@ mv -n "$tmp" "$T"`, { timeout: 30000, input: saved.value });
       const timer = setTimeout(() => {
         clearInterval(poll);
         state.child.kill();
-        resolve({ failed: '长时间没有完成挂载，请重新连接' });
+        resolve({ failed: '长时间没有完成挂载，请重试挂载' });
       }, 180000);
       state.done.then(async ({ code }) => {
         clearInterval(poll); clearTimeout(timer);
-        if (code === 0 && /Mounted at/.test(state.output)) resolve({ mounted: true });
-        else if (/Credentials propagated/.test(state.output) && /mount failed/.test(state.output)) {
+        if (code === 0 && /Mounted at/.test(state.output)) {
+          try {
+            const ws = await prepareDriveWorkspace(alias, { mode: 'official', driveFolder: state.driveFolder });
+            resolve({ mounted: true, driveRoot: ws.driveRoot });
+          } catch (err) {
+            resolve({ failed: err.message });
+          }
+        } else if (/Credentials propagated/.test(state.output) && /mount failed/.test(state.output)) {
           // DriveFS can time out while the user is on Google's consent page. Reuse the granted credentials once.
-          try { resolve(await ensureMounted(alias)); }
+          try { resolve(await mountDrive(alias, { driveMode: 'official', driveFolder: state.driveFolder })); }
           catch (error) { resolve({ failed: error.message }); }
+        } else {
+          resolve({ failed: colabErrorMessage(state.output, `挂载 Google Drive 失败（退出码 ${code}）`) });
         }
-        else resolve({ failed: colabErrorMessage(state.output, `挂载 Google Drive 失败（退出码 ${code}）`) });
       });
     });
     return state.ready;
   }
 
-  // Rebuild the runtime tools locally; only workspace files and conversations live on Drive.
-  async function prepareHost(alias) {
+  async function stop(alias, { expectedEndpoint, stillIdle } = {}) {
     if (stopping.has(alias)) throw Error('这台 Colab 运行时正在释放。');
-    signal?.throwIfAborted();
+    stopping.add(alias);
+    try { return await withRuntimeLock(() => stopRuntime(alias, expectedEndpoint, stillIdle)); }
+    finally { stopping.delete(alias); }
+  }
+
+  async function stopRuntime(alias, expectedEndpoint, stillIdle) {
     const host = find(alias);
     if (!host) throw Error('不是 Colab 服务器');
-    const script = `set -eu
-${host.rcloneRemote ? '[ "$(findmnt -rn -M /content/drive/MyDrive -o FSTYPE)" = fuse.rclone ]' : 'mountpoint -q /content/drive'}
-[ -d /content/drive/MyDrive ]
-${host.rcloneRemote ? '' : ': > /content/.agy-drive-active\nrm -f /content/.agy-drive-flushed'}
-${COLAB_WORKSPACE_PREP}`;
-    await remoteScript(alias, script, { timeout: 240000, args: [driveRoot(host), host.installRequirements ? 'install' : 'skip'] })
-      .catch(error => { throw new Error('Colab 工作目录或 Python 环境准备失败，请检查 Drive 挂载和 requirements.txt。运行时仍保留，可重试连接。', { cause: error }); });
-    if (host.keepSignIn) await restoreSignIn(alias);
-    const baseline = idleBaselines.get(alias);
-    if (baseline && baseline.processes === null) {
-      // A failed snapshot is never retried after an interactive window has opened.
-      baseline.processes = '';
-      try {
-        const { stdout } = await remoteScript(alias, COLAB_IDLE_PROBE, { timeout: 20000, args: ['baseline'] });
-        const rows = JSON.parse(stdout);
-        if (Array.isArray(rows) && rows.length && rows.every(row => typeof row === 'string')) baseline.processes = JSON.stringify(rows);
-      } catch { /* Without a clean baseline this runtime is only released manually. */ }
-    }
-    return { ok: true };
-  }
-
-  // A connection of our own keeps the runtime from idling out after every window closes,
-  // so training started from a terminal keeps running.
-  function ensureKeepAlive(alias, failures = 0) {
-    if (signal?.aborted || !supported || keepAlive.has(alias) || reconnects.has(alias) || stopping.has(alias)) return;
-    try { if (!find(alias) || !running(alias)) return; } catch { return; }
-    const child = spawnProcess(ssh, ['-F', configPath, '-N', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20', '-o', 'ServerAliveInterval=30', `${COLAB_LINK_PREFIX}${alias}`],
-      { stdio: 'ignore', windowsHide: true });
-    const since = Date.now();
-    const endpoint = readJson(storePath, {})?.[alias]?.endpoint;
-    keepAlive.set(alias, child);
-    // Prevent macOS idle sleep only while this connection lives. This does not override lid sleep.
-    if (child.pid) {
-      const wake = spawnProcess('/usr/bin/caffeinate', ['-i', '-w', String(child.pid)], { stdio: 'ignore' });
-      wake.on('error', () => {});
-      wake.unref?.();
-    }
-    child.unref?.();
-    const disconnected = () => {
-      if (keepAlive.get(alias) !== child) return;
-      keepAlive.delete(alias);
-      try { if (stopping.has(alias) || !running(alias)) return; } catch { return; }
-      const attempts = Date.now() - since > 60000 ? 0 : failures;
-      const retry = timers.setTimeout(async () => {
-        // Reconcile the original runtime before reconnecting; a failed query never creates a replacement.
-        try { await withRuntimeLock(() => syncSessions()); if (reconnects.get(alias) !== retry) return; }
-        catch { /* The service's next sweep retries when the network recovers. */ return; }
-        finally { if (reconnects.get(alias) === retry) reconnects.delete(alias); }
-        if (!stopping.has(alias) && readJson(storePath, {})?.[alias]?.endpoint === endpoint) ensureKeepAlive(alias, Math.min(attempts + 1, 4));
-      }, Math.min(60000, 5000 * (2 ** attempts)));
-      retry?.unref?.();
-      reconnects.set(alias, retry);
+    requireCli();
+    const endpoint = readSessions()[alias]?.endpoint;
+    if (expectedEndpoint && endpoint !== expectedEndpoint) throw Error('原运行时已更换，已取消自动关机。');
+    if (!endpoint || host.allocationPending) throw Error('未能确认要释放的运行时，请先核对 Colab 管理会话。');
+    const assertCurrent = () => {
+      signal?.throwIfAborted();
+      if (readSessions()[alias]?.endpoint !== endpoint) throw Error('Colab 运行时已变更，已取消关机。');
     };
-    child.on('close', disconnected);
-    child.on('error', disconnected);
+    const owner = await accountId();
+    const active = await syncSessions({ readOnly: true, owner });
+    assertCurrent();
+    if (!active.some(row => row.endpoint === endpoint)) throw Error('当前算力账号下无法核对原运行时，已取消关机。');
+    const pending = mounts.get(alias);
+    if (pending) {
+      if (!pending.url || !pending.child) throw Error('Google Drive 正在挂载，请等挂载结束再关机。');
+      pending.child.kill();
+      await pending.done;
+    }
+    assertCurrent();
+    if (stillIdle && !await stillIdle()) throw Error('运行时已恢复活动，已取消自动关机。');
+
+    // Best-effort backup of client public keys before releasing the runtime.
+    try {
+      const { stdout } = await trustedScript(alias, COLAB_READ_AUTHORIZED_KEYS, { timeout: 15000 });
+      if (String(stdout || '').trim()) saveAuthorizedKeys(dataDir, alias, stdout);
+    } catch { /* Never block a shutdown if key backup fails. */ }
+    assertCurrent();
+
+    // Enforce ADR-0001 Drive flush whenever Drive was mounted (or configured & active) on this runtime.
+    const rtDrive = runtimeDrives.get(alias);
+    let driveState = 'none';
+    const expectDrive = Boolean(rtDrive?.mounted || host.driveMode !== 'none');
+    try {
+      driveState = await probeDriveState(alias);
+    } catch (error) {
+      if (expectDrive) throw new Error('未能确认 Google Drive 状态，已取消关机。请稍后重试。', { cause: error });
+    }
+    const flushMode = driveState === 'rclone' ? 'rclone'
+      : (driveState === 'official' || driveState === 'official-dropped') ? 'official'
+        : (rtDrive?.mounted ? rtDrive.mode : 'none');
+
+    if (flushMode !== 'none') {
+      try {
+        const stdout = flushMode === 'rclone'
+          ? (await trustedScript(alias, COLAB_RCLONE_FLUSH, { timeout: 140000 })).stdout
+          : await kernelExec(alias, COLAB_DRIVE_FLUSH, 125);
+        if (!String(stdout).split(/\r?\n/).some(line => line.trim() === 'AGY_DRIVE_FLUSHED')) throw Error('Drive flush was not confirmed');
+      } catch (error) {
+        throw new Error('未能确认 Google Drive 已写完，已取消关机。请稍后重试。', { cause: error });
+      }
+    }
+    assertCurrent();
+    if (stillIdle && !await stillIdle()) throw Error('运行时已恢复活动，已取消自动关机。');
+    if (await accountId() !== owner) throw Error('算力账号已变化，已取消关机。');
+    assertCurrent();
+
+    gatewayTransport.close(alias);
+    activePasswords.delete(alias);
+
+    // CLI accepts an endpoint. An empty config prevents a same-named alias
+    // from redirecting the command after the final check.
+    await withIsolatedStore(async file => {
+      await execColab(['--config', file, 'stop', '-s', endpoint], { timeout: 60000, stdin: '', retryNetwork: false })
+        .catch(error => { throw Error(colabErrorMessage(error.stderr, `${flushMode !== 'none' ? 'Drive 已卸载，' : ''}关机结果未确认，请核对管理会话。`)); });
+    });
+    if (await accountId() !== owner) throw Error('账号已变化，无法核对关机结果。');
+    const after = await syncSessions({ readOnly: true, owner, stoppingEndpoint: endpoint });
+    if (after.some(row => row.endpoint === endpoint)) throw Error('原运行时仍在云端，请稍后核对关机结果。');
+    const sessions = readSessions();
+    if (sessions[alias]?.endpoint && sessions[alias].endpoint !== endpoint) throw Error('运行时已更换，新机器未关闭。');
+    if (sessions[alias]) {
+      delete sessions[alias];
+      writePrivate(storePath, JSON.stringify(sessions, null, 2));
+    }
+    saveHosts(hosts().map(item => {
+      if (item.alias !== alias) return item;
+      const { computeOwner, startedAt, ...saved } = item;
+      return saved;
+    }));
+    runtimeDrives.delete(alias);
+    idleBaselines.delete(alias);
+    pins.delete(alias);
+    observeIdle(alias, false);
+    await execute(ssh, ['-F', configPath, '-O', 'exit', `${COLAB_LINK_PREFIX}${alias}`], { timeout: 10000, windowsHide: true }).catch(() => {});
+    return { ok: true, driveFlushed: flushMode !== 'none' };
   }
 
-  function dropKeepAlive(alias) {
-    const child = keepAlive.get(alias);
-    keepAlive.delete(alias);
-    if (reconnects.has(alias)) timers.clearTimeout(reconnects.get(alias));
-    reconnects.delete(alias);
-    try { child?.kill(); } catch {}
+  async function withIsolatedStore(run) {
+    mkdirSync(dataDir, { recursive: true });
+    const root = mkdtempSync(join(dataDir, '.colab-query-'));
+    try { return await run(join(root, 'sessions.json')); }
+    finally { rmSync(root, { recursive: true, force: true }); }
   }
 
-  async function sweep(isInUse, now = Date.now()) {
+  async function accountId() {
+    const email = ((await readAccountEmail()) || (await readAccountEmail())).toLowerCase();
+    if (!email) throw Error('无法确认 Colab 算力账号，请先核对登录。');
+    return createHash('sha256').update(email).digest('hex');
+  }
+
+  async function syncSessions({ readOnly = false, owner, stoppingEndpoint } = {}) {
+    const sessions = readSessions();
+    const identity = owner || await accountId();
+    for (const item of hosts()) {
+      if ((sessions[item.alias] || item.allocationPending) && item.computeOwner && item.computeOwner !== identity) {
+        throw Error('算力账号已变化，请切回原账号核对运行时。本地会话已保留。');
+      }
+    }
+    const rows = await withIsolatedStore(async file => {
+      const result = await execColab(['--config', file, 'sessions'], { timeout: 30000, stdin: '', retryNetwork: true });
+      return parseColabSessions(result.stdout);
+    });
+    if (!rows.length || Object.values(sessions).some(s => !rows.some(row => row.endpoint === s.endpoint))) {
+      const usage = await execColab(['usage'], { timeout: 30000, stdin: '' });
+      const count = /^Active assignments:\s*(\d+)\s*$/m.exec(usage.stdout);
+      if (!count || Number(count[1]) !== rows.length || !parseColabUsage(usage.stdout)) {
+        throw Error('Colab 额度与会话状态不一致，暂时无法确认关机或开机结果。');
+      }
+    }
+    if (await accountId() !== identity) throw Error('核对期间算力账号已变化');
+    const names = new Map(Object.entries(sessions).map(([name, s]) => [s.endpoint, name]));
+    for (const row of rows) row.name = names.get(row.endpoint) || '?';
+    const missing = Object.keys(sessions).filter(alias => !rows.some(r => r.endpoint === sessions[alias].endpoint));
+    if (missing.some(alias => sessions[alias].endpoint !== stoppingEndpoint && find(alias)?.computeOwner !== identity)) {
+      throw Error('无法确认旧会话所属账号，请核对原账号和云端运行时。已保留本地记录。');
+    }
+    if (missing.length && !readOnly) {
+      const latest = readSessions();
+      const removedAliases = new Set();
+      for (const alias of missing) {
+        if (latest[alias]?.endpoint === sessions[alias].endpoint) {
+          delete latest[alias];
+          removedAliases.add(alias);
+          gatewayTransport.close(alias);
+          activePasswords.delete(alias);
+          runtimeDrives.delete(alias);
+          idleBaselines.delete(alias);
+        }
+      }
+      writePrivate(storePath, JSON.stringify(latest, null, 2));
+      if (removedAliases.size) {
+        saveHosts(hosts().map(item => {
+          if (!removedAliases.has(item.alias)) return item;
+          const { startedAt, computeOwner, ...rest } = item;
+          return item.allocationPending && computeOwner ? { ...rest, computeOwner } : rest;
+        }));
+      }
+    }
+    return rows;
+  }
+
+  async function clearAllocationPending(alias) {
+    const host = find(alias);
+    if (!host) throw Error('不是 Colab 服务器');
+    if (!host.allocationPending) return { ok: true, cleared: false };
+    if (running(alias)) throw Error('已经发现运行时，请先重新连接核对，不能直接解除锁定。');
+    const active = await syncSessions({ readOnly: true }).catch(error => {
+      throw new Error('无法核对云端 Colab 运行时，暂不能解除锁定。请检查网络后重试。', { cause: error });
+    });
+    const unexpected = active.filter(row => row.name === '?' || !(host.allocationPending.endpoints || []).includes(row.endpoint));
+    if (unexpected.length) {
+      throw Error(`云端检测到未识别的运行中机器（${unexpected.map(r => r.endpoint).join(', ')}），请先到 Colab「管理会话」确认是否正在计费，或手动释放后再试。`);
+    }
+    saveHosts(hosts().map(item => {
+      if (item.alias !== alias) return item;
+      const { allocationPending: _, computeOwner, ...rest } = item;
+      return rest;
+    }));
+    clearError(alias);
+    return { ok: true, cleared: true };
+  }
+
+  function formatAllocationUnknown(pending, { firstFailure = false } = {}) {
+    const reason = String(pending?.reason || '').trim();
+    const head = firstFailure ? ALLOCATION_FIRST_UNKNOWN : ALLOCATION_UNKNOWN;
+    const prefix = firstFailure ? '失败原因：' : '上次失败原因：';
+    return reason ? `${head}\n${prefix}${reason}` : head;
+  }
+
+  // Starts the runtime if needed, opens the single ControlMaster, provisions the isolated sshd,
+  // and exposes the fixed local SSH gateway.
+  async function ensureRunning(alias, onStage = () => {}, gpu, { highMem, allowCreate = true, onDetail = () => {} } = {}) {
+    const host = find(alias);
+    if (!host) return false;
+    if (stopping.has(alias)) throw Error('这台 Colab 运行时正在释放。');
+    observeIdle(alias, false);
+    if (gpu !== undefined && !COLAB_GPUS.includes(gpu)) throw Error('不支持的 GPU 类型');
+    requireCli();
+    if (login) throw Error('请先完成或取消正在进行的算力账号登录。');
+    const targetGpu = gpu || host.gpu;
+    const targetHighMem = typeof highMem === 'boolean' ? highMem : Boolean(host.highMem);
+    // Fail fast if the fixed local port is occupied by an unrelated app before allocating a paid GPU!
+    // First release any stale -L listener still held by our own ControlMaster [mux] after a restart.
+    if (!gatewayTransport.isOpen(alias)) {
+      await gatewayTransport.cancelStale?.(alias, host.localPort, REMOTE_GATEWAY_SSHD_PORT);
+      await checkPortFree(host.localPort);
+    }
+    const owner = await accountId();
+    const originalEndpoint = readSessions()[alias]?.endpoint;
+    const before = await syncSessions({ owner }).catch(error => {
+      const msg = colabErrorMessage(error?.stderr || error?.message, '无法核对 Colab 运行时，没有开新机器。请检查网络后重试。');
+      recordError(alias, msg, error?.stderr || error?.message);
+      throw new Error(`无法核对 Colab 运行时，没有开新机器。${msg.includes('无法核对') ? '' : `\n${msg}`}`, { cause: error });
+    });
+    if (running(alias) && readSessions()[alias].endpoint !== originalEndpoint) {
+      throw Error('核对期间运行时已变化，请重新连接。');
+    }
+    let allocatedNow = false;
+    if (!running(alias)) {
+      if (!allowCreate || originalEndpoint) throw Error('原运行时已不可用，未自动申请新机器。请核对后再开机。');
+      if (before.some(row => row.name === '?')) throw Error(ALLOCATION_UNKNOWN);
+      if (host.allocationPending) {
+        const pending = host.allocationPending;
+        const hasUnexpected = before.some(row => !(pending.endpoints || []).includes(row.endpoint));
+        if (isAllocationLockActive(pending) || hasUnexpected) {
+          const msg = formatAllocationUnknown(pending);
+          if (!lastErrors.has(alias)) recordError(alias, pending.reason || msg, pending.reason || '');
+          throw Error(msg);
+        }
+        saveHosts(hosts().map(item => { if (item.alias !== alias) return item; const { allocationPending: _, ...rest } = item; return rest; }));
+      }
+      onStage('colab');
+      onDetail('colab', `申请 ${targetGpu}${targetHighMem ? '（大内存）' : ''}`);
+      const allocationPending = { at: Date.now(), endpoints: before.map(row => row.endpoint) };
+      saveHosts(hosts().map(item => item.alias === alias ? { ...item, computeOwner: owner, allocationPending } : item));
+      const newExtraEnv = { COLAB_CLI_ASSIGN_RETRIES: '0' };
+      try {
+        await execColab(
+          ['--config', storePath, 'new', '-s', alias, '--gpu', targetGpu, ...(targetHighMem ? ['--high-mem'] : [])],
+          { timeout: 300000, extraEnv: newExtraEnv, retryNetwork: false }
+        );
+      } catch (error) {
+        const rawErr = String(error?.stderr || error?.message || '');
+        const after = await syncSessions({ readOnly: true, owner }).catch(() => null);
+        if (running(alias) && (!after || !after.some(row => row.endpoint === readSessions()[alias].endpoint))) {
+          throw new Error(ALLOCATION_FIRST_UNKNOWN, { cause: error });
+        }
+        if (!running(alias)) {
+          const hasUnexpected = !after || after.some(row => !allocationPending.endpoints.includes(row.endpoint));
+          const uncertainTimeout = Boolean(error?.killed || error?.signal) || UNCERTAIN_TIMEOUT_RE.test(rawErr);
+          if (netBridge && NETWORK_ERROR_RE.test(rawErr)) netBridge.reportFailure(rawErr);
+          const definiteReject = !uncertainTimeout && DEFINITE_REJECT_RE.test(rawErr);
+          const friendly = colabErrorMessage(rawErr, '没能开出 Colab 机器', { gpu: targetGpu, highMem: targetHighMem });
+          if (hasUnexpected || !definiteReject) {
+            const reason = friendly.split('\n')[0];
+            const locked = { ...allocationPending, reason };
+            saveHosts(hosts().map(item => item.alias === alias ? { ...item, allocationPending: locked } : item));
+            const msg = formatAllocationUnknown(locked, { firstFailure: true });
+            recordError(alias, reason || msg, rawErr);
+            throw new Error(msg, { cause: error });
+          }
+          saveHosts(hosts().map(item => { if (item.alias !== alias) return item; const { allocationPending: _, computeOwner: _owner, ...rest } = item; return rest; }));
+          recordError(alias, friendly, rawErr);
+          throw Error(friendly);
+        }
+      }
+      if (!running(alias) || await accountId() !== owner) throw Error(ALLOCATION_UNKNOWN);
+      const list = hosts().map(item => { if (item.alias !== alias) return item; const { allocationPending: _, ...rest } = item; return { ...rest, startedAt: Date.now() }; });
+      saveHosts(list);
+      allocatedNow = true;
+      const endpoint = readSessions()[alias]?.endpoint;
+      if (endpoint) idleBaselines.set(alias, { endpoint, processes: null });
+    }
+    if ((host.allocationPending || !host.computeOwner) && running(alias)) {
+      saveHosts(hosts().map(item => {
+        if (item.alias !== alias) return item;
+        const { allocationPending, ...rest } = item;
+        return { ...rest, computeOwner: owner };
+      }));
+    }
+    signal?.throwIfAborted();
+    onDetail('colab', '校验主机密钥');
+    await prepareTransport(alias);
+    writePrivate(logPath, '');
+    onDetail('colab', '建立控制通道');
+    await openShared(alias);
+    const gateway = await provisionGateway(alias, { onDetail });
+    if (allocatedNow) await captureIdleBaseline(alias);
+    clearError(alias);
+    return gateway;
+  }
+
+  // Full start flow: allocate/reattach runtime, expose SSH gateway, and mount Drive only when configured.
+  async function start(alias, { gpu, highMem, allowCreate = true, onStage = () => {}, onDetail = () => {} } = {}) {
+    const gateway = await withRuntimeLock(() => ensureRunning(alias, onStage, gpu, { highMem, allowCreate, onDetail }));
+    if (!gateway) throw Error('不是 Colab 服务器');
+    const host = find(alias);
+    if (!host) throw Error('不是 Colab 服务器');
+    if (host.driveMode !== 'none') {
+      onDetail('drive', host.driveMode === 'rclone' ? `挂载独立 Drive (${host.rcloneRemote})` : '挂载 Google Drive');
+      const mount = await mountDrive(alias);
+      if (mount.needsConsent) {
+        return { ok: true, alias, gateway, driveMounted: false, needsDriveConsent: mount.needsConsent };
+      }
+      if (!mount.mounted) throw Error(mount.failed || 'Google Drive 尚未挂载');
+      return { ok: true, alias, gateway, driveMounted: true, driveRoot: mount.driveRoot };
+    }
+    const stateNow = await probeDriveState(alias).catch(() => 'none');
+    const driveMounted = stateNow === 'official' || stateNow === 'rclone';
+    if (driveMounted && !runtimeDrives.has(alias)) {
+      runtimeDrives.set(alias, { mode: stateNow, driveFolder: host.driveFolder, rcloneRemote: host.rcloneRemote || '', mounted: true });
+    }
+    return { ok: true, alias, gateway, driveMounted };
+  }
+
+  async function resetPassword(alias) {
+    if (stopping.has(alias)) throw Error('这台 Colab 运行时正在释放。');
+    const host = find(alias);
+    if (!host) throw Error('不是 Colab 服务器');
+    if (!running(alias)) throw Error('这台 Colab 主机尚未开机。');
+    return withRuntimeLock(async () => {
+      await prepareTransport(alias);
+      await openShared(alias);
+      const gateway = await provisionGateway(alias);
+      return { ok: true, alias, gateway };
+    });
+  }
+
+  // Reattaches local port forwards & refreshes ephemeral passwords for runtimes still alive after an Antigravity restart.
+  async function reattachRunning() {
+    if (!supported || signal?.aborted || !cli()) return [];
+    let sessions;
+    try { sessions = readSessions(); } catch { return []; }
+    const aliases = Object.keys(sessions).filter(alias => find(alias) && !gatewayTransport.isOpen(alias) && !stopping.has(alias));
+    if (!aliases.length) return [];
+    const reattached = [];
+    for (const alias of aliases) {
+      if (signal?.aborted || stopping.has(alias)) break;
+      try {
+        await withRuntimeLock(async () => {
+          if (!running(alias) || gatewayTransport.isOpen(alias) || stopping.has(alias)) return;
+          await prepareTransport(alias);
+          await openShared(alias);
+          await provisionGateway(alias);
+          const stateNow = await probeDriveState(alias).catch(() => 'none');
+          if (stateNow === 'official' || stateNow === 'rclone') {
+            const host = find(alias);
+            runtimeDrives.set(alias, { mode: stateNow, driveFolder: host?.driveFolder || `agy-max/${alias}`, rcloneRemote: host?.rcloneRemote || '', mounted: true });
+          }
+          clearError(alias);
+          reattached.push(alias);
+        });
+      } catch (error) {
+        recordError(alias, error?.message || String(error));
+      }
+    }
+    return reattached;
+  }
+
+  // Universal idle check: counts ANY active SSH client on the isolated gateway sshd, any new background process, or GPU activity.
+  async function sweep(now = Date.now()) {
     const released = [];
     for (const [alias, baseline] of idleBaselines) {
       if (find(alias)?.autoStop !== true) { observeIdle(alias, false); continue; }
@@ -1118,7 +1465,7 @@ ${COLAB_WORKSPACE_PREP}`;
         observeIdle(alias, false);
         continue;
       }
-      const inUse = () => isInUse(alias) || mounts.has(alias) || stopping.has(alias);
+      const inUse = () => mounts.has(alias) || stopping.has(alias);
       let idle = false;
       if (baseline.processes && !inUse()) {
         try {
@@ -1129,9 +1476,9 @@ ${COLAB_WORKSPACE_PREP}`;
       if (!observeIdle(alias, idle, now)) continue;
       observeIdle(alias, false);
       const stillIdle = async () => {
-        if (isInUse(alias) || mounts.has(alias) || find(alias)?.autoStop !== true) return false;
+        if (mounts.has(alias) || find(alias)?.autoStop !== true) return false;
         const { stdout } = await remoteScript(alias, COLAB_IDLE_PROBE, { timeout: 20000, args: [baseline.processes] });
-        return stdout.trim() === 'idle' && !isInUse(alias);
+        return stdout.trim() === 'idle' && !mounts.has(alias);
       };
       if (await stop(alias, { expectedEndpoint: baseline.endpoint, stillIdle }).then(() => true, () => false)) released.push(alias);
     }
@@ -1141,19 +1488,29 @@ ${COLAB_WORKSPACE_PREP}`;
   return {
     supported, configPath, logPath, driveRoot,
     isHost: alias => Boolean(find(alias)),
-    configFor, describe, status, logout: () => withRuntimeLock(logout), driveInfo, clearSavedSignIn, installCli,
+    configFor, describe, status, logout: () => withRuntimeLock(logout), driveInfo, installCli,
     startLogin: () => withRuntimeLock(startLogin), finishLogin: code => withRuntimeLock(() => finishLogin(code)),
-    saveHost: opts => withRuntimeLock(() => saveHost(opts)),
+    saveHost: opts => withRuntimeLock(() => saveHost(opts), { waitMs: 8000 }),
+    deleteHost: alias => withRuntimeLock(() => deleteHost(alias), { waitMs: 8000 }),
+    start,
     ensureRunning: (alias, ...args) => stopping.has(alias) ? Promise.reject(Error('这台 Colab 运行时正在释放。'))
       : withRuntimeLock(() => ensureRunning(alias, ...args)),
-    clearAllocationPending: alias => withRuntimeLock(() => clearAllocationPending(alias)),
-    ensureMounted, mountContinue, prepareHost, stop, sweep,
-    ensureKeepAlive, dropKeepAlive, syncSessions: ({ readOnly = false } = {}) => withRuntimeLock(() => syncSessions({readOnly})),
+    resetPassword,
+    reattachRunning,
+    mountDrive,
+    mountContinue,
+    syncAuthorizedKeys,
+    clearAuthorizedKeys,
+    clearAllocationPending: alias => withRuntimeLock(() => clearAllocationPending(alias), { waitMs: 8000 }),
+    stop,
+    sweep,
+    syncSessions: ({ readOnly = false } = {}) => withRuntimeLock(() => syncSessions({ readOnly })),
     lastError: alias => lastErrors.get(alias) || null,
     close: () => {
       login?.child.kill();
       for (const state of mounts.values()) state.child?.kill();
-      for (const alias of new Set([...keepAlive.keys(), ...reconnects.keys()])) dropKeepAlive(alias);
+      gatewayTransport.closeAll();
+      activePasswords.clear();
       netBridge?.close?.();
     }
   };

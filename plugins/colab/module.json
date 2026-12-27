@@ -1,6 +1,6 @@
 {
   "id": "colab",
-  "version": "1.0.4",
+  "version": "2.0.0",
   "coreApi": 4,
   "order": 75,
   "defaultInstalled": false,
@@ -11,12 +11,11 @@
     "en": "Google Colab GPU"
   },
   "description": {
-    "zh-CN": "把 Google Colab 临时 GPU 运行时作为远端主机连接，自动挂载 Google Drive 持久化工作目录与会话，内置代理/Fake-IP 自愈桥接、防重锁核对、一键体检与独立控制台；装有 SSH 插件时自动融入侧栏列表。",
-    "zh-TW": "把 Google Colab 臨時 GPU 執行階段作為遠端主機連線，自動掛載 Google Drive 持久化工作目錄與會話，內建代理/Fake-IP 自癒橋接、防重鎖核對、一鍵體檢與獨立主控台；裝有 SSH 外掛時自動融入側欄列表。",
-    "en": "Connect Google Colab GPU runtimes as remote Antigravity workspaces with automatic Google Drive persistence, proxy/Fake-IP self-healing bridge, one-click diagnostics, and a dedicated control tab; integrates into the SSH sidebar when installed."
+    "zh-CN": "把 Google Colab 临时 GPU 运行时转化为标准远程 SSH 服务器（固定本地端口、随机密码与自动恢复免密公钥），供 Antigravity、Codex、DioCode 或终端直接连接；支持按需挂载 Google Drive、代理/Fake-IP 自愈与防重锁核对。",
+    "zh-TW": "把 Google Colab 臨時 GPU 執行階段轉化為標準遠端 SSH 伺服器（固定本地埠、隨機密碼與自動恢復免密公鑰），供 Antigravity、Codex、DioCode 或終端機直接連線；支援按需掛載 Google Drive、代理/Fake-IP 自癒與防重鎖核對。",
+    "en": "Turn Google Colab GPU runtimes into standard remote SSH servers (fixed local port, random password, automatic authorized_keys restore) usable by Antigravity, Codex, DioCode, or any terminal; includes optional Google Drive mount, proxy/Fake-IP self-healing, and allocation lock checks."
   },
   "serverEntry": "./service.mjs",
-  "settingsSchema": "./settings.mjs",
   "clientScripts": [
     "native-colab.js"
   ],
@@ -32,9 +31,8 @@
     "colab-hosts.json",
     "colab-sessions.json",
     "colab-ssh.log",
-    "colab-proxy.url"
-  ],
-  "settingsKeys": [
-    "colabSidebar"
+    "colab-proxy.url",
+    "colab-host-keys",
+    "colab-authorized-keys"
   ]
 }

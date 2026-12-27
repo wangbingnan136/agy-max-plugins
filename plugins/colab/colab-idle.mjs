@@ -1,5 +1,8 @@
-// Snapshot only before the first window on a new runtime. New or unidentifiable processes are busy.
-export const COLAB_IDLE_PROBE = `exec /usr/bin/python3 -I - "$1" <<'PY'
+import { REMOTE_GATEWAY_SSHD_PORT } from './colab-gateway.mjs';
+
+// Snapshot after starting the isolated gateway sshd and before any external SSH client connects.
+// Any established gateway SSH socket, new process, or GPU workload keeps the runtime busy.
+export const COLAB_IDLE_PROBE = `exec /usr/bin/python3 -I - "$1" "${REMOTE_GATEWAY_SSHD_PORT}" <<'PY'
 import json, os, subprocess, sys
 from pathlib import Path
 
@@ -22,12 +25,33 @@ while pid in processes and pid != 1:
 # The runtime's memory monitor restarts this timer continuously; it is not a workload.
 current = sorted(f'{pid}:{start}:{name}' for pid, (parent, start, name) in processes.items()
                  if not (name == 'sleep' and processes.get(parent, (0, '', ''))[2] == 'oom_monitor.sh'))
+
+def has_gateway_ssh_clients(port):
+    target_hex = f'{int(port):04X}'
+    for tcp_file in ('/proc/net/tcp', '/proc/net/tcp6'):
+        p = Path(tcp_file)
+        if not p.is_file():
+            continue
+        try:
+            for line in p.read_text().splitlines()[1:]:
+                cols = line.split()
+                if len(cols) < 4:
+                    continue
+                local_port = cols[1].rsplit(':', 1)[-1].upper()
+                state = cols[3].upper()
+                if local_port == target_hex and state == '01':
+                    return True
+        except OSError:
+            continue
+    return False
+
 mode = sys.argv[1]
+gateway_port = int(sys.argv[2])
 if mode == 'baseline':
     print(json.dumps(current))
 else:
     known = set(json.loads(mode))
-    if not set(current) <= known:
+    if has_gateway_ssh_clients(gateway_port) or not set(current) <= known:
         print('busy')
     else:
         gpu = subprocess.check_output(['nvidia-smi', '--query-gpu=utilization.gpu', '--format=csv,noheader,nounits'], text=True, timeout=5)

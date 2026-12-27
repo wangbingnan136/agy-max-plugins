@@ -70,7 +70,7 @@ function mount({ hidden, currentHost = '' }) {
     async settle() { tree(); for (const fn of effects) fn(); await new Promise(resolve => setImmediate(resolve)); },
     env: request => ({
       isMac: true, uiText: zh => zh, notify: note => notices.push(`${note.title}\n${note.message}`),
-      options: () => ({ enabled: true, sshServerTabs: true, colabSidebar: true }),
+      options: () => ({ enabled: true, sshServerTabs: true }),
       renderRoot: (key, _p, _b, _s, el) => roots.set(key, el), dropRoot: key => roots.delete(key), request
     })
   };
@@ -146,7 +146,7 @@ for (const hidden of [true, false]) {
     const ctrl = m.ctx.__agyModuleBus.listControllers().find(c => c.moduleId === 'colab').create(env);
     ctrl.syncOptions();
     await new Promise(resolve => setImmediate(resolve));
-    check(hidden, 'standalone sidebar', m.visible(m.tree()), 'colab-zeta');
+    assert.equal(m.roots.has('colab-sidebar'), false, 'colab does not mount into the left sidebar');
 
     const spec = m.ctx.__agyModuleBus.listTabs().find(t => t.id === 'colab');
     m.roots.set('page', spec.render({ env, request: env.request, notify: env.notify, uiText: env.uiText }));

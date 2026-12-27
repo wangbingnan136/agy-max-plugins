@@ -92,31 +92,37 @@ test('build signs bundles the core installs offline and purges only on request',
 
     const dataDir = join(dir, 'data');
     const registry = createModuleRegistry({ home: dir, dataDir, trustedKeys: keys, fetcher: null });
-    // Model a v1.6.2 core which can only install one signed asset. The
-    // separate provider may be installed later without restarting the host.
-    const home = join(dir,'legacy');
-    const legacyData = join(home,'data');
-    mkdirSync(legacyData,{recursive:true});
-    writeFileSync(join(legacyData,'colab-hosts.json'),JSON.stringify({hosts:[{alias:'test',gpu:'T4'}]}));
-    writeFileSync(join(legacyData,'colab-sessions.json'),JSON.stringify({test:{endpoint:'fixture'}}));
-    const legacy = createModuleRegistry({ home, dataDir:legacyData, trustedKeys:keys, fetcher:null });
+    // ssh-remote and colab are completely decoupled: ssh-remote never registers colab.* RPCs, while colab owns colab.*.
+    const home = join(dir, 'decoupled');
+    const decoupledData = join(home, 'data');
+    mkdirSync(decoupledData, { recursive: true });
+    writeFileSync(join(decoupledData, 'colab-hosts.json'), JSON.stringify({ hosts: [{ alias: 'test', gpu: 'T4' }] }));
+    writeFileSync(join(decoupledData, 'colab-sessions.json'), JSON.stringify({ test: { endpoint: 'fixture' } }));
+    const decoupled = createModuleRegistry({ home, dataDir: decoupledData, trustedKeys: keys, fetcher: null });
     const bus = createHookBus(), services = new Map();
-    const ctx = { home, dataDir:legacyData, platform:'darwin', pluginRoot:CORE_DIR, coreLibDir:join(CORE_DIR,'lib'),
-      userDataDir:home, settings:{get:()=>({})}, vault:{}, hubWindows:{list:()=>[]},
-      use:name=>services.get(name), provide:(name,api)=>services.set(name,api) };
+    const ctx = {
+      home, dataDir: decoupledData, platform: 'darwin', pluginRoot: CORE_DIR, coreLibDir: join(CORE_DIR, 'lib'),
+      userDataDir: home, settings: { get: () => ({}) }, vault: {}, hubWindows: { list: () => [] },
+      use: name => services.get(name), provide: (name, api) => services.set(name, api)
+    };
     try {
-      for (const id of ['ssh-remote','colab']) {
-        const entry = catalog.plugins.find(item=>item.id===id);
-        await legacy.importOffline(readFileSync(join(outDir,entry.asset)));
-        const entrypoint = pathToFileURL(join(legacy.moduleDir(id),'service.mjs'));
-        const service = await import(entrypoint.href);
-        await service.registerModule(bus.scope(id),ctx);
-        const result = await bus.dispatchRpc('colab.list',{method:'colab.list'},{sshKind:'local'});
-        assert.equal(result.moduleId,id);
-        assert.equal(result.reply.hosts[0].running,true);
-        assert.equal(bus.canHandleRpc('colab.stop'),true);
-        assert.equal(bus.canHandleRpc('colab.connect'),id==='colab');
-      }
+      const sshEntry = catalog.plugins.find(item => item.id === 'ssh-remote');
+      await decoupled.importOffline(readFileSync(join(outDir, sshEntry.asset)));
+      const sshService = await import(pathToFileURL(join(decoupled.moduleDir('ssh-remote'), 'service.mjs')).href);
+      await sshService.registerModule(bus.scope('ssh-remote'), ctx);
+      assert.equal(bus.canHandleRpc('colab.list'), false, 'ssh-remote no longer handles colab.* RPCs');
+      assert.equal(bus.canHandleRpc('colab.stop'), false, 'ssh-remote no longer bundles legacy-colab');
+
+      const colabEntry = catalog.plugins.find(item => item.id === 'colab');
+      await decoupled.importOffline(readFileSync(join(outDir, colabEntry.asset)));
+      const colabService = await import(pathToFileURL(join(decoupled.moduleDir('colab'), 'service.mjs')).href);
+      await colabService.registerModule(bus.scope('colab'), ctx);
+      const result = await bus.dispatchRpc('colab.list', { method: 'colab.list' }, { sshKind: 'local' });
+      assert.equal(result.moduleId, 'colab');
+      assert.equal(result.reply.hosts[0].running, true);
+      assert.equal(result.reply.hosts[0].localPort, 24101);
+      assert.equal(bus.canHandleRpc('colab.start'), true);
+      assert.equal(bus.canHandleRpc('colab.stop'), true);
     } finally { await bus.clear(); }
 
     const owned = {

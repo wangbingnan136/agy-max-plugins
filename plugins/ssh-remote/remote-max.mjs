@@ -304,7 +304,6 @@ const settingsDiffer = (remote, local) => Boolean(remote) && Object.entries(loca
 
 export function createRemoteMaxInstaller({
   signal, targetOf, configOf, installedBundle, latestBundle, compareVersions, execute = execFileAsync, env = process.env, egressPort = REMOTE_EGRESS_PORT, localPlugins = null,
-  // Colab hosts pin no host key (the generated config sends known_hosts to /dev/null).
   hostKeyArgs = () => ['-o', 'StrictHostKeyChecking=yes'],
   sshMux = null,
   isMuxDisabled = () => false,
