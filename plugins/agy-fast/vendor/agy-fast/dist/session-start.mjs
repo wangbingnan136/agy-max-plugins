@@ -3289,7 +3289,8 @@ function isSwarmRulesEnabled(env = process.env, platform = process.platform) {
     if (DISABLED_VALUES.has(rawEnv)) return false;
   }
   const cfgVal = readSafeSwarmRulesFlag(env, platform);
-  return cfgVal !== null ? cfgVal : true;
+  // AGY Max managed build: a missing or unreadable cache is not consent to edit a workspace.
+  return cfgVal === true;
 }
 function isExecutableBinOnPath(binName, env = process.env, platform = process.platform) {
   const rawPath = getEnvValue(env, "PATH", platform) || "";

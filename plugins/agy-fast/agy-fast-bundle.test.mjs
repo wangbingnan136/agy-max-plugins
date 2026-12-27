@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, lstatSync, rmSync, symlinkSync } from 'node:fs';
@@ -475,4 +476,37 @@ test('a damaged installation marker is recovered from independent state, but amb
   assert.equal(report.ok, false);
   assert.match(notices[0][1], /无法确认 agy-fast 目录归属/);
   assert.ok(existsSync(join(target, 'plugin.json')));
+});
+
+test('the installed session hook writes workspace rules only after explicit opt-in, even with an unusable cache', t => {
+  const s = createSandbox();
+  t.after(s.clean);
+  const workspace = join(s.root, 'project');
+  const config = join(s.paths.root, 'cache', 'agy-fast', 'config.json');
+  const hook = join(s.paths.root, 'config', 'plugins', 'agy-fast', 'dist', 'session-start.mjs');
+  const rules = join(workspace, 'GEMINI.md');
+  const exclude = join(workspace, '.git', 'info', 'exclude');
+  mkdirSync(workspace);
+  const env = { PATH: process.env.PATH, HOME: s.home, USERPROFILE: s.home, AGY_FAST_AUTO_UPDATE: 'off' };
+  if (process.platform === 'win32') env.SystemRoot = process.env.SystemRoot;
+  execFileSync('git', ['init', '-q'], { cwd: workspace, env });
+  writeFileSync(join(workspace, 'README.md'), '# example');
+  const originalExclude = existsSync(exclude) ? readFileSync(exclude, 'utf8') : null;
+  const start = () => {
+    const output = execFileSync(process.execPath, [hook], {
+      cwd: workspace, env, input: JSON.stringify({ cwd: workspace }), encoding: 'utf8', timeout: 10000
+    });
+    assert.match(output, /agy-fast startup snapshot/);
+  };
+  syncBundledAgyFast({ home: s.home, runCli: false });
+  for (const value of [null, '{broken', '{"swarmRules":null}', JSON.stringify({ padding: 'x'.repeat(65537) })]) {
+    if (value === null) rmSync(config);
+    else writeFileSync(config, value);
+    start();
+    assert.equal(existsSync(rules), false);
+    assert.equal(existsSync(exclude) ? readFileSync(exclude, 'utf8') : null, originalExclude);
+  }
+  atomicJson(config, { swarmRules: true });
+  start();
+  assert.match(readFileSync(rules, 'utf8'), /agy-fast:swarm-cli:start/);
 });
