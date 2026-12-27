@@ -14,12 +14,59 @@
   const refreshSidebarList=kit.refreshSidebarList;
 
   // Reads the client's usePersistentState backing store synchronously; storage changes re-render the sidebar instead of a hook subscription.
-  function persistedSidebarValue(key){
+  function resolveSidebarStorage(){
+    if(disposed)return null;
     if(!pinStorage){
-      pinStorage=kit.providers(kit.pageSource()).map(p=>p.value?.core?.storageService).find(s=>typeof s?.get==='function')||null;
-      if(pinStorage&&typeof pinStorage.onDidChange==='function')stopPinStorageWatch=pinStorage.onDidChange(changes=>{if(changes&&('pinnedProjectIds' in changes||'pinned_workspace_row_order' in changes))refreshSidebarList();});
+      try{
+        pinStorage=kit.storageService?.()||kit.providers(kit.pageSource()).map(p=>p.value?.core?.storageService).find(s=>typeof s?.get==='function')||null;
+      }catch{return null;}
+      try{
+        stopPinStorageWatch=pinStorage?.onDidChange?.(changes=>{
+          if(changes&&typeof changes==='object'&&('pinnedProjectIds' in changes||'pinned_workspace_row_order' in changes))refreshSidebarList();
+        });
+      }catch{}
     }
-    try{const raw=pinStorage?.get(key);return typeof raw==='string'?JSON.parse(raw):raw;}catch{return undefined;}
+    return pinStorage;
+  }
+  function persistedSidebarValue(key){
+    try{const raw=resolveSidebarStorage()?.get(key);return typeof raw==='string'?JSON.parse(raw):raw;}catch{return undefined;}
+  }
+  function hasNativeSidebarCollapse(){
+    const st=resolveSidebarStorage();
+    return Boolean(st&&typeof st.get==='function'&&typeof st.store==='function');
+  }
+  function getNativeCollapsedProjects(){
+    if(!hasNativeSidebarCollapse())return null;
+    // An absent key means no collapsed projects. A failed read must not overwrite other groups.
+    try{
+      const raw=resolveSidebarStorage().get('sidebar_collapsed_sections');
+      if(raw==null)return [];
+      const ids=typeof raw==='string'?JSON.parse(raw):raw;
+      return Array.isArray(ids)&&ids.every(id=>typeof id==='string'&&id.trim())?ids:null;
+    }catch{return null;}
+  }
+  function setNativeCollapsedProjects(ids,{preserveUnknown=false,knownProjectIds=null}={}){
+    const current=getNativeCollapsedProjects();
+    if(!current||!Array.isArray(ids))return false;
+    const cleanNext=[...new Set(ids.map(x=>typeof x==='string'?x.trim():'').filter(Boolean))];
+    let finalList=cleanNext;
+    if(preserveUnknown&&Array.isArray(knownProjectIds)){
+      const knownSet=new Set(knownProjectIds.map(x=>typeof x==='string'?x.trim():'').filter(Boolean));
+      const kept=current.filter(id=>!knownSet.has(id));
+      finalList=[...new Set([...kept,...cleanNext])];
+    }
+    if(finalList.length===current.length&&finalList.every((id,i)=>id===current[i]))return true;
+    try{resolveSidebarStorage().store('sidebar_collapsed_sections',JSON.stringify(finalList));return true;}catch{return false;}
+  }
+  function toggleNativeProjectCollapsed(projectId,collapsed){
+    const pid=typeof projectId==='string'?projectId.trim():'';
+    const current=getNativeCollapsedProjects();
+    if(!pid||!current)return false;
+    const wantCollapsed=typeof collapsed==='boolean'?collapsed:!current.includes(pid);
+    const next=wantCollapsed
+      ?(current.includes(pid)?current:[...current,pid])
+      :current.filter(id=>id!==pid);
+    return setNativeCollapsedProjects(next);
   }
   function reorderPinnedSectionItems(items){
     if(!Array.isArray(items)||!items.length)return items;
@@ -346,7 +393,8 @@
     }
     const pinnedOrdered=sidebarProjectPinEnabled?reorderPinnedSectionItems(res):res;
     let forceOpened=pinnedOrdered;
-    if(!args?.archivedOnly&&(sidebarForceExpandAll||sidebarExpandedProjects.size>0)&&Array.isArray(pinnedOrdered)){
+    const nativeCollapse=hasNativeSidebarCollapse();
+    if(!args?.archivedOnly&&!nativeCollapse&&(sidebarForceExpandAll||sidebarExpandedProjects.size>0)&&Array.isArray(pinnedOrdered)){
       const groupMeta=new Map();
       for(const g of args?.groups||[]){
         if(g?.id&&g.id!=='standalone')groupMeta.set(g.id,{items:Array.isArray(g.items)?g.items:[],pinned:false});
@@ -393,7 +441,7 @@
     return dropEmptyPinnedSpacer(forceOpened);
   },{order:10,id:'workspace-nav.sidebar-items',enabled:()=>sidebarProjectLimit!==0||sidebarProjectPinEnabled||sidebarDrawersEnabled||sidebarCollapsedProjects.size>0||sidebarExpandedProjects.size>0||sidebarForceExpandAll});
   const offSidebarCollapse = kit.onSidebarItems((items,args)=>{
-    if(!kit.isEnabled()||!args?.archivedOnly&&sidebarCollapsedProjects.size===0||!Array.isArray(items))return items;
+    if(!kit.isEnabled()||hasNativeSidebarCollapse()||!args?.archivedOnly&&sidebarCollapsedProjects.size===0||!Array.isArray(items))return items;
     if(args?.archivedOnly)return items;
     const collapsedOut=[];
     let curHeaderPid='';
@@ -466,6 +514,7 @@
   adapter.extend('workspace-nav',{
     conversationProjectId,isMovableConversation,applySingleProjectMove,applyProjectOverrides,
     setSidebarProjectLimit,setSidebarProjectPin,setSidebarEmptyProjects,setSidebarDrawers,setSidebarFoldState,sidebarDrawerSnapshot,useConversationProjectPin,
+    hasNativeSidebarCollapse,getNativeCollapsedProjects,setNativeCollapsedProjects,toggleNativeProjectCollapsed,
     unarchiveConversations,deleteConversations
   },dispose);
 })();
