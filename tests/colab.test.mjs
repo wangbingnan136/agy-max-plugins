@@ -168,7 +168,7 @@ function fakeExecute(f, calls, state) {
       } else if (decoded.includes('fusermount3 -u')) {
         result = Promise.resolve({ stdout: state.rcloneFlushed ? 'AGY_DRIVE_FLUSHED\n' : '' });
       } else if (decoded.includes('/root/.ssh/authorized_keys')) {
-        result = Promise.resolve({ stdout: state.remoteAuthorizedKeys || '' });
+        result = Promise.resolve({ stdout: state.remoteAuthorizedKeys === undefined ? '' : 'AGY_AUTHORIZED_KEYS\n' + state.remoteAuthorizedKeys });
       } else if (decoded.includes('/proc')) {
         result = state.probeError ? Promise.reject(Error('probe failed')) : Promise.resolve({ stdout: command.endsWith(" 'baseline'") ? '["1:234:docker-init"]' : state.idle ? 'idle\n' : 'busy\n' });
       } else if (decoded.includes('AGY_WORKSPACE_READY')) {
@@ -313,6 +313,10 @@ test('colab-gateway primitives: port allocation, real loopback collision check, 
       assert.equal(k1.publicKey, k2.publicKey);
       assert.equal(k1.privateKey, k2.privateKey);
       assert.match(k1.publicKey, /^ssh-ed25519 /);
+      rmSync(k1.publicPath);
+      const restored = await ensureHostKey('gpu-a', { dataDir: f.dataDir });
+      assert.equal(restored.privateKey, k1.privateKey);
+      assert.equal(restored.publicKey.split(' ')[1], k1.publicKey.split(' ')[1]);
     }
 
     // Real POSIX sh + base64 wrapper must pass stdin JSON intact to python3 -c (never shadowed by a heredoc on fd 0).
@@ -506,6 +510,11 @@ test('generic SSH gateway lifecycle: no-Drive boot, stdin-only password/host-key
     const codexKey = `ssh-ed25519 ${'C'.repeat(68)} codex@mac`;
     saveAuthorizedKeys(f.dataDir, 'colab-a100', codexKey);
 
+    const open = transport.open;
+    transport.open = function (...args) {
+      assert.ok(calls.some(cmd => cmd.endsWith(" 'baseline'")), 'capture idle baseline before exposing the port');
+      return open.apply(this, args);
+    };
     // Start: allocates GPU, pins host key, provisions isolated sshd via stdin JSON, opens local forward 24101, skips Drive consent!
     const started = await colab.start('colab-a100');
     assert.equal(started.ok, true);
@@ -519,11 +528,14 @@ test('generic SSH gateway lifecycle: no-Drive boot, stdin-only password/host-key
     assert.deepEqual(state.gatewayPayloads[0].authorizedKeys, [codexKey]);
     assert.equal(calls.some(line => line.includes('PwdToken000001')), false, 'password must never appear in argv');
 
+    assert.equal(colab.describe()[0].gateway.password, undefined, 'background list never includes a password');
+    assert.throws(() => colab.clearAuthorizedKeys(started.alias), /关机/);
+
     // Manual password reset refreshes remote password without changing fixed port.
     const reset = await colab.resetPassword('colab-a100');
     assert.equal(reset.gateway.password, 'PwdToken000002');
     assert.equal(reset.gateway.port, 24101);
-    assert.equal(colab.describe()[0].gateway.password, 'PwdToken000002');
+    assert.equal(colab.describe({ includePassword: true })[0].gateway.password, 'PwdToken000002');
 
     // Simulate Antigravity closing (local forward closes, cloud runtime stays alive) then reopening -> reattachRunning reconnects fixed port & refreshes password!
     transport.closeAll();
@@ -531,7 +543,7 @@ test('generic SSH gateway lifecycle: no-Drive boot, stdin-only password/host-key
     const reattached = await colab.reattachRunning();
     assert.deepEqual(reattached, ['colab-a100']);
     assert.equal(colab.describe()[0].gateway.connected, true);
-    assert.equal(colab.describe()[0].gateway.password, 'PwdToken000003');
+    assert.equal(colab.describe({ includePassword: true })[0].gateway.password, 'PwdToken000003');
 
     // Simulate DioCode installing a second public key -> periodic sync & stop back it up locally.
     const dioKey = `ssh-ed25519 ${'D'.repeat(68)} diocode@mac`;
@@ -540,6 +552,14 @@ test('generic SSH gateway lifecycle: no-Drive boot, stdin-only password/host-key
     assert.deepEqual(readSavedAuthorizedKeys(f.dataDir, 'colab-a100'), [codexKey, dioKey]);
     assert.equal(colab.describe()[0].savedKeyCount, 2);
 
+    // An unreadable file must not erase a backup. A verified empty file must revoke it.
+    delete state.remoteAuthorizedKeys;
+    await colab.syncAuthorizedKeys(started.alias);
+    assert.equal(colab.describe()[0].savedKeyCount, 2);
+    state.remoteAuthorizedKeys = '';
+    await colab.syncAuthorizedKeys(started.alias);
+    assert.equal(colab.describe()[0].savedKeyCount, 0);
+
     // Stopping a no-Drive runtime skips Drive flush, closes local forward, clears password, and terminates runtime.
     calls.length = 0;
     const stopped = await colab.stop('colab-a100');
@@ -547,7 +567,7 @@ test('generic SSH gateway lifecycle: no-Drive boot, stdin-only password/host-key
     assert.equal(calls.some(line => line.includes('--timeout 125')), false, 'no Drive flush when Drive was never mounted');
     assert.equal(transport.isOpen('colab-a100'), false);
     assert.equal(colab.describe()[0].running, false);
-    assert.equal(colab.describe()[0].gateway.password, undefined);
+    assert.equal(colab.describe({ includePassword: true })[0].gateway.password, undefined);
 
     // Clear saved authorized keys.
     colab.clearAuthorizedKeys('colab-a100');
@@ -1142,11 +1162,11 @@ test('UI: standalone Colab GPU console renders SeetaCloud-style SSH command + ma
   await new Promise(r => setTimeout(r, 0));
   assert.equal(copied.at(-1), 'ssh -p 24101 root@127.0.0.1 rbrRJnTeu2lD');
 
-  // Reset password calls colab.resetPassword and updates displayed password.
+  // Reset password calls colab.resetPassword and hides the new password.
   await findAll(tree, n => n.props?.['data-testid'] === 'agy-colab-reset-pwd')[0].props.onClick();
   await new Promise(r => setTimeout(r, 10));
   tree = render();
-  assert.equal(textOf(findAll(tree, n => n.props?.['data-testid'] === 'agy-colab-ssh-pwd')[0]), 'NewSecret99999');
+  assert.notEqual(textOf(findAll(tree, n => n.props?.['data-testid'] === 'agy-colab-ssh-pwd')[0]), 'NewSecret99999');
 
   // Running no-Drive host offers on-demand "挂载 Drive" modal!
   assert.equal(findAll(tree, n => n.props?.['data-testid'] === 'agy-colab-mount-drive').length, 1);
@@ -1272,4 +1292,126 @@ test('bridge closed during startup cannot publish a stale proxy address', async 
   } finally {
     f.clean();
   }
+});
+
+test('on-demand Drive rejects invalid paths and a folder claimed by another host before browser consent', { skip: posixOnly }, async t => {
+  const f = fixture();
+  t.after(f.clean);
+  const state = {};
+  const colab = createColab(makeColabOpts(f, [], state, { spawnProcess: fakeMount(state) }));
+  t.after(() => colab.close());
+  await colab.saveHost({ alias: 'existing', gpu: 'T4', driveMode: 'official', driveFolder: 'team/exp' });
+  await colab.saveHost({ alias: 'temporary', gpu: 'L4' });
+  await colab.start('temporary');
+  for (const driveFolder of ['../outside', 'foo//bar', 'x/../exp', 'team/exp']) {
+    await assert.rejects(colab.mountDrive('temporary', { driveFolder }), /Drive/);
+  }
+  assert.equal(state.mounts, undefined);
+});
+
+test('uncertain Drive status after restart and dropped rclone cache must prevent shutdown', { skip: posixOnly }, async t => {
+  const f = fixture();
+  t.after(f.clean);
+  const state = {};
+  const opts = makeColabOpts(f, [], state);
+  const colab = createColab(opts);
+  await colab.saveHost({ alias: 'temp', gpu: 'L4' });
+  await colab.start('temp');
+  colab.close();
+  const resumed = createColab(opts);
+  for (const driveState of ['unknown', 'rclone-dropped']) {
+    state.driveState = driveState;
+    await assert.rejects(resumed.stop('temp'), /Drive/);
+    assert.equal(resumed.describe()[0].running, true);
+    assert.deepEqual(state.stopped, []);
+  }
+  resumed.close();
+});
+
+test('reattach and password reset require a verified compute account before provisioning a gateway', { skip: posixOnly }, async t => {
+  const f = fixture();
+  t.after(f.clean);
+  const state = {};
+  const colab = createColab(makeColabOpts(f, [], state));
+  await colab.saveHost({ alias: 'temp', gpu: 'L4' });
+  await colab.start('temp');
+  colab.close();
+  const resumed = createColab(makeColabOpts(f, [], state));
+  state.email = 'other@example.test';
+  assert.deepEqual(await resumed.reattachRunning(), []);
+  await assert.rejects(resumed.resetPassword('temp'), /账号/);
+  assert.equal(state.gatewayPayloads.length, 1);
+  resumed.close();
+});
+
+test('host aliases differing only in case cannot share OpenSSH config or local keys', { skip: posixOnly }, async t => {
+  const f = fixture();
+  t.after(f.clean);
+  const colab = createColab(makeColabOpts(f, [], {}));
+  await colab.saveHost({ alias: 'MyGpu', gpu: 'T4' });
+  await assert.rejects(colab.saveHost({ alias: 'mygpu', gpu: 'L4' }), /名称/);
+  assert.equal(colab.describe().length, 1);
+});
+
+test('a gateway open finishing after closeAll cancels its forward instead of reviving it', { skip: posixOnly }, async t => {
+  const f = fixture();
+  t.after(f.clean);
+  writeFileSync(f.conf, '# fixture');
+  let release, ready;
+  const waiting = new Promise(resolve => { ready = resolve; });
+  const calls = [];
+  const tr = createLocalForwardTransport({
+    configPath: f.conf, platform: 'linux', monitorIntervalMs: 0,
+    checkPortFree: async () => true,
+    execute: async (_,args) => { calls.push(args[3]); return { stdout: 'Master running (pid=4242)' }; },
+    waitListening: () => new Promise(resolve => { release = resolve; ready(); })
+  });
+  const open = tr.open('temp', { localPort: 24101, endpoint: 'runtime-temp' });
+  await waiting;
+  tr.closeAll();
+  release(true);
+  await assert.rejects(open, /取消|关闭/);
+  assert.equal(tr.isOpen('temp'), false);
+  assert.equal(calls.at(-1), 'cancel');
+});
+
+test('auto-stop abandons a stale idle observation when the endpoint changes during the probe', { skip: posixOnly }, async t => {
+  const f = fixture();
+  t.after(f.clean);
+  const calls = [], state = { idle: true };
+  const execute = fakeExecute(f, calls, state);
+  let replace = false;
+  const colab = createColab(makeColabOpts(f, calls, state, {
+    execute(file, args) {
+      if (replace && file === 'ssh') writeFileSync(f.store, JSON.stringify({ gpu: { endpoint: 'replacement' } }));
+      return execute(file, args);
+    }
+  }));
+  t.after(() => colab.close());
+  await colab.saveHost({ alias: 'gpu', gpu: 'T4', autoStop: true });
+  await colab.start('gpu');
+  for (let n = 0; n < 30; n++) await colab.sweep(n * 60000);
+  replace = true;
+  assert.deepEqual(await colab.sweep(30 * 60000), []);
+  assert.equal(calls.some(line => line.includes(' stop ') || line.includes('--timeout 125')), false);
+  assert.equal(JSON.parse(readFileSync(f.store)).gpu.endpoint, 'replacement');
+});
+
+test('shutdown never stops a replacement runtime after the original Drive was flushed', { skip: posixOnly }, async t => {
+  const f = fixture();
+  t.after(f.clean);
+  const calls = [], state = { driveState: 'official' };
+  const execute = fakeExecute(f, calls, state);
+  const colab = createColab(makeColabOpts(f, calls, state, {
+    execute(file, args) {
+      if (args.includes('125')) writeFileSync(f.store, JSON.stringify({ gpu: { endpoint: 'replacement' } }));
+      return execute(file, args);
+    }
+  }));
+  t.after(() => colab.close());
+  await colab.saveHost({ alias: 'gpu', gpu: 'T4', driveMode: 'official' });
+  await colab.start('gpu');
+  await assert.rejects(colab.stop('gpu'), /已变更/);
+  assert.equal(calls.some(line => line.includes(' stop ')), false);
+  assert.equal(JSON.parse(readFileSync(f.store)).gpu.endpoint, 'replacement');
 });

@@ -262,7 +262,7 @@ test('prefixLock freezes Turn-1 plannerConfig and moves dynamic /goal + mid-sess
       if (p.items?.[0]?.chunk?.value === 'Reply OK only. Do not call any tools.') {
         trajSteps = [
           ...trajSteps,
-          { metadata: { index: 2 }, step: { case: 'userInput' } },
+          { metadata: { index: 2 }, step: { case: 'userInput', value: { items: p.items } } },
           { metadata: { index: 3 }, step: { case: 'plannerResponse' } }
         ];
         // Shape captured from the live client's getCascadeTrajectory (usage counts are BigInt).
@@ -542,18 +542,23 @@ test('sendKeepAlivePing uses trajectory userConfig on cold start, cancels on mid
     async sendUserCascadeMessage(p) {
       sentPayloads.push(structuredClone(p));
       if (p.items?.[0]?.chunk?.value === 'Reply OK only. Do not call any tools.') {
+        if (pingMode === 'rejected') throw Error('send rejected');
         if (pingMode === 'timeout_after_advance') {
           trajSteps = [
             ...trajSteps,
-            { metadata: { index: 2 }, status: 3, step: { case: 'userInput' } },
+            { metadata: { index: 2 }, status: 3, step: { case: 'userInput', value: { items: p.items } } },
             { metadata: { index: 3 }, status: 8, step: { case: 'plannerResponse' } }
           ];
         } else {
           trajSteps = [
             ...trajSteps,
-            { metadata: { index: 2 }, status: 3, step: { case: 'userInput' } },
+            { metadata: { index: 2 }, status: 3, step: { case: 'userInput', value: { items: p.items } } },
             { metadata: { index: 3 }, status: 3, step: { case: 'plannerResponse' } }
           ];
+          if (pingMode === 'user_interleaved') {
+            trajSteps.push({ metadata: { index: 4 }, status: 3, step: { case: 'userInput', value: { items: [{chunk: {case:'text', value:'my next question'}}] } } },
+              { metadata: { index: 5 }, status: 3, step: { case: 'plannerResponse' } });
+          }
           genMetas = [...genMetas, { metadata: { case: 'chatModel', value: { usage: { inputTokens: 1200n, cacheReadTokens: 91000n } } }, error: '' }];
         }
       }
@@ -641,6 +646,16 @@ test('sendKeepAlivePing uses trajectory userConfig on cold start, cancels on mid
   assert.equal(throwRevertRes.reason, 'error');
   assert.equal(throwRevertRes.error, 'revert_boom');
   trajSteps = trajSteps.slice(0, 2);
+
+  revertMode = 'ok';
+  const countBefore = svcReverted.length;
+  for (pingMode of ['rejected', 'user_interleaved']) {
+    const res = await adapter.sendKeepAlivePing('conv-cold', { pollMs: 10, timeoutMs: 500 });
+    assert.equal(res.ok, false);
+    assert.equal(svcReverted.length, countBefore, 'must not undo a user turn after a rejected or interleaved ping');
+    assert.equal(canceled.length, 1, 'must not cancel an unrelated user invocation');
+  }
+  assert.equal(trajSteps.length, 6);
 
   // 5. Missing svc.sendUserCascadeMessage disables keep-alive even when chatCtx.sendMessage exists
   const savedSend = service.sendUserCascadeMessage;

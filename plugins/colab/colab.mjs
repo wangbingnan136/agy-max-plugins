@@ -206,8 +206,11 @@ function writePrivate(file, text) {
 // Smoothly migrates legacy colab-hosts.json entries: assigns deterministic fixed local ports starting at 24101,
 // preserves legacy Drive mount choices, and strips removed Antigravity-coupled fields (keepSignIn, installRequirements).
 export function normalizeColabHosts(rawList) {
-  if (!Array.isArray(rawList) || rawList.some(item => !NAME_RE.test(item?.alias || '') || !COLAB_GPUS.includes(item.gpu))) {
+  if (!Array.isArray(rawList) || rawList.some(item => typeof item?.alias !== 'string' || !NAME_RE.test(item.alias) || !COLAB_GPUS.includes(item.gpu))) {
     throw Error('Colab 主机记录异常，已保留原文件，请先核对。');
+  }
+  if (new Set(rawList.map(h => h.alias.toLowerCase())).size !== rawList.length) {
+    throw Error('Colab 主机名称重复（不区分大小写），请先核对原文件。');
   }
   const claimedPorts = [];
   for (const item of rawList) {
@@ -386,9 +389,9 @@ export function createColab({
     }
   });
 
-  function gatewaySnapshot(item, isRunning) {
+  function gatewaySnapshot(item, isRunning, includePassword) {
     const live = isRunning ? gatewayTransport.get(item.alias) : null;
-    const password = isRunning && live ? (activePasswords.get(item.alias) || '') : '';
+    const password = includePassword && isRunning && live ? (activePasswords.get(item.alias) || '') : '';
     return {
       type: live?.type || item.transport || 'local-forward',
       host: live?.host || GATEWAY_HOST,
@@ -400,7 +403,7 @@ export function createColab({
     };
   }
 
-  const describe = () => {
+  const describe = ({ includePassword = false } = {}) => {
     let sessions;
     try { sessions = readSessions(); } catch { sessions = null; }
     return hosts().map(({ computeOwner, ...item }) => {
@@ -420,7 +423,7 @@ export function createColab({
         mounting: mounts.has(item.alias),
         activeGpu: sessions?.[item.alias]?.accelerator || '',
         savedKeyCount,
-        gateway: gatewaySnapshot(item, isRunning),
+        gateway: gatewaySnapshot(item, isRunning, includePassword),
         ...(lastErrors.has(item.alias) ? { lastError: { message: lastErrors.get(item.alias).message, at: lastErrors.get(item.alias).at } } : {})
       };
     });
@@ -698,6 +701,25 @@ export function createColab({
     return { supported: true, installed: true, signedIn: true, ...(email ? { email } : {}), ...usage };
   }
 
+  function checkedDriveFolder(value) {
+    const folder = String(value || '').trim().replace(/^\/+|\/+$/g, '');
+    if (folder && (!FOLDER_RE.test(folder) || folder.split('/').some(part => !part.trim() || part === '.' || part === '..'))) {
+      throw Error('Drive 文件夹必须是相对于「我的云端硬盘」的路径，例如 训练/实验一');
+    }
+    return folder;
+  }
+
+  function assertDriveAvailable(alias, folder, remote) {
+    for (const other of hosts()) {
+      if (other.alias === alias) continue;
+      const reserved = [other, runtimeDrives.get(other.alias), mounts.get(other.alias)];
+      if (reserved.some(item => item && (item.driveMode ?? item.mode) !== 'none'
+          && (item.rcloneRemote || '') === remote && driveFolderOf(item) === folder)) {
+        throw Error('这个 Drive 工作目录已被另一台 Colab 主机使用。');
+      }
+    }
+  }
+
   async function saveHost({
     alias, gpu, highMem = false, localPort,
     driveMode, driveFolder = '', rcloneRemote, autoStop, allowChangeDrive = false
@@ -709,6 +731,9 @@ export function createColab({
     const currentList = hosts();
     const prev = currentList.find(item => item.alias === name) || null;
     const otherHosts = currentList.filter(item => item.alias !== name);
+    if (otherHosts.some(item => item.alias.toLowerCase() === name.toLowerCase())) {
+      throw Error('Colab 主机名称已存在，名称不区分大小写。');
+    }
     const otherPorts = otherHosts.map(item => item.localPort);
 
     const resolvedPort = localPort !== undefined && localPort !== null && String(localPort).trim() !== ''
@@ -733,25 +758,20 @@ export function createColab({
       if (!remote || !RCLONE_REMOTE.test(remote)) throw Error('rclone remote 名称无效，只填本机配置的 remote 名，不带冒号。');
     }
 
-    const folder = String(driveFolder || '').trim().replace(/^\/+|\/+$/g, '');
-    if (folder && (!FOLDER_RE.test(folder) || folder.split('/').some(part => !part.trim() || part === '.' || part === '..'))) {
-      throw Error('Drive 文件夹必须是相对于「我的云端硬盘」的路径，例如 训练/实验一');
-    }
-    const selected = folder || prev?.driveFolder || `agy-max/${name}`;
+    const selected = checkedDriveFolder(driveFolder) || prev?.driveFolder || `agy-max/${name}`;
     const driveChanged = Boolean(prev && (
       mode !== prev.driveMode
       || (mode !== 'none' && (selected !== driveFolderOf(prev) || remote !== (prev.rcloneRemote || '')))
     ));
     if (driveChanged) {
       if (prev.allocationPending) throw Error('上次开机尚未确认，暂不能更换 Drive。');
+      if (mounts.has(name)) throw Error('Drive 正在挂载，暂不能更换 Drive 配置。');
       if (running(name) && runtimeDrives.get(name)?.mounted) {
         throw Error('这台 Colab 机器正在运行并已挂载 Drive，请先关机释放后再更换 Drive 配置。');
       }
       if (!allowChangeDrive) throw Error('更换 Drive 或工作目录请确认保存变更，或新建一个 Colab 主机。');
     }
-    if (mode !== 'none' && otherHosts.some(item => item.driveMode !== 'none' && (item.rcloneRemote || '') === remote && driveFolderOf(item) === selected)) {
-      throw Error('这个 Drive 工作目录已被另一台 Colab 主机使用。');
-    }
+    if (mode !== 'none') assertDriveAvailable(name, selected, remote);
 
     const colab = requireCli();
     const { keyPath } = await ensureMaxKey({ home, platform, execute });
@@ -850,6 +870,10 @@ export function createColab({
       throw Error('未能在 Colab 运行时内启动隔离 SSH 服务。');
     }
 
+    // Snapshot before clients can connect and start jobs that must not enter the idle baseline.
+    await captureIdleBaseline(alias);
+    signal?.throwIfAborted();
+    if (readSessions()[alias]?.endpoint !== endpoint) throw Error('运行时已变化，未建立转发。');
     onDetail('gateway', `打开本机端口转发 127.0.0.1:${host.localPort}`);
     const gw = await gatewayTransport.open(alias, {
       localPort: host.localPort,
@@ -860,13 +884,19 @@ export function createColab({
     return { ...gw, password };
   }
 
+  function storeAuthorizedKeySnapshot(alias, stdout) {
+    // Distinguish a verified empty file (all keys revoked) from a failed or truncated read.
+    const match = /^AGY_AUTHORIZED_KEYS\r?\n([\s\S]*)$/m.exec(String(stdout || ''));
+    return match ? saveAuthorizedKeys(dataDir, alias, match[1]) : null;
+  }
+
   async function syncAuthorizedKeys(alias) {
     if (signal?.aborted || stopping.has(alias) || !find(alias) || !running(alias)) return null;
     try {
-      const { stdout } = await remoteScript(alias, COLAB_READ_AUTHORIZED_KEYS, { timeout: 15000 });
-      const text = String(stdout || '');
-      if (!text.trim()) return { count: readSavedAuthorizedKeys(dataDir, alias).length };
-      return saveAuthorizedKeys(dataDir, alias, text);
+      const endpoint = readSessions()[alias].endpoint;
+      const { stdout } = await trustedScript(alias, COLAB_READ_AUTHORIZED_KEYS, { timeout: 15000 });
+      if (stopping.has(alias) || readSessions()[alias]?.endpoint !== endpoint || signal?.aborted) return null;
+      return storeAuthorizedKeySnapshot(alias, stdout);
     } catch {
       return null;
     }
@@ -874,6 +904,7 @@ export function createColab({
 
   function clearAuthorizedKeys(alias) {
     if (!find(alias)) throw Error('不是 Colab 服务器');
+    if (running(alias)) throw Error('运行时会自动备份免密公钥，请先关机释放后再清空。');
     return clearSavedAuthorizedKeys(dataDir, alias);
   }
 
@@ -896,6 +927,8 @@ export function createColab({
 if mountpoint -q /content/drive/MyDrive 2>/dev/null && [ "$(findmnt -rn -M /content/drive/MyDrive -o FSTYPE 2>/dev/null || true)" = fuse.rclone ]; then
   ${COLAB_RCLONE_CHECK}
   echo rclone
+elif [ -d /root/.agy-colab-rclone/cache ] && [ ! -f /root/.agy-colab-rclone/flushed ]; then
+  echo rclone-dropped
 elif mountpoint -q /content/drive 2>/dev/null && [ -d /content/drive/MyDrive ]; then
   echo official
 elif [ -f /content/.agy-drive-active ]; then
@@ -905,7 +938,7 @@ else
 fi`;
     const { stdout } = await remoteScript(alias, script, { timeout: 30000 });
     const state = String(stdout || '').trim().split(/\r?\n/).at(-1)?.trim() || '';
-    if (!['rclone', 'official', 'official-dropped', 'none'].includes(state)) {
+    if (!['rclone', 'official', 'official-dropped', 'rclone-dropped', 'none'].includes(state)) {
       throw Error('Unknown mount status');
     }
     return state;
@@ -925,7 +958,7 @@ fi`;
     signal?.throwIfAborted();
     const host = find(alias);
     if (!host) throw Error('不是 Colab 服务器');
-    const folder = driveFolderOf(host, driveFolder);
+    const folder = checkedDriveFolder(driveFolder) || checkedDriveFolder(host.driveFolder) || `agy-max/${alias}`;
     const root = `/content/drive/MyDrive/${folder}`;
     const isRclone = mode === 'rclone';
     const script = `set -eu
@@ -1002,23 +1035,30 @@ ${COLAB_WORKSPACE_PREP}`;
     const host = find(alias);
     if (!host) throw Error('不是 Colab 服务器');
     if (!running(alias)) throw Error('请先开机后再挂载 Google Drive。');
+    if (!gatewayTransport.isOpen(alias)) throw Error('请先重新接通 SSH 网关，再挂载 Google Drive。');
 
     const mode = driveMode && driveMode !== 'none'
       ? driveMode
       : (host.driveMode !== 'none' ? host.driveMode : (rcloneRemote ? 'rclone' : 'official'));
     if (mode !== 'official' && mode !== 'rclone') throw Error('请选择官方 Google Drive 或独立 rclone Drive。');
-    const folder = driveFolderOf(host, driveFolder);
+    const folder = checkedDriveFolder(driveFolder) || checkedDriveFolder(host.driveFolder) || `agy-max/${alias}`;
     const remote = mode === 'rclone' ? String(rcloneRemote || host.rcloneRemote || '').trim() : '';
     if (mode === 'rclone' && (!remote || !RCLONE_REMOTE.test(remote))) {
       throw Error('rclone remote 名称无效，只填本机配置的 remote 名，不带冒号。');
     }
 
+    assertDriveAvailable(alias, folder, remote);
     const stateNow = await probeDriveState(alias).catch(error => {
       throw new Error('无法确认 Drive 挂载状态，已保留现有挂载和缓存；请恢复连接后重试。', { cause: error });
     });
     signal?.throwIfAborted();
     if (stopping.has(alias)) throw Error('这台 Colab 运行时正在释放。');
+    assertDriveAvailable(alias, folder, remote);
+    if (stateNow === 'rclone-dropped' || stateNow === 'official-dropped') {
+      throw Error('Drive 挂载意外断开，请先核对缓存和云端文件，已保留运行时。');
+    }
     if (stateNow === 'official' || stateNow === 'rclone') {
+      if (stateNow !== mode) throw Error('已有其他类型的 Drive 挂载，请先核对。');
       const ws = await prepareDriveWorkspace(alias, { mode: stateNow, driveFolder: folder, rcloneRemote: remote });
       return { mounted: true, driveRoot: ws.driveRoot };
     }
@@ -1130,19 +1170,21 @@ ${COLAB_WORKSPACE_PREP}`;
     // Best-effort backup of client public keys before releasing the runtime.
     try {
       const { stdout } = await trustedScript(alias, COLAB_READ_AUTHORIZED_KEYS, { timeout: 15000 });
-      if (String(stdout || '').trim()) saveAuthorizedKeys(dataDir, alias, stdout);
+      assertCurrent();
+      storeAuthorizedKeySnapshot(alias, stdout);
     } catch { /* Never block a shutdown if key backup fails. */ }
     assertCurrent();
 
     // Enforce ADR-0001 Drive flush whenever Drive was mounted (or configured & active) on this runtime.
     const rtDrive = runtimeDrives.get(alias);
     let driveState = 'none';
-    const expectDrive = Boolean(rtDrive?.mounted || host.driveMode !== 'none');
+    // A no-Drive host may have mounted Drive on demand before a restart.
     try {
       driveState = await probeDriveState(alias);
     } catch (error) {
-      if (expectDrive) throw new Error('未能确认 Google Drive 状态，已取消关机。请稍后重试。', { cause: error });
+      throw new Error('未能确认 Google Drive 状态，已取消关机。请稍后重试。', { cause: error });
     }
+    if (driveState === 'rclone-dropped') throw Error('独立 Drive 挂载意外断开，无法确认缓存已写完，已取消关机。');
     const flushMode = driveState === 'rclone' ? 'rclone'
       : (driveState === 'official' || driveState === 'official-dropped') ? 'official'
         : (rtDrive?.mounted ? rtDrive.mode : 'none');
@@ -1313,7 +1355,6 @@ ${COLAB_WORKSPACE_PREP}`;
     if (running(alias) && readSessions()[alias].endpoint !== originalEndpoint) {
       throw Error('核对期间运行时已变化，请重新连接。');
     }
-    let allocatedNow = false;
     if (!running(alias)) {
       if (!allowCreate || originalEndpoint) throw Error('原运行时已不可用，未自动申请新机器。请核对后再开机。');
       if (before.some(row => row.name === '?')) throw Error(ALLOCATION_UNKNOWN);
@@ -1365,7 +1406,6 @@ ${COLAB_WORKSPACE_PREP}`;
       if (!running(alias) || await accountId() !== owner) throw Error(ALLOCATION_UNKNOWN);
       const list = hosts().map(item => { if (item.alias !== alias) return item; const { allocationPending: _, ...rest } = item; return { ...rest, startedAt: Date.now() }; });
       saveHosts(list);
-      allocatedNow = true;
       const endpoint = readSessions()[alias]?.endpoint;
       if (endpoint) idleBaselines.set(alias, { endpoint, processes: null });
     }
@@ -1383,7 +1423,6 @@ ${COLAB_WORKSPACE_PREP}`;
     onDetail('colab', '建立控制通道');
     await openShared(alias);
     const gateway = await provisionGateway(alias, { onDetail });
-    if (allocatedNow) await captureIdleBaseline(alias);
     clearError(alias);
     return gateway;
   }
@@ -1417,11 +1456,21 @@ ${COLAB_WORKSPACE_PREP}`;
     if (!host) throw Error('不是 Colab 服务器');
     if (!running(alias)) throw Error('这台 Colab 主机尚未开机。');
     return withRuntimeLock(async () => {
+      await verifyExistingRuntime(alias);
       await prepareTransport(alias);
       await openShared(alias);
       const gateway = await provisionGateway(alias);
       return { ok: true, alias, gateway };
     });
+  }
+
+  async function verifyExistingRuntime(alias) {
+    const endpoint = readSessions()[alias]?.endpoint;
+    if (!endpoint) throw Error('原运行时不可用，请先核对。');
+    const active = await syncSessions({ readOnly: true });
+    if (readSessions()[alias]?.endpoint !== endpoint || !active.some(row => row.endpoint === endpoint)) {
+      throw Error('云端无法确认原运行时，未重新连接。');
+    }
   }
 
   // Reattaches local port forwards & refreshes ephemeral passwords for runtimes still alive after an Antigravity restart.
@@ -1437,6 +1486,7 @@ ${COLAB_WORKSPACE_PREP}`;
       try {
         await withRuntimeLock(async () => {
           if (!running(alias) || gatewayTransport.isOpen(alias) || stopping.has(alias)) return;
+          await verifyExistingRuntime(alias);
           await prepareTransport(alias);
           await openShared(alias);
           await provisionGateway(alias);

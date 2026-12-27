@@ -85,7 +85,6 @@ export async function registerModule(bus, ctx) {
   const lifecycle = new AbortController();
   const signal = ctx.signal ? AbortSignal.any([ctx.signal, lifecycle.signal]) : lifecycle.signal;
   const sshMux = createSshMux({ platform: ctx.platform ?? process.platform });
-  const isMuxDisabled = () => false;
   bus.onUnload('ssh-remote', () => { lifecycle.abort(); sshMux.closeAll(); });
   const installRemoteMax = createRemoteMaxInstaller({
     signal,
@@ -93,7 +92,6 @@ export async function registerModule(bus, ctx) {
     targetOf: parseSshTarget,
     configOf,
     sshMux,
-    isMuxDisabled,
     installedBundle: () => {
       if (!installedBundle) {
         const bundle = collectPackage(ctx.pluginRoot);
@@ -162,7 +160,6 @@ export async function registerModule(bus, ctx) {
     sshArgsFor: sshTargetArgs,
     configOf,
     sshMux,
-    isMuxDisabled,
     onLog: message => ctx.log?.(message)
   });
   const nodeCache = createNodeCache({
@@ -173,7 +170,6 @@ export async function registerModule(bus, ctx) {
     sshArgsFor: sshTargetArgs,
     configOf,
     sshMux,
-    isMuxDisabled,
     onLog: message => ctx.log?.(message)
   });
   const diagnoser = createServerDiagnoser({
@@ -181,7 +177,6 @@ export async function registerModule(bus, ctx) {
     targetOf: parseSshTarget,
     configOf,
     sshMux,
-    isMuxDisabled,
     localVersion: () => serverCache.localVersion(),
     tunnelStateOf: host => tunnels.state(host),
     execute: ctx.sshExecute,
@@ -618,8 +613,7 @@ export async function registerModule(bus, ctx) {
     home: ctx.home,
     platform: ctx.platform ?? process.platform,
     sshMux,
-    configOf,
-    isMuxDisabled
+    configOf
   });
   const activeSkillSyncs = new Map(); // host -> { host, phase, uploadedBytes, totalBytes, totalCount, names, startedAt }
   const broadcastSkillSync = payload => {

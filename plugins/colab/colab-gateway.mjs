@@ -99,9 +99,12 @@ export async function ensureHostKey(alias, {
   const paths = hostKeyPaths(dataDir, alias);
   if (!existsSync(paths.privatePath) || !existsSync(paths.publicPath)) {
     mkdirSync(paths.dir, { recursive: true, mode: 0o700 });
-    rmSync(paths.privatePath, { force: true });
-    rmSync(paths.publicPath, { force: true });
-    await execute(keygen, ['-q', '-t', 'ed25519', '-N', '', '-C', `agy-colab-${alias}`, '-f', paths.privatePath], {
+    if (existsSync(paths.publicPath)) throw Error('Colab 主机私钥丢失，已保留原公钥，请先核对主机身份。');
+    if (existsSync(paths.privatePath)) {
+      const { stdout } = await execute(keygen, ['-y', '-P', '', '-f', paths.privatePath], { timeout: 15000, windowsHide: true });
+      if (!stdout?.startsWith('ssh-ed25519 ')) throw Error('无法从原主机密钥恢复公钥。');
+      writePrivateAtomic(paths.publicPath, stdout.trim() + '\n');
+    } else await execute(keygen, ['-q', '-t', 'ed25519', '-N', '', '-C', `agy-colab-${alias}`, '-f', paths.privatePath], {
       timeout: 15000,
       windowsHide: true
     });
@@ -217,26 +220,21 @@ ssh_dir = Path('/root/.ssh')
 ssh_dir.mkdir(parents=True, exist_ok=True)
 os.chmod(ssh_dir, 0o700)
 auth_file = ssh_dir / 'authorized_keys'
-existing = auth_file.read_text(encoding='utf-8').splitlines() if auth_file.is_file() and not auth_file.is_symlink() else []
-merged = []
-seen = set()
-for line in existing + list(saved_keys):
-    clean = str(line or '').strip()
-    if not clean or clean.startswith('#'):
-        continue
-    parts = clean.split()
-    if len(parts) < 2:
-        continue
-    sig = f'{parts[0]} {parts[1]}'
-    if sig in seen:
-        continue
-    seen.add(sig)
-    merged.append(clean)
-if merged:
-    tmp = ssh_dir / '.authorized_keys.agy.tmp'
-    tmp.write_text('\n'.join(merged) + '\n', encoding='utf-8')
-    os.chmod(tmp, 0o600)
-    tmp.replace(auth_file)
+# Restore once per runtime. A reconnect or password reset must not re-add a revoked key.
+restored = run_dir / 'keys-restored'
+if auth_file.is_symlink() or (auth_file.exists() and not auth_file.is_file()):
+    raise RuntimeError('authorized_keys must be a regular file')
+existing = auth_file.read_text(encoding='utf-8') if auth_file.exists() else ''
+if not restored.exists():
+    seen = {tuple(line.split()[:2]) for line in existing.splitlines()}
+    additions = [key for key in saved_keys if tuple(key.split()[:2]) not in seen]
+    if additions:
+        with auth_file.open('a', encoding='utf-8') as out:
+            os.fchmod(out.fileno(), 0o600)
+            if existing and not existing.endswith('\n'):
+                out.write('\n')
+            out.write('\n'.join(additions) + '\n')
+    restored.touch()
 
 pid_file = run_dir / 'sshd.pid'
 cfg_file = run_dir / 'sshd_config'
@@ -251,7 +249,7 @@ cfg_file.write_text('\n'.join([
     'PubkeyAuthentication yes',
     'AuthorizedKeysFile .ssh/authorized_keys',
     'UsePAM no',
-    'StrictModes no',
+    'StrictModes yes',
     'AllowTcpForwarding yes',
     'GatewayPorts no',
     'X11Forwarding no',
@@ -299,7 +297,7 @@ if not running_pid:
     if not listening():
         raise RuntimeError(f'isolated sshd did not listen on 127.0.0.1:{port}')
 
-print(f'AGY_GATEWAY_SSHD_READY {len(merged)}')
+print('AGY_GATEWAY_SSHD_READY')
 PY
 )"`;
 
@@ -307,8 +305,11 @@ PY
 export const COLAB_READ_AUTHORIZED_KEYS = String.raw`python3 - <<'PY'
 from pathlib import Path
 p = Path('/root/.ssh/authorized_keys')
-if p.is_file() and not p.is_symlink() and p.stat().st_size <= 131072:
+if not p.is_symlink() and p.is_file() and p.stat().st_size <= 131072:
+    print('AGY_AUTHORIZED_KEYS')
     print(p.read_text(encoding='utf-8', errors='ignore'), end='')
+elif not p.is_symlink() and not p.exists() and Path('/run/agy-colab-sshd/keys-restored').is_file():
+    print('AGY_AUTHORIZED_KEYS')
 PY`;
 
 // Default transport provider: exposes Colab's isolated sshd through a fixed loopback port over the shared ControlMaster.
@@ -335,6 +336,7 @@ export function createLocalForwardTransport({
 } = {}) {
   const active = new Map(); // alias -> { localPort, remotePort, endpoint, since, failures, muxPid, wake }
   const reconnects = new Map(); // alias -> timer
+  const opening = new Map();
   let monitorTimer = null;
 
   const forwardSpec = (localPort, remotePort = REMOTE_GATEWAY_SSHD_PORT) =>
@@ -407,10 +409,9 @@ export function createLocalForwardTransport({
     const delay = Math.min(60000, 5000 * (2 ** attempts));
     const timer = timers.setTimeout(async () => {
       if (reconnects.get(alias) !== timer) return;
-      reconnects.delete(alias);
       try {
         const alive = await reconcileRuntime(alias, entry.endpoint);
-        if (!alive) return;
+        if (!alive || reconnects.get(alias) !== timer) return;
         await open(alias, {
           localPort: entry.localPort,
           remotePort: entry.remotePort,
@@ -418,6 +419,7 @@ export function createLocalForwardTransport({
           failures: Math.min(attempts + 1, 4)
         });
       } catch { /* Next periodic sweep retries when network recovers. */ }
+      finally { if (reconnects.get(alias) === timer) reconnects.delete(alias); }
     }, delay);
     timer?.unref?.();
     reconnects.set(alias, timer);
@@ -457,6 +459,12 @@ export function createLocalForwardTransport({
 
   function close(alias) {
     clearReconnect(alias);
+    const pending = opening.get(alias);
+    if (pending) pending.cancelled = true;
+    closeActive(alias);
+  }
+
+  function closeActive(alias) {
     const entry = active.get(alias);
     active.delete(alias);
     stopWake(entry);
@@ -470,23 +478,35 @@ export function createLocalForwardTransport({
   }
 
   function closeAll() {
-    for (const alias of new Set([...active.keys(), ...reconnects.keys()])) close(alias);
+    for (const alias of new Set([...active.keys(), ...reconnects.keys(), ...opening.keys()])) close(alias);
     stopMonitorIfIdle();
   }
 
-  async function open(alias, { localPort, remotePort = REMOTE_GATEWAY_SSHD_PORT, endpoint = '', failures = 0 } = {}) {
+  async function open(alias, options = {}) {
     clearReconnect(alias);
+    if (opening.has(alias)) throw Error('本机端口转发正在启动，请稍后重试。');
+    const pending = { cancelled: false };
+    opening.set(alias, pending);
+    const check = () => { if (pending.cancelled) throw Error('本机端口转发已取消。'); };
+    try { return await openForward(alias, options, check); }
+    finally { opening.delete(alias); }
+  }
+
+  async function openForward(alias, { localPort, remotePort = REMOTE_GATEWAY_SSHD_PORT, endpoint = '', failures = 0 }, check) {
     const prev = active.get(alias);
     if (prev && prev.localPort === localPort && prev.remotePort === remotePort && prev.endpoint === endpoint) {
-      if (await checkMasterAlive(alias, prev)) return endpointOf(prev);
+      const alive = await checkMasterAlive(alias, prev);
+      check();
+      if (alive) return endpointOf(prev);
       active.delete(alias);
       stopWake(prev);
       stopMonitorIfIdle();
     } else if (prev) {
-      close(alias);
+      closeActive(alias);
     }
     await cancelStale(alias, localPort, remotePort);
     await checkPortFree(localPort);
+    check();
 
     try {
       await execute(ssh, ctlArgs(alias, 'forward', ['-L', forwardSpec(localPort, remotePort)]), {
@@ -503,14 +523,19 @@ export function createLocalForwardTransport({
     }
 
     const waitFn = waitListening || defaultWaitListening;
+    let mux;
     try {
+      check();
       await waitFn(localPort);
+      check();
+      mux = await readMuxState(alias);
+      check();
+      if (!mux.alive) throw Error('控制连接已断开，请重新连接。');
     } catch (error) {
       await cancelStale(alias, localPort, remotePort);
       throw error;
     }
 
-    const mux = await readMuxState(alias);
     let wake = null;
     // Prevent macOS idle sleep while the ControlMaster tunnel lives (does not override lid sleep).
     if (platform === 'darwin' && mux.pid) {

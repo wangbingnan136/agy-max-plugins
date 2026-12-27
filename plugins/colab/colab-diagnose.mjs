@@ -210,7 +210,13 @@ export function createColabDiagnoser({
           detail: `可供 Antigravity、Codex、DioCode 或终端直接执行 ssh -p ${port} root@127.0.0.1（已记住 ${refreshed.savedKeyCount || 0} 把免密公钥）`,
           fix: listening ? '' : '点卡片上的「重置密码」或刷新页面重新接通本地转发端口。'
         });
-      } else if (!refreshed.running) {
+      } else if (refreshed.running) {
+        items.push({
+          id: 'colab-gateway', label: '本机 SSH 网关端口', status: 'warn',
+          value: `127.0.0.1:${port} 未接通`, detail: '本地转发已断开，云端机器可能仍在计费。',
+          fix: '在主机卡片上重新接通网关，或确认任务完成后释放机器。'
+        });
+      } else {
         let portErr = '';
         try { await checkPortFree(port); } catch (e) { portErr = e?.message || String(e); }
         items.push({

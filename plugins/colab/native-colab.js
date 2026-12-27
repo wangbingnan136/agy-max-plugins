@@ -509,7 +509,7 @@
               h('span', null, savedKeyCount > 0
                 ? uiText(`已自动记住 ${savedKeyCount} 把免密公钥（重开机时自动恢复到 /root/.ssh/authorized_keys）`, `${savedKeyCount} SSH public keys saved (auto-restored on every boot)`)
                 : uiText('尚未记住免密公钥（任意客户端用密码装好公钥后会自动备份）', 'No SSH public keys saved yet (auto-backed up once a client installs its key)')),
-              savedKeyCount > 0 && smallBtn(busy === 'clearKeys' ? uiText('清空中…', 'Clearing…') : uiText('清空已保存公钥', 'Clear keys'), () => void clearKeys(), 'agy-colab-clear-keys'))
+              savedKeyCount > 0 && smallBtn(busy === 'clearKeys' ? uiText('清空中…', 'Clearing…') : isRunningExisting ? uiText('关机后可清空', 'Stop to clear keys') : uiText('清空已保存公钥', 'Clear keys'), () => void clearKeys(), 'agy-colab-clear-keys', isRunningExisting))
           ),
           errMsg && h('div', { role: 'alert', className: 'agy-colab-err' }, errMsg)
         ),
@@ -741,7 +741,7 @@
 
     const loadAll = async ({ force = false } = {}) => {
       try {
-        const res = await request('colab.list', {}, 15000);
+        const res = await request('colab.list', { includePassword: true }, 15000);
         setList(res);
       } catch (err) {
         setErrMsg(err?.message || String(err));
@@ -949,7 +949,7 @@
           const isThisBusy = busyHost === item.alias || item.starting;
           const gw = item.gateway || { host: '127.0.0.1', port: item.localPort, command: `ssh -p ${item.localPort} root@127.0.0.1`, connected: false };
           const pwd = gw.password || '';
-          const showPwd = Boolean(revealedPwd[item.alias]);
+          const showPwd = Boolean(pwd && revealedPwd[item.alias] === pwd);
           const progressText = list?.progress?.host === item.alias ? (list.progress.detail || uiText('启动中…', 'Starting…')) : '';
           const driveBadge = item.driveMounted
             ? uiText('Drive 已挂载', 'Drive mounted')
@@ -986,7 +986,7 @@
                   disabled: busy,
                   onClick: () => void clearLock(item.alias)
                 }, uiText('核对解锁', 'Unlock')),
-                item.running && !item.driveMounted && h('button', { type: 'button', className: 'agy-colab-btn', 'data-testid': 'agy-colab-mount-drive', disabled: busy, onClick: () => setMountTarget(item) }, uiText('挂载 Drive', 'Mount Drive')),
+                item.running && !item.driveMounted && h('button', { type: 'button', className: 'agy-colab-btn', 'data-testid': 'agy-colab-mount-drive', disabled: busy || !gw.connected, onClick: () => setMountTarget(item) }, uiText('挂载 Drive', 'Mount Drive')),
                 h('button', { type: 'button', className: 'agy-colab-btn', disabled: busy, onClick: () => setDiagHost(item.alias) }, uiText('一键体检', 'Diagnose')),
                 h('button', { type: 'button', className: 'agy-colab-btn', disabled: busy, onClick: () => setDialogHost(item.alias) }, uiText('编辑', 'Edit')),
                 !item.running && h('button', { type: 'button', className: 'agy-colab-btn', 'data-danger': '', 'data-testid': 'agy-colab-delete', disabled: busy, onClick: () => setDeleteTarget(item) }, uiText('删除', 'Delete')),
@@ -1032,7 +1032,7 @@
                     h('code', { className: 'agy-colab-code', 'data-testid': 'agy-colab-ssh-pwd' }, pwd ? (showPwd ? pwd : '••••••••••••••') : uiText('已生效（点重置生成新密码）', 'Active (click Reset for a new one)')),
                     pwd && h('button', {
                       type: 'button', className: 'agy-colab-btn agy-colab-btn-xs', 'data-testid': 'agy-colab-toggle-pwd',
-                      onClick: () => setRevealedPwd(prev => ({ ...prev, [item.alias]: !prev[item.alias] }))
+                      onClick: () => setRevealedPwd(prev => ({ ...prev, [item.alias]: showPwd ? '' : pwd }))
                     }, showPwd ? uiText('隐藏', 'Hide') : uiText('显示', 'Show')),
                     pwd && h('button', {
                       type: 'button', className: 'agy-colab-btn agy-colab-btn-xs', 'data-testid': 'agy-colab-copy-pwd',

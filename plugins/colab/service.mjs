@@ -44,8 +44,8 @@ export async function registerModule(bus, ctx) {
     statusInflight = null;
     statusGen += 1;
   };
-  const stripEmailForSsh = (st, sshKind) => {
-    if (sshKind !== 'ssh' || !st || !Object.hasOwn(st, 'email')) return st;
+  const stripRemoteEmail = (st, remote) => {
+    if (!remote || !st || !Object.hasOwn(st, 'email')) return st;
     const { email: _ignored, ...rest } = st;
     return rest;
   };
@@ -61,7 +61,8 @@ export async function registerModule(bus, ctx) {
     if (stage !== 'done') currentProgress = payload;
     else if (currentProgress?.host === host) currentProgress = null;
     const call = `globalThis.__agyColabProgress?.(${JSON.stringify(payload)})`;
-    for (const { targetId } of ctx.hubWindows?.list() || []) {
+    for (const { targetId, sshKind, sshHost } of ctx.hubWindows?.list() || []) {
+      if (sshKind === 'ssh' || sshHost) continue;
       void ctx.hubWindows.evalIn(targetId, call, { awaitPromise: false }).catch(() => {});
     }
   };
@@ -158,13 +159,14 @@ export async function registerModule(bus, ctx) {
 
   // Pure standalone Colab RPC surface (completely decoupled from ssh-remote and Antigravity SSH windows).
   const handleRequest = async (request, rpcCtx) => {
-    if (rpcCtx.sshKind === 'ssh' && request.method !== 'colab.status' && request.method !== 'colab.list') {
+    const remote = rpcCtx.remote === true || rpcCtx.sshKind === 'ssh' || rpcCtx.sshKind === 'wsl';
+    if (remote && request.method !== 'colab.status' && request.method !== 'colab.list') {
       throw Error('只能在本机窗口管理 Colab');
     }
     if (request.method === 'colab.status') {
-      const includeEmail = rpcCtx.sshKind !== 'ssh' && request.includeEmail !== false;
+      const includeEmail = !remote && request.includeEmail !== false;
       const st = await refreshColabUsage({ includeEmail, force: request.force === true });
-      return stripEmailForSsh(st, rpcCtx.sshKind);
+      return stripRemoteEmail(st, remote);
     }
     if (request.method === 'colab.logout') {
       if (startingHosts.size) throw Error('请等待开机结束后再切换账号。');
@@ -178,12 +180,14 @@ export async function registerModule(bus, ctx) {
       return colab.driveInfo({ probeQuota: request.probeQuota !== false });
     }
     if (request.method === 'colab.list') {
+      // Never send local gateway credentials or progress to an SSH renderer.
+      if (remote) return { ok: true, supported: false, hosts: [], progress: null, usage: null };
       return {
         ok: true,
         supported: colab.supported,
-        usage: rpcCtx.sshKind === 'ssh' && colabUsage ? { balance: colabUsage.balance, ratePerHour: colabUsage.ratePerHour } : colabUsage,
+        usage: colabUsage,
         progress: currentProgress,
-        hosts: colab.describe().map(item => ({
+        hosts: colab.describe({ includePassword: request.includePassword === true }).map(item => ({
           ...item,
           host: item.alias,
           starting: startingHosts.has(item.alias)
@@ -354,8 +358,8 @@ export async function uninstallModule(ctx, { purgeData } = {}) {
   };
   const colab = readIndex('colab-hosts.json', value => Array.isArray(value?.hosts)
     && value.hosts.every(item => typeof item?.alias === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(item.alias)), { hosts: [] });
-  const sessions = readIndex('colab-sessions.json', object, {});
-  const active = Object.values(sessions).some(Boolean) || keep.has('colab-sessions.json') || colab.hosts.some(item => item.allocationPending);
+  const sessions = readIndex('colab-sessions.json', value => object(value) && Object.values(value).every(s => typeof s?.endpoint === 'string' && s.endpoint.trim()), {});
+  const active = keep.has('colab-hosts.json') || Object.values(sessions).some(Boolean) || keep.has('colab-sessions.json') || colab.hosts.some(item => item.allocationPending);
   try { unlinkSync(join(ctx.dataDir, 'colab-proxy.url')); } catch {}
   if (active) {
     for (const name of ['colab-hosts.json', 'colab-sessions.json', 'colab-ssh.log', 'colab-host-keys', 'colab-authorized-keys']) keep.add(name);

@@ -31,6 +31,8 @@ def has_gateway_ssh_clients(port):
     for tcp_file in ('/proc/net/tcp', '/proc/net/tcp6'):
         p = Path(tcp_file)
         if not p.is_file():
+            if tcp_file == '/proc/net/tcp':
+                return True
             continue
         try:
             for line in p.read_text().splitlines()[1:]:
@@ -42,7 +44,7 @@ def has_gateway_ssh_clients(port):
                 if local_port == target_hex and state == '01':
                     return True
         except OSError:
-            continue
+            return True  # Unknown connection state must block an automatic shutdown.
     return False
 
 mode = sys.argv[1]

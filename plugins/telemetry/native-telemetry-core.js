@@ -6,6 +6,7 @@
 
   let cacheKeepAliveEnabled=false,imageCompactEnabled=false;
   let keepAliveInFlightCid='';
+  const KEEP_ALIVE_PROMPT='Reply OK only. Do not call any tools.';
   const CACHE_KEEP_ALIVE_HINT='Cache Keep-Alive Hint: When delegating a subagent task expected to run longer than 3.5 minutes, call schedule(DurationSeconds: 210, TimerCondition: "any") alongside it so the prompt cache stays warm (cancels at zero cost if the subagent replies earlier).';
 
   function hasPendingUserSteerForCascade(cascadeId=''){
@@ -55,6 +56,7 @@
   }
   async function resolvePrePingState(cascadeId,svc){
     let lastStepIndex=-1,isCompactedTail=false,tailInFlight=false,genCount=0,lastUserConfig=null,lastUserAgentSpec=null;
+    let userCount=0,lastUserIndex=-1,lastUserText='';
     const execNow=kit.executionState(cascadeId);
     if(typeof svc?.getCascadeTrajectory==='function'){
       try{
@@ -63,12 +65,18 @@
         const gens=Array.isArray(data?.trajectory?.generatorMetadata)?data.trajectory.generatorMetadata:[];
         genCount=gens.length;
         if(steps.length){
-          const indices=steps.map((s,idx)=>typeof HU==='function'?Number(HU(s?.metadata)):(Number.isInteger(s?.metadata?.index)?s.metadata.index:idx)).filter(Number.isInteger);
-          if(indices.length)lastStepIndex=Math.max(...indices);
+          const indices=steps.map((s,idx)=>{
+            const nativeIndex=typeof HU==='function'?Number(HU(s?.metadata)):s?.metadata?.sourceTrajectoryStepInfo?.stepIndex;
+            return Number.isInteger(nativeIndex)?nativeIndex:(Number.isInteger(s?.metadata?.index)?s.metadata.index:idx);
+          });
+          lastStepIndex=Math.max(...indices);
+          userCount=steps.filter(s=>s?.step?.case==='userInput').length;
           for(let i=steps.length-1;i>=0;i--){
             const step=steps[i]?.step;
             if(step?.case!=='userInput')continue;
             const val=step.value||{};
+            lastUserIndex=indices[i]??-1;
+            lastUserText=kit.extractItemsPlainText(val.items)||String(val.userResponse||'').trim();
             lastUserConfig=val.userConfig||val.lastUserConfig||null;
             lastUserAgentSpec=val.userAgentSpec||null;
             break;
@@ -92,7 +100,7 @@
     if(lastStepIndex<0){
       if(Number.isInteger(execNow?.lastStepIndex))lastStepIndex=execNow.lastStepIndex;
     }
-    return {lastStepIndex,isCompactedTail,tailInFlight,genCount,lastUserConfig,lastUserAgentSpec};
+    return {lastStepIndex,isCompactedTail,tailInFlight,genCount,lastUserConfig,lastUserAgentSpec,userCount,lastUserIndex,lastUserText};
   }
   async function sendKeepAlivePing(cascadeId,{pollMs=200,timeoutMs=25000}={}){
     if(!isConversationIdleForKeepAlive(cascadeId))return {ok:false,reason:'busy'};
@@ -104,14 +112,18 @@
     if(!canRevert)return {ok:false,reason:'no_revert_handler'};
     if(typeof svc?.sendUserCascadeMessage!=='function')return {ok:false,reason:'no_send'};
     const pre=await resolvePrePingState(cascadeId,svc);
-    if(!Number.isInteger(pre.lastStepIndex)||pre.lastStepIndex<0)return {ok:false,reason:'no_steps'};
+    if(!pre.userCount||!Number.isInteger(pre.lastStepIndex)||pre.lastStepIndex<0)return {ok:false,reason:'no_steps'};
     if(pre.isCompactedTail)return {ok:false,reason:'already_compacted'};
     if(pre.tailInFlight||!isConversationIdleForKeepAlive(cascadeId))return {ok:false,reason:'busy'};
+    // Never cancel or rewind a conversation after a real user turn has overtaken this ping.
+    const ownsTail=state=>!disposed && state.userCount===pre.userCount+1
+      && state.lastUserIndex>pre.lastStepIndex && state.lastUserText===KEEP_ALIVE_PROMPT
+      && !hasPendingUserSteerForCascade(cascadeId);
     keepAliveInFlightCid=cascadeId;
     kit.setLongOperation(cascadeId,true);
     const item=(typeof I==='object'&&I?.TextOrScopeItemSchema&&typeof Wb==='function')
-      ?Wb(I.TextOrScopeItemSchema,{chunk:{case:'text',value:'Reply OK only. Do not call any tools.'}})
-      :{chunk:{case:'text',value:'Reply OK only. Do not call any tools.'}};
+      ?Wb(I.TextOrScopeItemSchema,{chunk:{case:'text',value:KEEP_ALIVE_PROMPT}})
+      :{chunk:{case:'text',value:KEEP_ALIVE_PROMPT}};
     let inputTokens=null,cacheReadTokens=null,pingError='',revertError='',pingDispatched=false;
     const releaseInternal=kit.beginInternalRequest(cascadeId);
     try{
@@ -127,30 +139,35 @@
           cascadeId,
           items:[item]
         };
-        pingDispatched=true;
         await svc.sendUserCascadeMessage(payload);
+        pingDispatched=true;
       }finally{
         releaseInternal();
       }
       const deadline=Date.now()+Math.max(500,Number(timeoutMs)||25000);
-      let advanced=false,settled=false;
+      let settled=false;
       while(Date.now()<deadline){
         if(typeof setTimeout==='function')await new Promise(r=>setTimeout(r,Math.max(10,Number(pollMs)||200)));
         else await Promise.resolve();
         const cur=await resolvePrePingState(cascadeId,svc);
         const exec=kit.executionState(cascadeId);
-        if(cur.lastStepIndex>pre.lastStepIndex||cur.genCount>pre.genCount)advanced=true;
+        if(disposed || cur.userCount>pre.userCount && !ownsTail(cur)){
+          pingError='conversation_changed';
+          break;
+        }
         const done=!cur.tailInFlight&&(!exec||(!exec.notFullyIdle&&!exec.hasRunningSubagents&&(exec.backgroundTaskCount||0)===0&&!exec.live?.inFlightStep&&!kit.isRunningCascadeStatus(exec.status)));
-        if(advanced&&done){settled=true;break;}
+        if(ownsTail(cur)&&done){settled=true;break;}
       }
       if(!settled){
-        await svc?.cancelCascadeInvocation?.({cascadeId}).catch(()=>{});
-        pingError='timeout';
+        if(!pingError && ownsTail(await resolvePrePingState(cascadeId,svc))){
+          await svc.cancelCascadeInvocation?.({cascadeId});
+        }
+        pingError ||= 'timeout';
       }else if(typeof svc?.getCascadeTrajectory==='function'){
         try{
           const after=await svc.getCascadeTrajectory({cascadeId});
           const gens=Array.isArray(after?.trajectory?.generatorMetadata)?after.trajectory.generatorMetadata:[];
-          const lastGen=gens.at(-1);
+          const lastGen=gens.length>pre.genCount?gens.at(-1):null;
           if(lastGen){
             const usage=lastGen.metadata?.value?.usage||{};
             inputTokens=Number(usage.inputTokens??usage.promptTokens??lastGen.inputTokens)||0;
@@ -165,6 +182,7 @@
       releaseInternal();
       if(pingDispatched){
         try{
+          if(!ownsTail(await resolvePrePingState(cascadeId,svc)))throw Error('conversation_changed');
           const revertRes=typeof stepHandler?.revertToIndex==='function'
             ?await stepHandler.revertToIndex(cascadeId,pre.lastStepIndex,{conversationOnly:true})
             :await svc.revertToCascadeStep(cascadeId,pre.lastStepIndex,undefined,true);
@@ -177,7 +195,7 @@
       kit.setLongOperation(cascadeId,false);
     }
     const finalError=pingError||revertError;
-    if(finalError)return {ok:false,reason:'error',error:finalError,revertedTo:pre.lastStepIndex,timestampMs:Date.now()};
+    if(finalError)return {ok:false,reason:'error',error:finalError,...(pingDispatched&&!revertError?{revertedTo:pre.lastStepIndex}:{}),timestampMs:Date.now()};
     return {ok:true,revertedTo:pre.lastStepIndex,timestampMs:Date.now(),inputTokens,cacheReadTokens,error:''};
   }
   function resolveNestedMessageSchema(parentSchema,fieldNames){

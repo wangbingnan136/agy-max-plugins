@@ -127,6 +127,14 @@ test('colab plugin loads completely standalone (zero cross-plugin services), ser
   assert.deepEqual(listReply.reply.hosts.map(h => h.localPort), [24101, 24102]);
   assert.equal(listReply.reply.hosts[0].gateway.command, 'ssh -p 24101 root@127.0.0.1');
 
+  const remote = await bus.dispatchRpc('colab.list', { method: 'colab.list', includePassword: true }, { sshKind: 'ssh' });
+  assert.deepEqual(remote.reply.hosts, [], 'remote windows cannot enumerate local gateways or receive credentials');
+  assert.equal(remote.reply.progress, null);
+
+  const other = await bus.dispatchRpc('colab.list', { method: 'colab.list', includePassword: true }, { remote: true });
+  assert.deepEqual(other.reply.hosts, []);
+  await assert.rejects(bus.dispatchRpc('colab.resetPassword', { method: 'colab.resetPassword', host: 'gpu-a' }, { remote: true }), /本机窗口/);
+
   const delReply = await bus.dispatchRpc('colab.delete', { method: 'colab.delete', host: 'gpu-b' }, { sshKind: 'local', resolveHost: async () => '' });
   assert.equal(delReply.handled, true);
   assert.equal(delReply.reply.ok, true);
