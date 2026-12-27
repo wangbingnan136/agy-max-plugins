@@ -10,8 +10,7 @@
     let loading = false;
     let hydrated = false;
     let switchingHost = null; // '' for local, '<host>' for ssh, null when idle
-    let data = { currentHost: '', localOpen: true, localEmail: '', lastRecoveryAt: 0, tabs: [], availableHosts: [], colabUsage: null, checks: {}, hiddenCount: 0, localCpu: null };
-    const colabUi = () => globalThis.__agyModuleBus?.getService?.('colab-ui') || null;
+    let data = { currentHost: '', localOpen: true, localEmail: '', lastRecoveryAt: 0, tabs: [], availableHosts: [], checks: {}, hiddenCount: 0, localCpu: null };
 
     let popoverOpen = false;
     let addDialogOpen = false;
@@ -73,10 +72,9 @@
     const hostEnv = env;
     env = Object.create(hostEnv, { notify: { value: note => hostEnv.notify?.({ ...note, title: hideText(note.title), message: hideText(note.message) }) } });
     // Account / sign-in first: models follow the signed-in account, so it explains more than an old server.
-    // Colab hosts deliberately allow an independent Antigravity account decoupled from both local Antigravity and Colab compute accounts.
     const tabIssue = tab => {
       if (!tab.open) return '';
-      if (!tab.colab && tab.email && data.localEmail && tab.email !== data.localEmail && !tab.ignoreAccount) return 'account';
+      if (tab.email && data.localEmail && tab.email !== data.localEmail && !tab.ignoreAccount) return 'account';
       if (tab.signInError) return 'signin';
       if (tab.authChecked && !tab.email && !tab.ignoreAccount) return 'signin';
       if (upgradePlan(tab).scope !== 'none') return 'upgrade';
@@ -147,7 +145,7 @@
         .agy-ssh-icon-btn:hover, .agy-ssh-icon-btn[aria-expanded="true"] { background: color-mix(in srgb, var(--foreground) 7%, transparent); color: var(--foreground); }
         .agy-ssh-sec-search { margin: 2px 0 6px; }
         .agy-ssh-sec-search .agy-ssh-pop-input, .agy-ssh-switcher .agy-ssh-pop-input { width: 100%; height: 28px; box-sizing: border-box; font-size: 12.5px; }
-        .agy-ssh-list { display: flex; flex-direction: column; gap: 1px; max-height: 42vh; overflow-y: auto; scrollbar-width: thin; }
+        .agy-ssh-list { display: flex; flex-direction: column; gap: 1px; max-height: min(260px, 28vh); overflow-y: auto; scrollbar-width: thin; }
         .agy-ssh-row { position: relative; display: flex; align-items: flex-start; gap: 9px; width: 100%; box-sizing: border-box; padding: 6px 8px; border: 0; border-radius: 8px; background: none; color: var(--foreground); font: inherit; text-align: left; cursor: pointer; }
         .agy-ssh-row:hover, .agy-ssh-row[data-hi] { background: color-mix(in srgb, var(--foreground) 6%, transparent); }
         .agy-ssh-row[data-current="true"] { background: color-mix(in srgb, var(--foreground) 9%, transparent); }
@@ -216,7 +214,6 @@
         .agy-ssh-badge[data-kind="account"] { color: var(--error, #ef4444); background: color-mix(in srgb, var(--error, #ef4444) 14%, transparent); }
         .agy-ssh-badge[data-kind="signin"] { color: var(--primary, #2563eb); background: color-mix(in srgb, var(--primary, #2563eb) 14%, transparent); }
         .agy-ssh-badge[data-kind="signin"][data-err] { color: var(--error, #ef4444); background: color-mix(in srgb, var(--error, #ef4444) 14%, transparent); }
-        .agy-ssh-badge[data-kind="colab"] { color: #b4570a; background: color-mix(in srgb, #e8710a 14%, transparent); }
         .agy-diag-dialog { width: min(600px, 94vw); }
         .agy-diag-body { display: flex; flex-direction: column; gap: 10px; padding: 12px 20px 18px; }
         .agy-diag-banner { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 12px; font-size: 12.5px; font-weight: 500; }
@@ -236,7 +233,6 @@
         .agy-diag-detail { font-size: 11.5px; color: var(--muted-foreground); line-height: 1.45; }
         .agy-diag-fix { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; padding: 6px 9px; border-radius: 8px; background: color-mix(in srgb, var(--primary, #2563eb) 9%, transparent); font-size: 11.5px; line-height: 1.45; }
         .agy-diag-prestage { display: flex; align-items: center; gap: 6px; padding: 7px 9px; border-radius: 8px; background: color-mix(in srgb, var(--success, #16a34a) 12%, transparent); color: var(--success, #16a34a); font-size: 11.5px; font-weight: 500; }
-        .agy-ssh-colab-mark { display: inline-flex; flex: none; }
         .agy-ssh-steps { display: flex; flex-direction: column; gap: 14px; padding: 10px 18px 16px; }
         .agy-ssh-step { display: flex; gap: 10px; }
         .agy-ssh-step-num {
@@ -582,7 +578,6 @@
             lastRecoveryAt: Number(res.lastRecoveryAt) || 0,
             tabs: Array.isArray(res.tabs) ? res.tabs : [],
             availableHosts: Array.isArray(res.availableHosts) ? res.availableHosts : [],
-            colabUsage: res.colabUsage && Number.isFinite(res.colabUsage.balance) ? res.colabUsage : null,
             checks: res.checks && typeof res.checks === 'object' ? res.checks : {},
             hiddenCount: Number(res.hiddenCount) || 0,
             localCpu: Number.isFinite(res.localCpu) ? res.localCpu : null
@@ -624,8 +619,6 @@
 
     // step, bar width in percent, zh, en
     const PROGRESS_STAGES = {
-      colab: [1, 4, '开一台 Colab 机器并挂载 Google Drive', 'Starting a Colab runtime and mounting Google Drive'],
-      mount: [1, 12, '等待你在浏览器里允许 Drive 访问', 'Waiting for you to allow Drive access in the browser'],
       wslInstall: [1, 18, '在 WSL 内安装 openssh-server', 'Installing openssh-server inside WSL'],
       prepare: [1, 12, '检查服务器网络和环境', 'Checking the server network and environment'],
       serverDownload: [2, 28, '下载远端服务包', 'Downloading remote server'],
@@ -665,22 +658,10 @@
       return probe.fingerprint;
     }
 
-    async function handleSwitch(targetHost, configFile = '', gpu, highMem) {
+    async function handleSwitch(targetHost, configFile = '') {
       const normTarget = String(targetHost || '').trim();
       const curHost = data.currentHost || currentSshHostFromWindow();
       if (normTarget === curHost || switchingHost !== null) return;
-      const target = [...data.availableHosts, ...data.tabs].find(item => item.host === normTarget && item.colab);
-      if (!curHost && target?.colab && colabUi()?.BootCard && !target.open && !target.colab.running && gpu === undefined) {
-        popoverOpen = false;
-        contextMenu = null;
-        managerOpen = null;
-        switcherRect = null;
-        card = { host: normTarget, kind: 'boot', configFile: configFile || target.configFile, gpu: target.colab.gpu,
-          highMem: Boolean(target.colab.highMem), rcloneRemote: target.colab.rcloneRemote || '', driveFolder: target.colab.driveFolder || '',
-          rect: anchorRect(normTarget) };
-        emit();
-        return;
-      }
       switchingHost = normTarget;
       if (failedHost === normTarget) failedHost = null;
       failedReasons.delete(normTarget);
@@ -693,21 +674,11 @@
       switcherRect = null;
       emit();
       try {
-        // First-time installs may download/upload a ~256 MB server binary (native limit is 15 min), and Colab mounts Drive first.
+        // First-time installs may download/upload a ~256 MB server binary (native limit is 15 min).
         const res = await env.request('sshTabs.switch', {
           host: normTarget,
-          configFile,
-          ...(gpu ? { gpu } : {}),
-          ...(typeof highMem === 'boolean' ? { highMem } : {})
+          configFile
         }, 960000);
-        // The runtime is up, but its Drive needs the user to allow access in the browser first.
-        if (res?.needsDriveConsent !== undefined) {
-          setProgress(normTarget, 'mount');
-          void openExternal(res.needsDriveConsent);
-          card = { host: normTarget, kind: 'drive', configFile, url: res.needsDriveConsent, rect: anchorRect(normTarget) };
-          await refreshData();
-          return;
-        }
         if (res?.needsWslSshd) {
           card = {
             host: normTarget,
@@ -727,7 +698,7 @@
         const message = err?.message || String(err);
         failedHost = normTarget;
         failedReasons.set(normTarget, message);
-        card = { host: normTarget, kind: 'error', configFile, gpu, highMem, message, rect: anchorRect(normTarget) };
+        card = { host: normTarget, kind: 'error', configFile, message, rect: anchorRect(normTarget) };
         env.notify?.({
           title: normTarget ? env.uiText(`连不上 ${hideIdentity(normTarget)}`, `Couldn't connect to ${hideIdentity(normTarget)}`) : env.uiText('连接失败', 'Connection failed'),
           message: hideText(message.split('\n')[0].replace(`连不上 ${normTarget}：`, ''), { host: normTarget }).slice(0, 160)
@@ -736,41 +707,7 @@
       } finally {
         switchingHost = null;
         // Setting up the server after its window opens ('sync', 'restart') is ended by the host, not by this request.
-        // 'mount' stays until the Drive consent finishes, which this window drives from its card.
-        if (progress?.host === normTarget && progress.stage !== 'mount' && PROGRESS_STAGES[progress.stage]?.[0] < 4) progress = null;
-        emit();
-      }
-    }
-
-    const openExternal = url => { try { win?.open?.(url, '_blank', 'noopener,noreferrer'); } catch {} };
-
-    // The user allowed Drive in the browser; release the waiting mount and continue the same connection.
-    async function continueDriveMount(host) {
-      card = null;
-      emit();
-      try {
-        const res = await env.request('colab.mountContinue', { host }, 200000);
-        if (res?.needsConsent !== undefined) {
-          void openExternal(res.needsConsent);
-          card = { host, kind: 'drive', url: res.needsConsent, rect: anchorRect(host) };
-          emit();
-          return;
-        }
-        if (res?.mounted) {
-          progress = null;
-          await handleSwitch(host);
-          return;
-        }
-        throw Error(res?.failed || env.uiText('挂载 Google Drive 没有完成', 'Mounting Google Drive did not finish'));
-      } catch (err) {
-        const message = err?.message || String(err);
-        failedHost = host;
-        failedReasons.set(host, message);
-        card = { host, kind: 'error', message, rect: anchorRect(host) };
-        env.notify?.({
-          title: env.uiText(`${hideIdentity(host)} 挂载 Drive 失败`, `Failed to mount Drive on ${hideIdentity(host)}`),
-          message: message.split('\n')[0].slice(0, 160)
-        });
+        if (progress?.host === normTarget && PROGRESS_STAGES[progress.stage]?.[0] < 4) progress = null;
         emit();
       }
     }
@@ -993,15 +930,13 @@
                   className: 'agy-ssh-tab-dot',
                   'data-state': item.open ? 'open' : failedHost === item.host ? 'failed' : 'closed'
                 }),
-                item.colab && colabUi()?.mark?.(13),
                 h('span', { style: { fontWeight: 500, flexShrink: 0, maxWidth: '62%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: hideIdentity(item.host) }, hideIdentity(item.host)),
                 item.detail && h('span', { style: { minWidth: 0, color: 'var(--muted-foreground)', fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: hideText(item.detail, item) }, hideText(item.detail, item))
               ),
               h('span', { className: 'agy-ssh-chip', 'data-open': item.open ? '' : undefined },
                 item.open ? uiText('已打开', 'Open')
-                  : item.colab ? (item.colab.running ? uiText('运行中', 'Running') : uiText('未开机', 'Stopped'))
-                    : item.wsl ? (item.wsl.running ? uiText('WSL 运行中', 'WSL Running') : 'WSL')
-                      : (item.source === 'recent' ? uiText('最近', 'Recent') : uiText('配置文件', 'Config'))
+                  : item.wsl ? (item.wsl.running ? uiText('WSL 运行中', 'WSL Running') : 'WSL')
+                    : (item.source === 'recent' ? uiText('最近', 'Recent') : uiText('配置文件', 'Config'))
               )
             ))
           ),
@@ -1013,42 +948,17 @@
     }
 
     // The add-server form. A password is used once to install Max's key and is never stored; the remote side is always Antigravity's own service.
-    function AddServerDialog({ onClose, initial = null }) {
+    function AddServerDialog({ onClose }) {
       const uiText = env.uiText;
-      const [kind, setKind] = R.useState(initial?.kind === 'colab' ? 'colab' : 'ssh'); // 'ssh' | 'colab'
       const [form, setForm] = R.useState({ host: '', port: '22', user: 'root', name: '', auth: 'password', password: '', keyPath: '', jump: '' });
       const [busy, setBusy] = R.useState(''); // '' | 'save' | 'connect'
       const [errMsg, setErrMsg] = R.useState('');
       const set = patch => { setForm(prev => ({ ...prev, ...patch })); setErrMsg(''); };
-
       const knownHosts = R.useMemo(() => {
         const known = new Map(data.availableHosts.map(item => [item.host, item]));
         for (const item of data.tabs) if (!known.has(item.host)) known.set(item.host, item);
         return [...known.values()];
       }, [data]);
-
-      const colab = colabUi();
-      const kindSeg = !initial?.host && colab?.Dialog && env.isMac && !(data.currentHost || currentSshHostFromWindow()) && h('div', { className: 'agy-ssh-seg', role: 'radiogroup', 'aria-label': uiText('服务器类型', 'Server type') },
-        [['ssh', uiText('普通 SSH 服务器', 'SSH server')], ['colab', 'Google Colab']].map(([value, label]) => h('button', {
-          key: value,
-          type: 'button',
-          role: 'radio',
-          'aria-checked': String(kind === value),
-          'data-testid': `agy-ssh-add-kind-${value}`,
-          disabled: Boolean(busy),
-          onClick: () => setKind(value)
-        }, label)));
-      if (kind === 'colab' && colab?.Dialog) {
-        return h(colab.Dialog, {
-          env,
-          onClose,
-          kindSeg,
-          knownHosts,
-          initialHost: initial?.host || '',
-          onSaved: refreshData,
-          onConnect: (alias, configFile, gpu, highMem) => void handleSwitch(alias, configFile, gpu, highMem)
-        });
-      }
 
       // Pasting "user@host:port" or a whole ssh command into the host field fills the other fields.
       const onHostPaste = ev => {
@@ -1154,7 +1064,6 @@
             h('button', { type: 'button', className: 'agy-ssh-link-btn', style: { color: 'var(--muted-foreground)', fontSize: 16, lineHeight: 1 }, 'aria-label': uiText('关闭', 'Close'), disabled: Boolean(busy), onClick: onClose }, '×')
           ),
           h('div', { className: 'agy-ssh-dialog-body' },
-            h('div', { className: 'agy-ssh-field', 'data-wide': '' }, kindSeg),
             h('div', { className: 'agy-ssh-host-port' },
               field('agy-ssh-add-host', uiText('主机', 'Host'), input('agy-ssh-add-host', 'host', {
                 autoFocus: true,
@@ -1240,32 +1149,6 @@
             className: 'agy-ssh-ctx-item',
             onClick: () => void handleTogglePin(tab)
           }, h('span', null, tab.pinned ? uiText('取消固定', 'Unpin') : uiText('固定在列表前面', 'Pin to the top of the list'))),
-          tab.colab?.running && !colabUi() && h('button', {
-            type: 'button', className: 'agy-ssh-ctx-item', 'data-testid': 'agy-colab-legacy-stop',
-            onClick: async () => {
-              onClose();
-              if (!globalThis.confirm?.(uiText(`确认把 ${tab.host} 写回 Drive 并关机？`, `Flush Drive and stop ${tab.host}?`))) return;
-              try {
-                const res = await env.request('colab.stop', {host:tab.host}, 600000);
-                if (!res?.ok) throw Error(uiText('关机未确认', 'Shutdown not confirmed'));
-                await refreshData();
-              } catch (error) {
-                env.notify?.({title:uiText('关机未完成','Shutdown not confirmed'),message:error.message});
-              }
-            }
-          }, uiText('写回 Drive 并释放 Colab', 'Flush Drive and release Colab')),
-          tab.colab && colabUi() && h('button', {
-            type: 'button',
-            className: 'agy-ssh-ctx-item',
-            'data-testid': 'agy-colab-menu-card',
-            onClick: () => { card = { host: tab.host, kind: 'colab', rect: { left: menu.x, bottom: menu.y } }; onClose(); }
-          }, uiText('Colab 机器详情与关机…', 'Colab runtime & stop…')),
-          tab.colab && colabUi()?.Dialog && !(data.currentHost || currentSshHostFromWindow()) && h('button', {
-            type: 'button',
-            className: 'agy-ssh-ctx-item',
-            'data-testid': 'agy-colab-menu-edit',
-            onClick: () => { onClose(); addDialogOpen = { kind: 'colab', host: tab.host }; emit(); }
-          }, uiText('编辑 Colab 配置…', 'Edit Colab settings…')),
           tab.open && h('button', {
             type: 'button',
             className: 'agy-ssh-ctx-item',
@@ -1356,7 +1239,7 @@
       const byHost = new Map();
       for (const tab of data.tabs) byHost.set(tab.host, { ...tab });
       for (const item of data.availableHosts) byHost.set(item.host, { ...item, ...byHost.get(item.host), detail: item.detail || '' });
-      const rank = row => (row.open || row.connecting || progress?.host === row.host ? 0 : row.pinned || row.colab?.running ? 1 : 2);
+      const rank = row => (row.open || row.connecting || progress?.host === row.host ? 0 : row.pinned ? 1 : 2);
       return [{ host: '', local: true }, ...[...byHost.values()].sort((a, b) => rank(a) - rank(b))];
     }
 
@@ -1450,7 +1333,7 @@
           : uiText('重连自愈中…', 'Reconnecting…'))];
       }
       if (failedHost === row.host) {
-        const reason = hideText((failedReasons.get(row.host) || row.colab?.lastError?.message || '').split('\n')[0].trim(), row);
+        const reason = hideText((failedReasons.get(row.host) || '').split('\n')[0].trim(), row);
         const brief = reason ? (reason.length > 26 ? `${reason.slice(0, 26)}…` : reason) : '';
         return [h('span', { key: 's', title: reason || undefined }, brief
           ? uiText(`失败：${brief}`, `Failed: ${brief}`)
@@ -1458,13 +1341,6 @@
       }
       const job = skillSyncJobs.get(row.host);
       if (job) return [h('span', { key: 's' }, `Skill ${describeSkillSync(job, uiText).shortLabel}`)];
-      if (row.colab?.uncertain) return [h('span', { key: 's' }, uiText('Colab 状态待核对', 'Check Colab status'))];
-      if (row.colab && !row.open && !row.colab.running) {
-        return [h('span', { key: 's' }, uiText(
-          `Colab ${row.colab.gpu || ''}${row.colab.highMem ? ' 大内存' : ''} 未连接`,
-          `Colab ${row.colab.gpu || ''}${row.colab.highMem ? ' High-RAM' : ''} not connected`
-        ))];
-      }
       const check = data.checks[row.host];
       if (check?.status === 'online') {
         const out = [];
@@ -1516,21 +1392,13 @@
         onContextMenu: row.local ? undefined : ev => { ev.preventDefault(); ev.stopPropagation(); openMenu(ev.clientX, ev.clientY); }
       },
         h('span', { className: 'agy-ssh-row-ico' },
-          row.colab && colabUi()?.mark ? colabUi().mark(13) : svg(row.local ? ICON.monitor : ICON.servers, 13, 2),
+          svg(row.local ? ICON.monitor : ICON.servers, 13, 2),
           busy ? h('span', { className: 'agy-ssh-tab-spinner' }) : h('span', { className: 'agy-ssh-tab-dot', 'data-state': row.local || row.open ? 'open' : failed ? 'failed' : 'closed' })),
         h('span', { className: 'agy-ssh-row-txt' },
           h('span', { className: 'agy-ssh-row-name' },
             h('span', null, row.local ? uiText('本机', 'Local') : hideIdentity(row.host)),
             row.pinned && h('span', { className: 'agy-ssh-tab-pin', title: uiText('已固定', 'Pinned') }, svg(ICON.pin, 11, 2)),
-            !row.local && !inSwitcher && issueBadge(row),
-            !inSwitcher && row.colab && row.open && data.colabUsage && colabUi() && h('button', {
-              type: 'button',
-              className: 'agy-ssh-badge',
-              'data-kind': 'colab',
-              'data-testid': 'agy-colab-tab-badge',
-              title: uiText('Colab 剩余额度，点开看详情或关机', 'Colab compute units left; click for details or stop'),
-              onClick: ev => openCard(ev, row.host, 'colab')
-            }, `${colabUi().formatCu(data.colabUsage.balance)} CU`)),
+            !row.local && !inSwitcher && issueBadge(row)),
           h('span', { className: 'agy-ssh-row-sub', 'data-error': failed ? '' : undefined }, rowSub(row)),
           shown && h('span', { className: 'agy-ssh-row-prog', style: { display: 'block' } }, h('i', { style: { width: `${PROGRESS_STAGES[shown.stage][1]}%` } }))),
         h('span', { className: 'agy-ssh-row-side' },
@@ -1748,7 +1616,6 @@
           }),
           switcherRect && h(Switcher, { rect: switcherRect, onClose: () => { switcherRect = null; emit(); } }),
           addDialogOpen && h(AddServerDialog, {
-            initial: typeof addDialogOpen === 'object' ? addDialogOpen : null,
             onClose: () => { addDialogOpen = false; emit(); }
           }),
           contextMenu && h(TabContextMenu, {
@@ -1815,17 +1682,8 @@
           .finally(() => { if (!cancelled) setCheckingVersion(false); });
         return () => { cancelled = true; };
       }, [info.kind, info.host, tab.open, canAct]);
-      const colab = colabUi();
-      if (info.kind === 'boot') {
-        if (!colab?.BootCard) return null;
-        return h(colab.BootCard, {
-          env, info, popoverPosition, onClose: close,
-          onStart: (host, cfg, gpu, highMem) => void handleSwitch(host, cfg, gpu, highMem)
-        });
-      }
       if (info.kind === 'error') {
         const [summary, ...detail] = String(info.message || '').split('\n');
-        const colabRow = [...data.availableHosts, ...data.tabs].find(item => item.host === info.host && item.colab);
         const title = hideText(info.title, info) || (info.host
           ? uiText(`连不上 ${hideIdentity(info.host)}`, `Couldn't connect to ${hideIdentity(info.host)}`)
           : uiText('没能切换到本机窗口', 'Couldn\'t switch to the local window'));
@@ -1859,22 +1717,6 @@
                   emit();
                 }
               }, uiText('一键体检', 'Diagnose')),
-              colab?.ErrorActions && h(colab.ErrorActions, {
-                env, info, colabRow, curHost, working, setWorking, setError,
-                onClose: close, onRefresh: refreshData,
-                onOpenBoot: () => {
-                  card = {
-                    host: info.host,
-                    kind: 'boot',
-                    configFile: info.configFile || colabRow?.configFile || '',
-                    gpu: info.gpu || colabRow?.colab?.gpu,
-                    highMem: typeof info.highMem === 'boolean' ? info.highMem : Boolean(colabRow?.colab?.highMem),
-                    rect: info.rect || anchorRect(info.host)
-                  };
-                  emit();
-                },
-
-              }),
               h('button', {
                 type: 'button',
                 className: 'agy-ssh-pop-btn',
@@ -1883,30 +1725,12 @@
                 onClick: () => {
                   close();
                   if (typeof info.onRetry === 'function') void info.onRetry();
-                  else void handleSwitch(info.host, info.configFile || '', info.gpu, info.highMem);
+                  else void handleSwitch(info.host, info.configFile || '');
                 }
               }, uiText('重试', 'Retry'))
             )
           )
         );
-      }
-      if (info.kind === 'drive') {
-        if (!colab?.DriveCard) return null;
-        return h(colab.DriveCard, {
-          env, info, popoverPosition,
-          onClose: () => { if (progress?.host === info.host && progress.stage === 'mount') progress = null; close(); },
-          onContinue: host => void continueDriveMount(host)
-        });
-      }
-      if (info.kind === 'colab') {
-        if (!colab?.DetailCard) return null;
-        const runtime = tab.colab || data.availableHosts.find(item => item.host === info.host)?.colab || {};
-        return h(colab.DetailCard, {
-          env, info, runtime, usage: data.colabUsage, canAct, popoverPosition,
-          onClose: close,
-          onSwitch: host => void handleSwitch(host, tab.configFile),
-          onAfterStop: refreshData
-        });
       }
       if (info.kind === 'wslSshd') {
         const distro = info.distro || info.host;
@@ -2429,7 +2253,6 @@
 
       R.useEffect(() => { void runDiagnose(); }, [host]);
 
-      const providerAction = colabUi()?.diagnoseAction || null;
       const runFix = async kind => {
         setBusyAction(kind);
         setErrMsg('');
@@ -2438,9 +2261,6 @@
             await env.request('sshServers.repairTunnel', { host }, 25000);
           } else if (kind === 'recover') {
             await env.request('sshTabs.recover', { host, reason: 'diagnose', force: true }, 25000);
-          } else if (providerAction && kind === providerAction.id) {
-            await providerAction.run(env.request, host);
-            await refreshData();
           }
           await runDiagnose();
         } catch (err) {
@@ -2501,13 +2321,6 @@
               disabled: loadingDiag || Boolean(busyAction),
               onClick: () => void runFix('repairTunnel')
             }, busyAction === 'repairTunnel' ? uiText('重建中…', 'Rebuilding…') : uiText('重建 37845 隧道', 'Rebuild 37845 tunnel')),
-            providerAction && report?.actions?.includes(providerAction.id) && h('button', {
-              type: 'button',
-              className: 'agy-ssh-btn-ghost',
-              'data-testid': providerAction.testId,
-              disabled: loadingDiag || Boolean(busyAction),
-              onClick: () => void runFix(providerAction.id)
-            }, busyAction === providerAction.id ? providerAction.busyLabel(uiText) : providerAction.label(uiText)),
             report?.actions?.includes('recover') && h('button', {
               type: 'button',
               className: 'agy-ssh-btn-ghost',
@@ -2772,8 +2585,8 @@
           )
         ),
         h('div', { className: 'agy-srv-note' }, uiText(
-          '「检测」只读：一次 SSH 看在线状态、GPU、内存、磁盘和最近 5 个 Antigravity 对话，不改服务器上的东西。Colab、使用代理或配置来源不明的服务器只支持单独检测，以免自动开机计费。隐藏只影响 Max 的列表。',
-          '"Check" is read-only: one SSH call for status, GPUs, memory, disks and the latest 5 Antigravity conversations. Check Colab, proxied servers and unknown configurations individually to avoid starting paid machines. Hiding only affects Max\'s lists.')),
+          '「检测」只读：一次 SSH 看在线状态、GPU、内存、磁盘和最近 5 个 Antigravity 对话，不改服务器上的东西。使用代理或配置来源不明的服务器只支持单独检测。隐藏只影响 Max 的列表。',
+          '"Check" is read-only: one SSH call for status, GPUs, memory, disks and the latest 5 Antigravity conversations. Proxied servers and unknown configurations are checked individually. Hiding only affects Max\'s lists.')),
         shown.length ? h('div', { className: 'agy-srv-list' }, shown.map(renderRow)) : h('div', { className: 'agy-srv-note' }, showHidden ? uiText('没有隐藏的服务器。', 'No hidden servers.') : uiText('没有匹配的服务器。', 'No matching servers.'))
       );
     }
@@ -3023,7 +2836,6 @@
       kind: () => (globalThis.sshRemote?.kind === 'ssh' ? 'ssh' : 'local'),
       host: () => String(globalThis.sshRemote?.host || '')
     });
-    bus.registerService('ssh-remote', 'ssh-sidebar', { isActive: () => Boolean(sshProjects?.isEnabled?.()) });
     let sshProjects = null;
     let pasteAbort = null;
     let pasteInstalled = false;

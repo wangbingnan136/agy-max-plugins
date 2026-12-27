@@ -262,7 +262,7 @@ test('prefixLock freezes Turn-1 plannerConfig and moves dynamic /goal + mid-sess
       if (p.items?.[0]?.chunk?.value === 'Reply OK only. Do not call any tools.') {
         trajSteps = [
           ...trajSteps,
-          { metadata: { index: 2 }, step: { case: 'userInput' } },
+          { metadata: { index: 2 }, step: { case: 'userInput', value: { items: p.items } } },
           { metadata: { index: 3 }, step: { case: 'plannerResponse' } }
         ];
         // Shape captured from the live client's getCascadeTrajectory (usage counts are BigInt).
@@ -426,21 +426,17 @@ test('prefixLock freezes Turn-1 plannerConfig and moves dynamic /goal + mid-sess
   context.__agyNativeBindings.commonSchemas.ContextScopeItemSchema = savedCsi;
   context.__agyNativeBindings.commonSchemas.SlashCommandScopeItemSchema = savedTopSlash;
 
-  // Native chatCtx.sendMessage path is preferred when mounted on conversation context
-  let nativeSent = null;
-  chatCtx.sendMessage = async req => {
-    nativeSent = req;
-    await service.sendUserCascadeMessage({
-      metadata: { apiKey: 'test-token' },
-      cascadeId: req.cascadeId,
-      items: req.items
-    });
+  // Direct RPC path MUST be used even when chatCtx.sendMessage is mounted and tmpl has no metadata (Antigravity 2.43.1+)
+  let nativeCtxSendCalls = 0;
+  chatCtx.sendMessage = async () => {
+    nativeCtxSendCalls++;
+    throw new Error('keep-alive must never invoke chatCtx.sendMessage');
   };
-  const pingViaCtx = await adapter.sendKeepAlivePing('conv-lock', { pollMs: 10, timeoutMs: 1000 });
-  assert.equal(pingViaCtx.ok, true);
-  assert.equal(nativeSent?.cascadeId, 'conv-lock');
-  assert.equal(nativeSent?.resend, 'edit');
-  assert.equal(sentPayloads.at(-1).metadata?.apiKey, 'test-token');
+  const pingDirect = await adapter.sendKeepAlivePing('conv-lock', { pollMs: 10, timeoutMs: 1000 });
+  assert.equal(pingDirect.ok, true);
+  assert.equal(nativeCtxSendCalls, 0, 'keep-alive ping must bypass chatCtx.sendMessage to avoid optimistic UI deadlocks');
+  assert.deepEqual(sentPayloads.at(-1).cascadeConfig.plannerConfig, turn1Planner);
+  assert.equal(sentPayloads.at(-1).metadata, undefined);
 
   // Regression guards: ALL non-idle mid-execution states MUST block keep-alive and NEVER call revertToIndex!
   const prevRevertCount = reverted.length;
@@ -522,6 +518,154 @@ test('prefixLock freezes Turn-1 plannerConfig and moves dynamic /goal + mid-sess
   };
   assert.equal((await adapter.sendBackgroundCompact('conv-lock')).reason, 'busy');
   assert.equal(sentPayloads.length, sentBeforeCompactRace, 'a failed RPC must not fall back to /compact mid-turn');
+});
+
+test('sendKeepAlivePing uses trajectory userConfig on cold start, cancels on mid-stream timeout, and surfaces revert failures', async () => {
+  const sentPayloads = [];
+  const canceled = [];
+  const svcReverted = [];
+  const coldUserConfig = { plannerConfig: { requestedModel: { choice: { case: 'model', value: 1041 } } } };
+  const coldAgentSpec = { config: { case: 'builtinAgent' } };
+  const otherUserConfig = { plannerConfig: { requestedModel: { choice: { case: 'model', value: 999 } } } };
+  let trajSteps = [
+    { metadata: { index: 0 }, status: 3, step: { case: 'userInput', value: { userConfig: coldUserConfig, userAgentSpec: coldAgentSpec } } },
+    { metadata: { index: 1 }, status: 3, step: { case: 'plannerResponse' } }
+  ];
+  let genMetas = [{ metadata: { case: 'chatModel', value: { usage: { inputTokens: 100n, cacheReadTokens: 50000n } } }, error: '' }];
+  let pingMode = 'ok';
+  let revertMode = 'ok';
+  const service = {
+    forkConversation() {},
+    async getCascadeTrajectory() {
+      return { trajectory: { steps: trajSteps, generatorMetadata: genMetas } };
+    },
+    async sendUserCascadeMessage(p) {
+      sentPayloads.push(structuredClone(p));
+      if (p.items?.[0]?.chunk?.value === 'Reply OK only. Do not call any tools.') {
+        if (pingMode === 'rejected') throw Error('send rejected');
+        if (pingMode === 'timeout_after_advance') {
+          trajSteps = [
+            ...trajSteps,
+            { metadata: { index: 2 }, status: 3, step: { case: 'userInput', value: { items: p.items } } },
+            { metadata: { index: 3 }, status: 8, step: { case: 'plannerResponse' } }
+          ];
+        } else {
+          trajSteps = [
+            ...trajSteps,
+            { metadata: { index: 2 }, status: 3, step: { case: 'userInput', value: { items: p.items } } },
+            { metadata: { index: 3 }, status: 3, step: { case: 'plannerResponse' } }
+          ];
+          if (pingMode === 'user_interleaved') {
+            trajSteps.push({ metadata: { index: 4 }, status: 3, step: { case: 'userInput', value: { items: [{chunk: {case:'text', value:'my next question'}}] } } },
+              { metadata: { index: 5 }, status: 3, step: { case: 'plannerResponse' } });
+          }
+          genMetas = [...genMetas, { metadata: { case: 'chatModel', value: { usage: { inputTokens: 1200n, cacheReadTokens: 91000n } } }, error: '' }];
+        }
+      }
+      return p;
+    },
+    async cancelCascadeInvocation(req) {
+      canceled.push(structuredClone(req));
+    },
+    async revertToCascadeStep(cid, idx, overrideCfg, conversationOnly) {
+      svcReverted.push({ cid, idx, overrideCfg, conversationOnly });
+      if (revertMode === 'throw') throw new Error('revert_boom');
+      if (revertMode === 'sent_as_prompt') return { sentAsPrompt: true };
+      trajSteps = trajSteps.slice(0, idx + 1);
+      return { sentAsPrompt: false };
+    }
+  };
+  let ctxSendCalls = 0;
+  const chatCtx = {
+    cascadeContext: { state: { conversationId: 'conv-other' } },
+    sendMessage: async () => { ctxSendCalls++; }
+  };
+  const element = {
+    '__reactFiber$fixture': {
+      tag: 10, type: {}, memoizedProps: { value: chatCtx },
+      return: { tag: 10, type: {}, memoizedProps: { value: service }, return: null }
+    }
+  };
+  const context = vm.createContext({
+    setTimeout,
+    clearTimeout,
+    document: { querySelector: () => element, querySelectorAll: () => [element] },
+    __agyNativeBindings: { names: { resolve: 'sjc', segment: 'Yyc', menu: 'lHc' }, commonSchemas: { TextOrScopeItemSchema: {} } },
+    HU: m => m.index,
+    I: { CascadeConfigSchema: {}, TextOrScopeItemSchema: {} },
+    tc: (_, v) => structuredClone(v || {}),
+    Wb: (_, v) => v
+  });
+  vm.runInContext(readFileSync(coreUrl('lib/native-client.js'), 'utf8'), context);
+  vm.runInContext(readFileSync(new URL('../plugins/telemetry/native-telemetry-core.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+  adapter.ensureRequestHook();
+
+  // Populate latestRequestTemplate from a different conversation (with metadata + different model)
+  await service.sendUserCascadeMessage({
+    cascadeId: 'conv-other',
+    metadata: { apiKey: 'legacy-key' },
+    cascadeConfig: otherUserConfig,
+    items: [{ chunk: { case: 'text', value: 'other session message' } }]
+  });
+
+  // 1. Cold-start background session without chatCtx: canKeepAliveBackground works via svc.revertToCascadeStep,
+  // sends own userConfig + userAgentSpec (never borrowing conv-other's model), and reverts via svc RPC
+  assert.equal(adapter.canKeepAliveBackground('conv-cold'), true);
+  const coldRes = await adapter.sendKeepAlivePing('conv-cold', { pollMs: 10, timeoutMs: 500 });
+  assert.equal(coldRes.ok, true);
+  assert.equal(coldRes.cacheReadTokens, 91000);
+  assert.equal(ctxSendCalls, 0);
+  assert.deepEqual(sentPayloads.at(-1).cascadeConfig, coldUserConfig);
+  assert.deepEqual(sentPayloads.at(-1).customAgentSpec, coldAgentSpec);
+  assert.equal(sentPayloads.at(-1).metadata?.apiKey, 'legacy-key');
+  assert.deepEqual(svcReverted.at(-1), { cid: 'conv-cold', idx: 1, overrideCfg: undefined, conversationOnly: true });
+
+  // 2. Timeout after advanced=true (step appended, still GENERATING) MUST cancel invocation, revert, and report timeout
+  pingMode = 'timeout_after_advance';
+  const timeoutRes = await adapter.sendKeepAlivePing('conv-cold', { pollMs: 10, timeoutMs: 500 });
+  assert.equal(timeoutRes.ok, false);
+  assert.equal(timeoutRes.reason, 'error');
+  assert.equal(timeoutRes.error, 'timeout');
+  assert.deepEqual(canceled, [{ cascadeId: 'conv-cold' }]);
+  assert.equal(trajSteps.length, 2, 'must revert even after mid-stream timeout');
+
+  // 3. Revert returning { sentAsPrompt: true } MUST fail instead of claiming ok
+  pingMode = 'ok';
+  revertMode = 'sent_as_prompt';
+  const promptRevertRes = await adapter.sendKeepAlivePing('conv-cold', { pollMs: 10, timeoutMs: 500 });
+  assert.equal(promptRevertRes.ok, false);
+  assert.equal(promptRevertRes.reason, 'error');
+  assert.equal(promptRevertRes.error, 'revert_sent_as_prompt');
+  trajSteps = trajSteps.slice(0, 2);
+
+  // 4. Revert throwing MUST surface the error instead of swallowing it
+  revertMode = 'throw';
+  const throwRevertRes = await adapter.sendKeepAlivePing('conv-cold', { pollMs: 10, timeoutMs: 500 });
+  assert.equal(throwRevertRes.ok, false);
+  assert.equal(throwRevertRes.reason, 'error');
+  assert.equal(throwRevertRes.error, 'revert_boom');
+  trajSteps = trajSteps.slice(0, 2);
+
+  revertMode = 'ok';
+  const countBefore = svcReverted.length;
+  for (pingMode of ['rejected', 'user_interleaved']) {
+    const res = await adapter.sendKeepAlivePing('conv-cold', { pollMs: 10, timeoutMs: 500 });
+    assert.equal(res.ok, false);
+    assert.equal(svcReverted.length, countBefore, 'must not undo a user turn after a rejected or interleaved ping');
+    assert.equal(canceled.length, 1, 'must not cancel an unrelated user invocation');
+  }
+  assert.equal(trajSteps.length, 6);
+
+  // 5. Missing svc.sendUserCascadeMessage disables keep-alive even when chatCtx.sendMessage exists
+  const savedSend = service.sendUserCascadeMessage;
+  delete service.sendUserCascadeMessage;
+  assert.equal(adapter.canKeepAliveBackground('conv-other'), false);
+  const noSendRes = await adapter.sendKeepAlivePing('conv-other', { pollMs: 10, timeoutMs: 500 });
+  assert.equal(noSendRes.ok, false);
+  assert.equal(noSendRes.reason, 'no_send');
+  assert.equal(ctxSendCalls, 0);
+  service.sendUserCascadeMessage = savedSend;
 });
 
 test('normalizeSettings and readTranscriptLatestTokens validate configurable thresholds and post-compact transcripts', () => {

@@ -6,6 +6,7 @@
 
   let cacheKeepAliveEnabled=false,imageCompactEnabled=false;
   let keepAliveInFlightCid='';
+  const KEEP_ALIVE_PROMPT='Reply OK only. Do not call any tools.';
   const CACHE_KEEP_ALIVE_HINT='Cache Keep-Alive Hint: When delegating a subagent task expected to run longer than 3.5 minutes, call schedule(DurationSeconds: 210, TimerCondition: "any") alongside it so the prompt cache stays warm (cancels at zero cost if the subagent replies earlier).';
 
   function hasPendingUserSteerForCascade(cascadeId=''){
@@ -54,7 +55,8 @@
     return true;
   }
   async function resolvePrePingState(cascadeId,svc){
-    let lastStepIndex=-1,isCompactedTail=false,tailInFlight=false,genCount=0;
+    let lastStepIndex=-1,isCompactedTail=false,tailInFlight=false,genCount=0,lastUserConfig=null,lastUserAgentSpec=null;
+    let userCount=0,lastUserIndex=-1,lastUserText='';
     const execNow=kit.executionState(cascadeId);
     if(typeof svc?.getCascadeTrajectory==='function'){
       try{
@@ -63,8 +65,22 @@
         const gens=Array.isArray(data?.trajectory?.generatorMetadata)?data.trajectory.generatorMetadata:[];
         genCount=gens.length;
         if(steps.length){
-          const indices=steps.map((s,idx)=>typeof HU==='function'?Number(HU(s?.metadata)):(Number.isInteger(s?.metadata?.index)?s.metadata.index:idx)).filter(Number.isInteger);
-          if(indices.length)lastStepIndex=Math.max(...indices);
+          const indices=steps.map((s,idx)=>{
+            const nativeIndex=typeof HU==='function'?Number(HU(s?.metadata)):s?.metadata?.sourceTrajectoryStepInfo?.stepIndex;
+            return Number.isInteger(nativeIndex)?nativeIndex:(Number.isInteger(s?.metadata?.index)?s.metadata.index:idx);
+          });
+          lastStepIndex=Math.max(...indices);
+          userCount=steps.filter(s=>s?.step?.case==='userInput').length;
+          for(let i=steps.length-1;i>=0;i--){
+            const step=steps[i]?.step;
+            if(step?.case!=='userInput')continue;
+            const val=step.value||{};
+            lastUserIndex=indices[i]??-1;
+            lastUserText=kit.extractItemsPlainText(val.items)||String(val.userResponse||'').trim();
+            lastUserConfig=val.userConfig||val.lastUserConfig||null;
+            lastUserAgentSpec=val.userAgentSpec||null;
+            break;
+          }
           const tail=steps.at(-1);
           const tailCase=String(tail?.step?.case||'');
           if(/checkpoint|compaction/i.test(tailCase))isCompactedTail=true;
@@ -84,7 +100,7 @@
     if(lastStepIndex<0){
       if(Number.isInteger(execNow?.lastStepIndex))lastStepIndex=execNow.lastStepIndex;
     }
-    return {lastStepIndex,isCompactedTail,tailInFlight,genCount};
+    return {lastStepIndex,isCompactedTail,tailInFlight,genCount,lastUserConfig,lastUserAgentSpec,userCount,lastUserIndex,lastUserText};
   }
   async function sendKeepAlivePing(cascadeId,{pollMs=200,timeoutMs=25000}={}){
     if(!isConversationIdleForKeepAlive(cascadeId))return {ok:false,reason:'busy'};
@@ -92,51 +108,66 @@
     try{svc=adapter.service();}catch{}
     const chatCtx=kit.findChatContextForCascade(cascadeId);
     const stepHandler=chatCtx?.stepHandler;
-    if(typeof stepHandler?.revertToIndex!=='function')return {ok:false,reason:'no_revert_handler'};
-    if(typeof chatCtx?.sendMessage!=='function'&&typeof svc?.sendUserCascadeMessage!=='function')return {ok:false,reason:'no_send'};
+    const canRevert=typeof stepHandler?.revertToIndex==='function'||typeof svc?.revertToCascadeStep==='function';
+    if(!canRevert)return {ok:false,reason:'no_revert_handler'};
+    if(typeof svc?.sendUserCascadeMessage!=='function')return {ok:false,reason:'no_send'};
     const pre=await resolvePrePingState(cascadeId,svc);
-    if(!Number.isInteger(pre.lastStepIndex)||pre.lastStepIndex<0)return {ok:false,reason:'no_steps'};
+    if(!pre.userCount||!Number.isInteger(pre.lastStepIndex)||pre.lastStepIndex<0)return {ok:false,reason:'no_steps'};
     if(pre.isCompactedTail)return {ok:false,reason:'already_compacted'};
     if(pre.tailInFlight||!isConversationIdleForKeepAlive(cascadeId))return {ok:false,reason:'busy'};
+    // Never cancel or rewind a conversation after a real user turn has overtaken this ping.
+    const ownsTail=state=>!disposed && state.userCount===pre.userCount+1
+      && state.lastUserIndex>pre.lastStepIndex && state.lastUserText===KEEP_ALIVE_PROMPT
+      && !hasPendingUserSteerForCascade(cascadeId);
     keepAliveInFlightCid=cascadeId;
     kit.setLongOperation(cascadeId,true);
     const item=(typeof I==='object'&&I?.TextOrScopeItemSchema&&typeof Wb==='function')
-      ?Wb(I.TextOrScopeItemSchema,{chunk:{case:'text',value:'Reply OK only. Do not call any tools.'}})
-      :{chunk:{case:'text',value:'Reply OK only. Do not call any tools.'}};
-    let inputTokens=null,cacheReadTokens=null,pingError='',pingDispatched=false;
+      ?Wb(I.TextOrScopeItemSchema,{chunk:{case:'text',value:KEEP_ALIVE_PROMPT}})
+      :{chunk:{case:'text',value:KEEP_ALIVE_PROMPT}};
+    let inputTokens=null,cacheReadTokens=null,pingError='',revertError='',pingDispatched=false;
     const releaseInternal=kit.beginInternalRequest(cascadeId);
     try{
       try{
+        // Always send via direct RPC so keep-alive never inserts an optimistic UI effect that can wedge after revert.
         const tmpl=kit.lastRequestTemplate(cascadeId);
-        if(typeof svc?.sendUserCascadeMessage==='function'&&(tmpl?.metadata||typeof chatCtx?.sendMessage!=='function')){
-          pingDispatched=true;
-          await svc.sendUserCascadeMessage({...(tmpl||{}),cascadeId,items:[item]});
-        }else{
-          pingDispatched=true;
-          await chatCtx.sendMessage({type:1,cascadeId,items:[item],media:[],resend:'edit',commentOverrides:{artifactComments:[],fileDiffComments:[],fileComments:[]}});
-        }
+        const fallbackMeta=!tmpl?.metadata?kit.latestRequestTemplate?.()?.metadata:null;
+        const payload={
+          ...(tmpl||{}),
+          ...(fallbackMeta?{metadata:fallbackMeta}:{}),
+          ...(!tmpl?.cascadeConfig&&pre.lastUserConfig?{cascadeConfig:pre.lastUserConfig}:{}),
+          ...(!tmpl?.customAgentSpec&&pre.lastUserAgentSpec?{customAgentSpec:pre.lastUserAgentSpec}:{}),
+          cascadeId,
+          items:[item]
+        };
+        await svc.sendUserCascadeMessage(payload);
+        pingDispatched=true;
       }finally{
         releaseInternal();
       }
       const deadline=Date.now()+Math.max(500,Number(timeoutMs)||25000);
-      let advanced=false;
+      let settled=false;
       while(Date.now()<deadline){
         if(typeof setTimeout==='function')await new Promise(r=>setTimeout(r,Math.max(10,Number(pollMs)||200)));
         else await Promise.resolve();
         const cur=await resolvePrePingState(cascadeId,svc);
         const exec=kit.executionState(cascadeId);
-        if(cur.lastStepIndex>pre.lastStepIndex||cur.genCount>pre.genCount)advanced=true;
-        const settled=!cur.tailInFlight&&(!exec||(!exec.notFullyIdle&&!exec.hasRunningSubagents&&(exec.backgroundTaskCount||0)===0&&!exec.live?.inFlightStep&&!kit.isRunningCascadeStatus(exec.status)));
-        if(advanced&&settled)break;
+        if(disposed || cur.userCount>pre.userCount && !ownsTail(cur)){
+          pingError='conversation_changed';
+          break;
+        }
+        const done=!cur.tailInFlight&&(!exec||(!exec.notFullyIdle&&!exec.hasRunningSubagents&&(exec.backgroundTaskCount||0)===0&&!exec.live?.inFlightStep&&!kit.isRunningCascadeStatus(exec.status)));
+        if(ownsTail(cur)&&done){settled=true;break;}
       }
-      if(!advanced){
-        await svc?.cancelCascadeInvocation?.({cascadeId}).catch(()=>{});
-      }
-      if(typeof svc?.getCascadeTrajectory==='function'){
+      if(!settled){
+        if(!pingError && ownsTail(await resolvePrePingState(cascadeId,svc))){
+          await svc.cancelCascadeInvocation?.({cascadeId});
+        }
+        pingError ||= 'timeout';
+      }else if(typeof svc?.getCascadeTrajectory==='function'){
         try{
           const after=await svc.getCascadeTrajectory({cascadeId});
           const gens=Array.isArray(after?.trajectory?.generatorMetadata)?after.trajectory.generatorMetadata:[];
-          const lastGen=gens.at(-1);
+          const lastGen=gens.length>pre.genCount?gens.at(-1):null;
           if(lastGen){
             const usage=lastGen.metadata?.value?.usage||{};
             inputTokens=Number(usage.inputTokens??usage.promptTokens??lastGen.inputTokens)||0;
@@ -150,12 +181,21 @@
     }finally{
       releaseInternal();
       if(pingDispatched){
-        try{await stepHandler.revertToIndex(cascadeId,pre.lastStepIndex,{conversationOnly:true});}catch{}
+        try{
+          if(!ownsTail(await resolvePrePingState(cascadeId,svc)))throw Error('conversation_changed');
+          const revertRes=typeof stepHandler?.revertToIndex==='function'
+            ?await stepHandler.revertToIndex(cascadeId,pre.lastStepIndex,{conversationOnly:true})
+            :await svc.revertToCascadeStep(cascadeId,pre.lastStepIndex,undefined,true);
+          if(revertRes?.sentAsPrompt)revertError='revert_sent_as_prompt';
+        }catch(err){
+          revertError=String(err?.message||err||'revert_failed');
+        }
       }
       keepAliveInFlightCid='';
       kit.setLongOperation(cascadeId,false);
     }
-    if(pingError)return {ok:false,reason:'error',error:pingError,revertedTo:pre.lastStepIndex,timestampMs:Date.now()};
+    const finalError=pingError||revertError;
+    if(finalError)return {ok:false,reason:'error',error:finalError,...(pingDispatched&&!revertError?{revertedTo:pre.lastStepIndex}:{}),timestampMs:Date.now()};
     return {ok:true,revertedTo:pre.lastStepIndex,timestampMs:Date.now(),inputTokens,cacheReadTokens,error:''};
   }
   function resolveNestedMessageSchema(parentSchema,fieldNames){
@@ -233,11 +273,12 @@
   }
   function canKeepAliveBackground(cascadeId=''){
     if(!cascadeId)return false;
-    const ctx=kit.findChatContextForCascade(cascadeId);
-    if(typeof ctx?.sendMessage==='function'&&typeof ctx?.stepHandler?.revertToIndex==='function')return true;
     let svc=null;
     try{svc=adapter.service();}catch{}
-    return typeof ctx?.stepHandler?.revertToIndex==='function'&&typeof svc?.sendUserCascadeMessage==='function';
+    if(typeof svc?.sendUserCascadeMessage!=='function')return false;
+    if(typeof svc?.revertToCascadeStep==='function')return true;
+    const ctx=kit.findChatContextForCascade(cascadeId);
+    return typeof ctx?.stepHandler?.revertToIndex==='function';
   }
   function setCacheKeepAlive(enabled){cacheKeepAliveEnabled=enabled===true;}
   function setImageCompact(enabled){imageCompactEnabled=enabled===true;}

@@ -3,6 +3,15 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const shortHash = value => createHash('sha256').update(String(value)).digest('hex').slice(0, 16);
+const KEEP_ALIVE_PROMPT = 'Reply OK only. Do not call any tools.';
+
+// Reverted keep-alive pings linger at the tail of append-only transcript.jsonl until overwritten by a new turn.
+function stripTrailingKeepAliveTurns(turns) {
+  if (!Array.isArray(turns) || !turns.length) return turns;
+  let end = turns.length;
+  while (end > 0 && String(turns[end - 1]?.prompt || turns[end - 1]?.promptTitle || '').trim() === KEEP_ALIVE_PROMPT) end--;
+  return end === turns.length ? turns : turns.slice(0, end);
+}
 
 function compactTurnsForWire(turns) {
   if (!Array.isArray(turns)) return turns;
@@ -335,10 +344,18 @@ export async function registerModule(bus, ctx) {
     if (request.method === 'telemetry.state' && request.metricsOnly) {
       return { conversationId: parsed.conversationId, ...metrics };
     }
+    const visibleTurns = stripTrailingKeepAliveTurns(cleanParsed.turns);
+    const telemetry = visibleTurns !== cleanParsed.turns && cleanParsed.telemetry
+      ? { ...cleanParsed.telemetry, turnCount: visibleTurns.length }
+      : cleanParsed.telemetry;
     return {
       ...cleanParsed,
+      ...(telemetry ? { telemetry } : {}),
+      ...(Array.isArray(visibleTurns)
+        ? { turns: request.compactWire ? compactTurnsForWire(visibleTurns) : visibleTurns }
+        : {}),
+      ...(request.compactWire ? { _wireCompact: true } : {}),
       requests: annotatedRequests,
-      ...(request.compactWire ? { turns: compactTurnsForWire(cleanParsed.turns), _wireCompact: true } : {}),
       ...metrics
     };
   });

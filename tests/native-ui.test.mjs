@@ -1083,7 +1083,10 @@ test('clicking a hover-prefetched unread Priority item clears its unread dot imm
     if (req.method === 'state') {
       queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, {
         conversationId: req.conversationId,
-        turns: [{ stepIndexStart: 0, stepIndexEnd: 2, promptTitle: 'Daily check', assistantPreview: '已经全部搞定啦' }]
+        turns: [
+          { stepIndexStart: 0, stepIndexEnd: 2, promptTitle: 'Daily check', assistantPreview: '已经全部搞定啦' },
+          { stepIndexStart: 3, stepIndexEnd: 4, prompt: 'Reply OK only. Do not call any tools.', promptTitle: 'Reply OK only. Do not call any tools.', assistantPreview: 'OK' }
+        ]
       }));
     } else if (req.method === 'settings.get') {
       queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, { enabled: true, sidebarFocusBell: true, priorityWindow: '24h', priorityMaxItems: 5 }));
@@ -1145,6 +1148,9 @@ test('clicking a hover-prefetched unread Priority item clears its unread dot imm
   assert.equal(dailyRow.props['data-attention-state'], 'unread');
   dailyRow.props.onPointerEnter();
   await new Promise(r => setTimeout(r, 5));
+  rows = renderFocus().children[1].children[0];
+  dailyRow = rows.find(r => r.props['data-conversation-id'] === 'conv-daily');
+  assert.equal(dailyRow.children[1].children[0], '已经全部搞定啦', 'trailing keep-alive OK turn must not replace the Priority preview');
 
   // Clicking 'conv-daily' synchronously clears its unread dot on the same tick without waiting for 2s poll
   dailyRow.props.onClick();

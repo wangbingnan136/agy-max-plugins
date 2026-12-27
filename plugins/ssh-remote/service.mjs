@@ -1,7 +1,6 @@
-import { existsSync, lstatSync, readFileSync, unlinkSync } from 'node:fs';
+import { lstatSync, readFileSync, unlinkSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { createSshTabsStore, createWindowRelay, listLocalSshConfigHosts, readRecentAppSshHosts } from './window-relay.mjs';
 import { createCpuMeter, createServerStore, parseServerProbe, probeFailure } from './servers.mjs';
 import { createSkillSync } from './skills.mjs';
@@ -12,55 +11,6 @@ import { createServerDiagnoser } from './diagnose.mjs';
 import { createSshMux } from './ssh-mux.mjs';
 import { installSshKey, markSshConfig, probeHostKey } from './ssh-key.mjs';
 import { createWslHosts, renderWslSshConfig } from './wsl-hosts.mjs';
-
-// Keep old users able to stop a paid runtime before the separate provider is
-// installed. Never start machines, probe in the background or duplicate routes.
-async function legacyColabAccess(bus, ctx) {
-  const entry = new URL('./legacy-colab/colab.mjs', import.meta.url);
-  if (!existsSync(entry) || !existsSync(join(ctx.dataDir, 'colab-hosts.json'))) return null;
-  const { createColab } = await import(entry.href);
-  const { createCredentialVault } = await import('@agy-max/core/credential-vault.mjs');
-  const { createColabNetBridge } = await import(new URL('./legacy-colab/colab-net.mjs', import.meta.url).href);
-  let bridge;
-  const runtime = createColab({
-    home: ctx.home, dataDir: ctx.dataDir, platform: ctx.platform ?? process.platform, signal: bus.signal,
-    vault: ctx.vault || createCredentialVault({ home: ctx.home }),
-    netBridge: {
-      proxyEnv: env => (bridge ??= createColabNetBridge({ home: ctx.home, dataDir: ctx.dataDir })).proxyEnv(env),
-      reportFailure: reason => bridge?.reportFailure(reason),
-      close: () => bridge?.close()
-    }
-  });
-  const fallback = () => {
-    if (ctx.use?.('colab')) return false;
-    try {
-      const manifest = JSON.parse(readFileSync(join(ctx.dataDir, 'modules-manifest.json'), 'utf8'));
-      if (manifest.explicitlyUninstalled?.includes('colab')) return false;
-    } catch {}
-    return true;
-  };
-  bus.onUnload('ssh-remote', () => runtime.close());
-  bus.registerRpc('ssh-remote', method => (method === 'colab.stop' || method === 'colab.list') && fallback(), async (request, rpcCtx) => {
-    const current = rpcCtx.sshKind === 'ssh' ? await rpcCtx.resolveHost() : '';
-    if (rpcCtx.sshKind === 'ssh' && (!current || current !== request.host || request.method !== 'colab.stop')) throw Error('请在本机窗口管理 Colab');
-    if (request.method === 'colab.list') return { ok: true, legacy: true, hosts: runtime.describe() };
-    if (!runtime.isHost(request.host)) throw Error('不是 Colab 服务器');
-    const tabs = ctx.use?.('ssh-tabs');
-    const result = await runtime.stop(request.host, {
-      beforeRelease: () => tabs?.closeTab({ host:request.host, callerHost:current, sourceTargetId:rpcCtx.clientId, keepPinnedTab:true })
-    });
-    if (bus.signal?.aborted) return result;
-    tabs?.dropMux?.(request.host, { configFile: runtime.configFor(request.host) });
-    tabs?.broadcastRefresh();
-    return result;
-  });
-  return {
-    isHost: host => fallback() && runtime.isHost(host),
-    configFor: host => fallback() ? runtime.configFor(host) : '',
-    describe: () => fallback() ? runtime.describe() : [],
-    ensureRunning: async () => { throw Error('请先在插件市场安装 Google Colab GPU。原有主机的右键菜单仍可安全关机。'); }
-  };
-}
 
 export async function registerModule(bus, ctx) {
   const importCoreLib = name => import(`@agy-max/core/${name}`);
@@ -124,21 +74,17 @@ export async function registerModule(bus, ctx) {
   };
 
   const userDataDir = ctx.userDataDir || antigravityUserDataDir();
-  // Optional external runtime provider (e.g. the standalone `colab` plugin); looked up dynamically so enable/disable needs no restart.
-  const rescue = await legacyColabAccess(bus, ctx);
-  const getColab = () => ctx.use?.('colab') || rescue;
   const wslHosts = ctx.wslHosts || createWslHosts({ home: ctx.home, dataDir: ctx.dataDir, platform: ctx.platform ?? process.platform });
   const isUserConfigHost = host => listLocalSshConfigHosts({ home: ctx.home }).some(c => c.alias === host);
-  // External providers (Colab) and discovered Windows WSL hosts live in their own ssh configs, which Antigravity only records once a window has used them.
+  // Discovered Windows WSL hosts live in their own ssh config, which Antigravity only records once a window has used them.
   const configOf = host => {
-    const customConfig = getColab()?.configFor?.(host) || (!isUserConfigHost(host) ? wslHosts.configFor(host) : '');
+    const customConfig = !isUserConfigHost(host) ? wslHosts.configFor(host) : '';
     return customConfig ? { configFile: customConfig } : resolveSshWindowConfig(host, { userDataDir });
   };
   let installedBundle;
   const lifecycle = new AbortController();
   const signal = ctx.signal ? AbortSignal.any([ctx.signal, lifecycle.signal]) : lifecycle.signal;
   const sshMux = createSshMux({ platform: ctx.platform ?? process.platform });
-  const isMuxDisabled = host => Boolean(getColab()?.isHost?.(host));
   bus.onUnload('ssh-remote', () => { lifecycle.abort(); sshMux.closeAll(); });
   const installRemoteMax = createRemoteMaxInstaller({
     signal,
@@ -146,7 +92,6 @@ export async function registerModule(bus, ctx) {
     targetOf: parseSshTarget,
     configOf,
     sshMux,
-    isMuxDisabled,
     installedBundle: () => {
       if (!installedBundle) {
         const bundle = collectPackage(ctx.pluginRoot);
@@ -215,7 +160,6 @@ export async function registerModule(bus, ctx) {
     sshArgsFor: sshTargetArgs,
     configOf,
     sshMux,
-    isMuxDisabled,
     onLog: message => ctx.log?.(message)
   });
   const nodeCache = createNodeCache({
@@ -226,7 +170,6 @@ export async function registerModule(bus, ctx) {
     sshArgsFor: sshTargetArgs,
     configOf,
     sshMux,
-    isMuxDisabled,
     onLog: message => ctx.log?.(message)
   });
   const diagnoser = createServerDiagnoser({
@@ -234,12 +177,10 @@ export async function registerModule(bus, ctx) {
     targetOf: parseSshTarget,
     configOf,
     sshMux,
-    isMuxDisabled,
     localVersion: () => serverCache.localVersion(),
     tunnelStateOf: host => tunnels.state(host),
     execute: ctx.sshExecute,
-    platform: ctx.platform ?? process.platform,
-    hostProvider: getColab
+    platform: ctx.platform ?? process.platform
   });
   const prepareRemote = async host => {
     const prep = await installRemoteMax.prepare(host, 'prepare', serverCache.localVersion());
@@ -478,25 +419,13 @@ export async function registerModule(bus, ctx) {
     tunnelStateOf: host => tunnels.state(host),
     lastRecoveryAt: () => lastRecoveryAt,
     restartStaleServer: host => installRemoteMax.prepare(host, 'restart'),
-    colab: getColab,
     wslHosts,
     onProgress: reportProgress
   });
   relayRef = relay;
 
-  // Neutral service for external host plugins (such as `colab`) to coordinate sidebar refreshes, window closing, and mux cleanup.
-  ctx.provide?.('ssh-tabs', {
-    broadcastRefresh: () => relay.broadcastRefresh(),
-    closeTab: opts => relay.closeTab(opts),
-    switchTo: opts => relay.switchTo(opts),
-    isConnecting: host => relay.isConnecting(host),
-    isInUse: host => relay.isInUse(host),
-    dropMux: (host, opts) => { tunnels.stop(host); sshMux.drop(host, opts); },
-    listHostNames: () => listServers().map(row => row.host)
-  });
-
   // Keyed by window and server address: native Reconnect reuses the window, while a new server
-  // (a fresh Colab runtime, a restarted service) listens on another port and needs Max again.
+  // (e.g. a restarted remote service) listens on another port and needs Max again.
   const provisioned = new Map();
   signal.addEventListener('abort', () => provisioned.clear(), { once: true });
   const provisionWindows = (onlyTarget = '') => {
@@ -536,15 +465,13 @@ export async function registerModule(bus, ctx) {
       else if (sourceTargetId) provisionWindows(sourceTargetId);
       const snapshot = relay.snapshot(callerHost);
       if (rpcCtx.sshKind !== 'ssh') refreshOpenChecks();
-      return { ...snapshot, progress: currentProgress, skillSyncs: [...activeSkillSyncs.values()], colabUsage: getColab()?.getUsage?.() || null, checks: checkSummaries(snapshot), localCpu: localCpu() };
+      return { ...snapshot, progress: currentProgress, skillSyncs: [...activeSkillSyncs.values()], checks: checkSummaries(snapshot), localCpu: localCpu() };
     }
     if (request.method === 'sshTabs.switch') {
       return relay.switchTo({
         sourceTargetId,
         callerHost,
         targetHost: request.host || '',
-        gpu: request.gpu,
-        ...(typeof request.highMem === 'boolean' ? { highMem: request.highMem } : {}),
         openManager: request.openManager === 'hidden' ? 'hidden' : request.openManager ? 'list' : ''
       });
     }
@@ -598,7 +525,7 @@ export async function registerModule(bus, ctx) {
     throw new Error('不支持的顶栏服务器标签操作');
   });
 
-  // Every server this desktop knows: ~/.ssh/config, Antigravity's recent connections, external runtime providers, plus local WSL distros.
+  // Every server this desktop knows: ~/.ssh/config, Antigravity's recent connections, plus local WSL distros.
   const listServers = ({ refreshWsl = false } = {}) => {
     const { hidden, notes, checks } = servers.get();
     const open = new Set((ctx.hubWindows?.list() || []).map(win => win.sshHost).filter(Boolean));
@@ -609,7 +536,7 @@ export async function registerModule(bus, ctx) {
       user: c.user,
       port: c.port,
       inConfig: true,
-      // A ProxyCommand may start paid machines (Colab), so such servers are only checked when asked one by one.
+      // A ProxyCommand may trigger custom/paid hops, so such servers are only checked when asked one by one.
       manualOnly: c.proxyCommand
     }]));
     for (const recent of readRecentAppSshHosts(userDataDir)) {
@@ -617,10 +544,6 @@ export async function registerModule(bus, ctx) {
       if (row) row.manualOnly ||= Boolean(recent.configFile);
       // Recent aliases absent from the parsed config can come from Include or wildcard blocks.
       else rows.set(recent.host, { host: recent.host, detail: '', inConfig: false, manualOnly: true });
-    }
-    for (const { alias, gpu } of getColab()?.describe?.() || []) {
-      const row = rows.get(alias) || { host: alias, detail: `Colab ${gpu}`, inConfig: false };
-      rows.set(alias, { ...row, manualOnly: true });
     }
     for (const item of wslHosts.describe({ force: refreshWsl })) {
       if (rows.get(item.alias)?.inConfig) continue;
@@ -690,8 +613,7 @@ export async function registerModule(bus, ctx) {
     home: ctx.home,
     platform: ctx.platform ?? process.platform,
     sshMux,
-    configOf,
-    isMuxDisabled
+    configOf
   });
   const activeSkillSyncs = new Map(); // host -> { host, phase, uploadedBytes, totalBytes, totalCount, names, startedAt }
   const broadcastSkillSync = payload => {
@@ -889,7 +811,7 @@ function removeGeneratedConfig(ctx, kind, legacy, warnings) {
     if (!stat) return;
     if (stat.isFile()) {
       const content = readFileSync(file, 'utf8');
-      const header = kind === 'wsl' ? '# Managed by Antigravity Max for local Windows WSL hosts.' : '# Written by Antigravity Max for Google Colab runtimes; edits are overwritten.';
+      const header = '# Managed by Antigravity Max for local Windows WSL hosts.';
       const unsigned = content.replace(/# agy-max sha256 [a-f0-9]{64}\n$/, '');
       if (content.startsWith(header + '\n') && (markSshConfig(unsigned) === content ||
         (content === unsigned && legacy(file, join(dir, 'agy-max_ed25519')) === markSshConfig(content)))) {
