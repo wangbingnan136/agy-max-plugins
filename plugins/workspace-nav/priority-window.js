@@ -153,7 +153,10 @@
     }
 
     function persistPriorityState() {
+      if (disposed) return;
       const serialized = { open: Boolean(sidebarFocusOpen), entries: [...priorityLedger].slice(-100) };
+      // Re-enabling Max in this window reuses the host's initial snapshot.
+      if (priorityHostHydrated) globalThis.__agyInitialPriorityState = serialized;
       try {
         globalThis.localStorage?.setItem(PRIORITY_STORAGE_KEY, JSON.stringify(serialized));
       } catch {}

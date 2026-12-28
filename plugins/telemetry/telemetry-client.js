@@ -2959,9 +2959,9 @@
       else dropRoots(['overview-quota']);
       if (overview && panelsApi.Progress && options.progress) {
         const quota = mounted('overview-quota');
-        const progress = mounted(overview);
+        const progress = mounted('progress');
         const progressBefore = !progress || (quota?.compareDocumentPosition?.(progress) & 4) ? quota : progress;
-        renderRoot(overview, overview, progressBefore, overview, h(panelsApi.Progress), 'progress', undefined, overviewCard);
+        renderRoot('progress', overview, progressBefore, overview, h(panelsApi.Progress), 'progress', undefined, overviewCard);
       } else dropRoots(['progress']);
 
       if (!options.timing) restoreLabels();

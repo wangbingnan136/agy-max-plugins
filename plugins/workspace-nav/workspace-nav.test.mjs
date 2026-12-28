@@ -215,12 +215,27 @@ function priorityFixture({ label, picker, anchor, dom, open = true } = {}) {
   vm.runInContext(prioritySource, ctx);
   const options = { enabled: true, sidebarFocusBell: true };
   const create = () => ctx.__agyCreateWorkspacePriority({
-    adapter: { dom }, h: type => type, options: () => options,
-    renderRoot: (key, parent, before, source) => roots.set(key, { parent, before, source }),
+    adapter: { dom }, h: (type, props) => typeof type === 'function' ? type : props, options: () => options,
+    useRevision() {}, uiText: zh => zh,
+    renderRoot: (key, parent, before, source, element) => roots.set(key, { parent, before, source, element }),
     dropRoot: key => roots.delete(key)
   });
   return { instance: create(), create, options, roots, header, host, nav, list, after, sidebar, document };
 }
+
+test('Priority keeps the latest bell selection when the controller is recreated', () => {
+  const f = priorityFixture({ picker: 'sidebar-search-button', anchor: 'nav', open: false });
+  let current = f.instance;
+  for (const open of [true, false]) {
+    current.syncDom();
+    f.roots.get('sidebar-bell').element().onClick();
+    current.dispose();
+    current = f.create();
+    current.syncDom();
+    assert.equal(f.roots.has('sidebar-focus'), open);
+  }
+  current.dispose();
+});
 
 test('Priority prefers adapter anchors over stale labels, retires old controllers and clears disabled mounts', () => {
   const dom = {};

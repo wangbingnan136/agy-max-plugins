@@ -534,7 +534,8 @@ test('overview mounts both progress and overviewQuota in stable order without in
     }
     queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, {}));
   };
-  p.document.querySelector = sel => sel === '[data-testid="overview-panel"]' ? overview : null;
+  let activeOverview = overview;
+  p.document.querySelector = sel => sel === '[data-testid="overview-panel"]' ? activeOverview : null;
   p.context.__agyInitialSettings = { enabled: true, progress: true, overviewQuota: true };
   loadClientModules(p.context);
   vm.runInContext(source, p.context);
@@ -557,6 +558,18 @@ test('overview mounts both progress and overviewQuota in stable order without in
   observerCb?.([{ target: { closest: () => null } }]);
   scheduled?.();
   assert.deepEqual(children, [companion, progress, quota, footer]);
+  // A replacement overview can mount before the previous panel is disconnected.
+  const moved = [];
+  activeOverview = { isConnected: true, insertBefore(node, before) {
+    node.isConnected = true;
+    node.parentElement = this;
+    if (before) moved.splice(moved.indexOf(before), 0, node);
+    else moved.push(node);
+  } };
+  observerCb?.([{ target: { closest: () => null } }]);
+  scheduled?.();
+  assert.equal(moved[0], progress, 'move the existing progress card instead of leaving it behind');
+  assert.equal(moved[1], quota);
   p.context.__agyPowertools.dispose();
 });
 
