@@ -653,6 +653,7 @@
 
     function findSidebar() {
       return document.querySelector(SIDEBAR_SELECTOR)
+        || adapter.dom?.query?.('sidebar', document)
         || sidebarNav(document)?.closest?.(sidebarContainer)
         || sidebarList(document)?.closest?.(sidebarContainer);
     }
@@ -686,7 +687,8 @@
         env.dropRoot?.('sidebar-bell');
         env.dropRoot?.('sidebar-focus');
       } else {
-        let searchBtn = document.querySelector('[data-testid="sidebar-search-button"],[data-testid="conversation-picker-trigger"]')
+        let searchBtn = adapter.dom?.query?.('sidebarSearch', document)
+          || document.querySelector('[data-testid="sidebar-search-button"],[data-testid="conversation-picker-trigger"]')
           || document.querySelector(PICKER_LABELS);
         const sidebar = (sidebarFocusOpen || !searchBtn) && findSidebar();
         if (!searchBtn) searchBtn = sidebar?.querySelector?.('button[aria-label*="Search"],button[data-agy-original-aria-label*="Search"],button[aria-label*="搜索"],button[aria-label*="搜尋"]');

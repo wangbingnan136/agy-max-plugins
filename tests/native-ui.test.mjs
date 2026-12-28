@@ -1082,7 +1082,7 @@ test('clicking a hover-prefetched unread Priority item clears its unread dot imm
     const req = JSON.parse(raw);
     if (req.method === 'state') {
       queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, {
-        conversationId: req.conversationId,
+        conversationId: req.payload.conversationId,
         turns: [
           { stepIndexStart: 0, stepIndexEnd: 2, promptTitle: 'Daily check', assistantPreview: '已经全部搞定啦' },
           { stepIndexStart: 3, stepIndexEnd: 4, prompt: 'Reply OK only. Do not call any tools.', promptTitle: 'Reply OK only. Do not call any tools.', assistantPreview: 'OK' }

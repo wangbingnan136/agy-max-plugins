@@ -257,6 +257,17 @@ test('Priority uses compatibility selectors and removes obsolete mounts during n
   f.instance.dispose();
 });
 
+test('Priority honors updated sidebar and search anchors from the core', () => {
+  const header = {}, dom = {};
+  const f = priorityFixture({ anchor: 'link', dom });
+  const targets = { sidebar: f.sidebar, sidebarSearch: { parentElement: header } };
+  dom.query = key => targets[key];
+  f.instance.syncDom();
+  assert.equal(f.roots.get('sidebar-bell')?.parent, header);
+  assert.equal(f.roots.get('sidebar-focus')?.parent, f.host);
+  f.instance.dispose();
+});
+
 test('Priority prefers the native search button and skips sidebar lookups when closed', () => {
   const f = priorityFixture({ picker: 'sidebar-search-button', open: false });
   const query = f.document.querySelector;
