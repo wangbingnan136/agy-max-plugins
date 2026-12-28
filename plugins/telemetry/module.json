@@ -1,6 +1,6 @@
 {
   "id": "telemetry",
-  "version": "3.0.12",
+  "version": "3.0.13",
   "coreApi": 4,
   "order": 10,
   "defaultInstalled": true,

@@ -6,11 +6,21 @@
   bus.registerController('workspace-nav', {
     id: 'workspace-nav',
     create(env) {
+      current?.dispose();
       const menus = globalThis.__agyCreateWorkspaceMenus?.(env) || null;
-      const priority = globalThis.__agyCreateWorkspacePriority?.(env, { showContextMenu: menus?.showContextMenu }) || null;
+      let priority = null;
+      function syncPriority() {
+        if (env.options()?.enabled) {
+          priority ??= globalThis.__agyCreateWorkspacePriority?.(env, { showContextMenu: menus?.showContextMenu });
+        } else {
+          priority?.dispose();
+          priority = null;
+        }
+        globalThis.__agyWorkspacePriority = priority;
+      }
+      syncPriority();
       const git = globalThis.__agyCreateWorkspaceGit?.(env) || null;
       globalThis.__agyWorkspaceMenus = menus;
-      globalThis.__agyWorkspacePriority = priority;
       globalThis.__agyWorkspaceGit = git;
 
       const auxFileTree = globalThis.__agyCreateAuxFileTree?.({
@@ -49,10 +59,12 @@
 
       const api = {
         syncOptions() {
-          try { priority?.syncOptions?.(); } catch {}
+          if (current !== api) return;
+          try { syncPriority(); priority?.syncOptions?.(); } catch {}
           syncWorkspace();
         },
         syncDom() {
+          if (current !== api) return;
           try { priority?.syncDom?.(); } catch {}
           syncWorkspace();
         },
@@ -60,6 +72,8 @@
           try { priority?.syncExecution?.(execution); } catch {}
         },
         dispose() {
+          if (current !== api) return;
+          current = null;
           try { priority?.dispose?.(); } catch {}
           try { git?.dispose?.(); } catch {}
           try { menus?.dispose?.(); } catch {}
@@ -69,7 +83,6 @@
           if (globalThis.__agyWorkspacePriority === priority) globalThis.__agyWorkspacePriority = null;
           if (globalThis.__agyWorkspaceGit === git) globalThis.__agyWorkspaceGit = null;
           if (globalThis.__agyWorkspaceMenus === menus) globalThis.__agyWorkspaceMenus = null;
-          if (current === api) current = null;
         }
       };
       current = api;

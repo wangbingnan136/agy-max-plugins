@@ -504,6 +504,8 @@ test('overview mounts both progress and overviewQuota in stable order without in
       const idx = children.indexOf(node);
       if (idx >= 0) children.splice(idx, 1);
       node.isConnected = true;
+      node.parentElement = overview;
+      node.compareDocumentPosition = other => children.indexOf(other) > children.indexOf(node) ? 4 : 2;
       if (before && children.includes(before)) children.splice(children.indexOf(before), 0, node);
       else children.push(node);
       syncSiblings();
@@ -539,6 +541,10 @@ test('overview mounts both progress and overviewQuota in stable order without in
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
   assert.equal(children.map(c => c.dataset.agyPowertoolsRoot).join(','), 'progress,overview-quota');
+  const [progress, quota] = children;
+  const companion = {}, footer = {};
+  overview.insertBefore(companion, quota);
+  overview.insertBefore(footer, null);
   const stableCount = insertCount;
   // Re-trigger mount cycles multiple times -> zero extra insertBefore mutations
   for (let i = 0; i < 4; i++) {
@@ -546,6 +552,11 @@ test('overview mounts both progress and overviewQuota in stable order without in
     scheduled?.();
   }
   assert.equal(insertCount, stableCount);
+  assert.deepEqual(children, [progress, companion, quota, footer]);
+  overview.insertBefore(progress, null);
+  observerCb?.([{ target: { closest: () => null } }]);
+  scheduled?.();
+  assert.deepEqual(children, [companion, progress, quota, footer]);
   p.context.__agyPowertools.dispose();
 });
 
@@ -920,6 +931,10 @@ test('sidebar bell switches to most recent running session, toggles Priority vie
   expanded = 'false';
   watcher();
   assert.equal(Object.hasOwn(kebab, 'getBoundingClientRect'), false);
+  for (const fn of p.callbacks.get('contextmenu')) {
+    fn({ clientX: 10, clientY: 20, target: { closest: sel => sel.includes('agy-sidebar-focus-item') ? { dataset: { conversationId: 'run-older' } } : null }, preventDefault() {}, stopPropagation() {} });
+  }
+  assert.equal(kebabClicks, 2);
   p.document.querySelector = baseQuery;
 
   // jumpToSearchHit navigates to target conversation and scrolls to matched turn
@@ -928,6 +943,8 @@ test('sidebar bell switches to most recent running session, toggles Priority vie
   assert.deepEqual(JSON.parse(JSON.stringify(jumpedTurn)), { stepIndexStart: 14 });
 
   p.context.__agyPowertools.dispose();
+  assert.equal(Object.hasOwn(kebab, 'getBoundingClientRect'), false, 'disposing an open menu must restore the host button');
+  assert.equal(watcher, null);
 });
 
 test('Priority view records conversations within selected past time window whether completed or not, defaults to max 5, and survives force-close reopen', () => {

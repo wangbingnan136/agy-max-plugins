@@ -94,6 +94,34 @@ test('workspace-nav registers its controller, tabs, settings group, Git composer
   assert.deepEqual(bus.runHookSync('menu.conversation', [{ id: 'copy' }], { id: 'c1', menuOptions: {}, projPin: null }), [{ id: 'copy' }]);
 });
 
+test('workspace-nav releases Priority listeners and styles while disabled and recreates them once', () => {
+  const ctx = load('workspace-nav', pluginSource('workspace-nav/workspace-nav-window.js'));
+  vm.runInContext(pluginSource('workspace-nav/priority-window.js'), ctx);
+  ctx.__agyInitialPriorityState = { open: false };
+  ctx.location = { pathname: '/c/one' };
+  const styles = new Set(), signals = new Set();
+  ctx.document.head.appendChild = node => { styles.add(node); node.remove = () => styles.delete(node); };
+  ctx.document.addEventListener = (_, fn, { signal }) => signals.add(signal);
+  const options = { enabled: true, sidebarFocusBell: true };
+  const create = () => ctx.__agyModuleBus.listControllers()[0].create({ adapter: {}, options: () => options });
+  const old = create(), current = create();
+  old.dispose();
+  assert.equal(styles.size, 1);
+  options.enabled = false;
+  current.syncOptions();
+  assert.equal(styles.size, 0);
+  assert.ok([...signals].every(signal => signal.aborted));
+  options.enabled = true;
+  current.syncOptions();
+  current.syncDom();
+  assert.equal(styles.size, 1);
+  assert.equal([...signals].filter(signal => !signal.aborted).length, 1);
+  current.dispose();
+  current.syncOptions();
+  assert.equal(styles.size, 0);
+  assert.ok([...signals].every(signal => signal.aborted));
+});
+
 test('agy-fast renders its own settings group with the moved toggle', () => {
   const ctx = load('agy-fast', pluginSource('agy-fast/agy-fast-window.js'));
   const bus = ctx.__agyModuleBus;

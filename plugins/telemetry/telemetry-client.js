@@ -2886,6 +2886,7 @@
       for (const el of [...hiddenIndicators]) setIndicatorHidden(el, false);
     }
 
+    const overviewCard = { preserveSiblings: true, fullWidth: true };
     function syncConversation(ctx = {}) {
       if (disposed) return;
       const activeId = ctx.activeId || currentId();
@@ -2948,13 +2949,19 @@
 
       const data = stateForConversation(activeId) || null;
       if (!data) { dropRoots(['progress', 'overview-quota']); restoreLabels(); return; }
-      const overview = document.querySelector('[data-testid="overview-panel"]');
-      if (overview && panelsApi.OverviewQuota && options.overviewQuota) renderRoot('overview-quota', overview, null, overview, h(panelsApi.OverviewQuota), 'overview-quota');
+      const overview = dom?.query?.('overviewPanel') || document.querySelector('[data-testid="overview-panel"]');
+      // Older cores keep a mount in place when it is its own insertion anchor.
+      const mounted = key => {
+        const node = kit.rootsGet?.(key)?.mount;
+        return node?.isConnected && node.parentElement === overview ? node : null;
+      };
+      if (overview && panelsApi.OverviewQuota && options.overviewQuota) renderRoot('overview-quota', overview, mounted('overview-quota'), overview, h(panelsApi.OverviewQuota), 'overview-quota', undefined, overviewCard);
       else dropRoots(['overview-quota']);
       if (overview && panelsApi.Progress && options.progress) {
-        const quotaEntry = options.overviewQuota ? kit.rootsGet?.('overview-quota') : null;
-        const progressBefore = quotaEntry?.parent === overview && quotaEntry.mount.isConnected ? quotaEntry.mount : null;
-        renderRoot(overview, overview, progressBefore, overview, h(panelsApi.Progress), 'progress');
+        const quota = mounted('overview-quota');
+        const progress = mounted(overview);
+        const progressBefore = !progress || (quota?.compareDocumentPosition?.(progress) & 4) ? quota : progress;
+        renderRoot(overview, overview, progressBefore, overview, h(panelsApi.Progress), 'progress', undefined, overviewCard);
       } else dropRoots(['progress']);
 
       if (!options.timing) restoreLabels();

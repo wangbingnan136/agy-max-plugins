@@ -213,13 +213,42 @@ function priorityFixture({ label, picker, anchor, dom, open = true } = {}) {
   };
   const ctx = vm.createContext({ document, AbortController, location: { pathname: '/c/test' }, __agyInitialPriorityState: { open } });
   vm.runInContext(prioritySource, ctx);
-  const instance = ctx.__agyCreateWorkspacePriority({
-    adapter: { dom }, h: type => type, options: () => ({ enabled: true, sidebarFocusBell: true }),
+  const options = { enabled: true, sidebarFocusBell: true };
+  const create = () => ctx.__agyCreateWorkspacePriority({
+    adapter: { dom }, h: type => type, options: () => options,
     renderRoot: (key, parent, before, source) => roots.set(key, { parent, before, source }),
     dropRoot: key => roots.delete(key)
   });
-  return { instance, roots, header, host, nav, list, after, sidebar, document };
+  return { instance: create(), create, options, roots, header, host, nav, list, after, sidebar, document };
 }
+
+test('Priority prefers adapter anchors over stale labels, retires old controllers and clears disabled mounts', () => {
+  const dom = {};
+  const current = priorityFixture({ label: 'Sidebar', picker: '搜索对话', dom });
+  const header = {}, host = {};
+  const targets = { sidebarSearch: { parentElement: header }, sidebarNavItems: { parentElement: host, closest: () => current.sidebar } };
+  dom.query = key => targets[key];
+  current.instance.syncDom();
+  assert.equal(current.roots.get('sidebar-bell')?.parent, header);
+  assert.equal(current.roots.get('sidebar-focus')?.parent, host);
+  const replacement = current.create();
+  assert.equal(current.roots.size, 0);
+  current.instance.syncOptions();
+  assert.equal(current.roots.size, 0);
+  replacement.syncDom();
+  assert.equal(current.roots.size, 2);
+  current.options.sidebarFocusBell = false;
+  replacement.syncOptions();
+  assert.equal(current.roots.size, 0);
+  current.roots.set('sidebar-bell', {});
+  current.roots.set('sidebar-focus', {});
+  replacement.syncDom();
+  assert.equal(current.roots.size, 0);
+  replacement.dispose();
+  current.options.sidebarFocusBell = true;
+  replacement.syncOptions();
+  assert.equal(current.roots.size, 0);
+});
 
 for (const [label, picker] of [['边栏', '搜索对话'], ['邊欄', '搜尋對話'], ['側邊欄', '開啟對話挑選器'], ['侧边栏', '打开对话选择器']]) {
   test('Priority uses localized labels without test IDs: ' + picker, () => {
