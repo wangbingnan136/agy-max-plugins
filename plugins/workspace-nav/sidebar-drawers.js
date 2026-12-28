@@ -158,14 +158,14 @@
     /* 1. Seamless full-height sidebar canvas (eliminates two-tone top/bottom background seam) */
     html[${ROOT_ATTR}="1"] :is(
       [data-testid="sidebar-split"] > div:first-child,
-      aside:has([data-testid="conversation-list-sidebar"]),
+      [data-testid="sidebar"],
+      :is(aside,nav,[role="navigation"]):has([data-testid="sidebar-navigation-items"],[data-testid="conversation-list-sidebar"]),
       [role="navigation"][aria-label="Sidebar"],
       [role="navigation"][data-agy-original-aria-label="Sidebar"],
       [role="navigation"][aria-label="侧边栏"],
       [role="navigation"][aria-label="側邊欄"],
       [role="navigation"][aria-label="边栏"],
       [role="navigation"][aria-label="邊欄"],
-      [role="navigation"]:has([data-testid="conversation-list-sidebar"]),
       [data-testid="conversation-list-sidebar"]
     ) {
       background-color: var(--agy-sb-canvas) !important;

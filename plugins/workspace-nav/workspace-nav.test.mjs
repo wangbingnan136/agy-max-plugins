@@ -182,96 +182,99 @@ test('Priority avoids the legacy optics 3.0.3 pseudo-icon selector during a part
   assert.equal(source.includes('agy-priority-head-label'), false);
 });
 
-test('Priority mounts sidebar panel across native localized sidebar aria-labels (e.g. zh-CN 边栏 and unknown locales)', () => {
-  const source = readFileSync(new URL('./priority-window.js', import.meta.url), 'utf8');
-  const runCase = (sidebarLabel, allowAriaMatch) => {
-    const makeEl = (tag, attrs = {}) => {
-      const map = new Map(Object.entries(attrs));
-      const el = {
-        tagName: tag.toUpperCase(),
-        parentElement: null,
-        children: [],
-        nextSibling: null,
-        dataset: {},
-        getAttribute: k => map.get(k) ?? null,
-        setAttribute: (k, v) => map.set(k, String(v)),
-        matches: sel => sel.split(',').some(part => {
-          const s = part.trim();
-          if (s === '[role="navigation"]') return map.get('role') === 'navigation';
-          if (s === 'aside') return el.tagName === 'ASIDE';
-          if (s === '[data-testid="sidebar-navigation-items"]') return map.get('data-testid') === 'sidebar-navigation-items';
-          if (s === '[data-testid="sidebar-search-button"]') return map.get('data-testid') === 'sidebar-search-button';
-          return false;
-        }),
-        closest(sel) {
-          let cur = el;
-          while (cur) {
-            if (cur.matches(sel)) return cur;
-            cur = cur.parentElement;
-          }
-          return null;
-        },
-        querySelector: sel => (sel.includes('sidebar-navigation-items') ? navItems : null),
-        appendChild() {},
-        remove() {}
-      };
-      return el;
-    };
-    const sidebar = makeEl('div', { role: 'navigation', 'aria-label': sidebarLabel });
-    const navWrap = makeEl('div');
-    navWrap.parentElement = sidebar;
-    const navItems = makeEl('div', { 'data-testid': 'sidebar-navigation-items' });
-    navItems.parentElement = navWrap;
-    const headerBar = makeEl('div');
-    const searchBtn = makeEl('button', { 'data-testid': 'sidebar-search-button', 'aria-label': '搜索对话' });
-    searchBtn.parentElement = headerBar;
-    const roots = new Map();
-    const doc = {
-      head: { appendChild() {} },
-      createElement: tag => makeEl(tag),
-      addEventListener() {},
-      hasFocus: () => true,
-      title: 'Antigravity',
-      querySelector(sel) {
-        if (allowAriaMatch && sel.includes(`[aria-label="${sidebarLabel}"]`)) return sidebar;
-        if (sel.includes('sidebar-navigation-items')) return navItems;
-        if (sel.includes('sidebar-search-button')) return searchBtn;
-        return null;
-      }
-    };
-    const ctx = vm.createContext({
-      document: doc,
-      window: { addEventListener() {} },
-      location: { pathname: '/c/test' },
-      getComputedStyle: () => ({ display: 'flex' }),
-      AbortController,
-      MutationObserver: class { observe() {} disconnect() {} },
-      __agyInitialPriorityState: { open: true, entries: [] },
-      __agyModuleBus: { onHook: () => () => {} }
-    });
-    vm.runInContext(source, ctx);
-    const inst = ctx.__agyCreateWorkspacePriority({
-      R: { useEffect() {} },
-      h: (t, p, ...c) => ({ t, p, c }),
-      adapter: { conversationDirectory: () => ({ byId: {}, running: [], unread: [] }), executionState: () => null },
-      request: () => Promise.resolve(null),
-      uiText: zh => zh,
-      t: zh => zh,
-      options: () => ({ enabled: true, sidebarFocusBell: true, priorityWindow: '24h', priorityMaxItems: 10, priorityVisibleRows: 5, taskbarBadge: false, upgradeGuard: false }),
-      currentId: () => '',
-      isExecActive: () => false,
-      useRevision() {},
-      renderRoot: (key, parent) => roots.set(key, parent),
-      dropRoot: key => roots.delete(key),
-      emit() {},
-      mount() {}
-    });
-    inst.syncDom();
-    assert.equal(roots.has('sidebar-bell'), true, `expected sidebar-bell for ${sidebarLabel}`);
-    assert.equal(roots.has('sidebar-focus'), true, `expected sidebar-focus for ${sidebarLabel}`);
-    assert.equal(roots.get('sidebar-focus'), navWrap);
-    inst.dispose();
+const prioritySource = readFileSync(new URL('./priority-window.js', import.meta.url), 'utf8');
+
+function priorityFixture({ label, picker, anchor, dom, open = true } = {}) {
+  const roots = new Map();
+  const header = {}, host = {}, after = {};
+  const button = { parentElement: header };
+  const closest = sel => sel.split(',').includes('nav') ? sidebar : null;
+  const nav = { parentElement: host, nextSibling: after, closest };
+  const link = { parentElement: nav };
+  const list = { parentElement: host, closest };
+  const outside = { parentElement: { parentElement: {} } };
+  const sidebar = {
+    querySelector(sel) {
+      if (anchor === 'nav' && sel.includes('sidebar-navigation-items')) return nav;
+      if (anchor === 'link' && sel.includes('/customizations')) return link;
+      if (anchor === 'list' && sel.includes('conversation-list-sidebar')) return list;
+      return null;
+    }
   };
-  runCase('边栏', true);
-  runCase('サイドバー', false);
+  const document = {
+    addEventListener() {},
+    querySelector(sel) {
+      if (picker && sel.includes(picker)) return button;
+      if (label && sel.includes('[aria-label="' + label + '"]')) return sidebar;
+      if (sel.includes('/customizations')) return outside;
+      if (sel.includes('sidebar-navigation-items') || sel.includes('conversation-list-sidebar')) return sidebar.querySelector(sel);
+      return null;
+    }
+  };
+  const ctx = vm.createContext({ document, AbortController, location: { pathname: '/c/test' }, __agyInitialPriorityState: { open } });
+  vm.runInContext(prioritySource, ctx);
+  const instance = ctx.__agyCreateWorkspacePriority({
+    adapter: { dom }, h: type => type, options: () => ({ enabled: true, sidebarFocusBell: true }),
+    renderRoot: (key, parent, before, source) => roots.set(key, { parent, before, source }),
+    dropRoot: key => roots.delete(key)
+  });
+  return { instance, roots, header, host, nav, list, after, sidebar, document };
+}
+
+for (const [label, picker] of [['边栏', '搜索对话'], ['邊欄', '搜尋對話'], ['側邊欄', '開啟對話挑選器'], ['侧边栏', '打开对话选择器']]) {
+  test('Priority uses localized labels without test IDs: ' + picker, () => {
+    const f = priorityFixture({ label, picker: 'button[aria-label="' + picker + '"]', anchor: 'link' });
+    f.instance.syncDom();
+    assert.equal(f.roots.get('sidebar-bell')?.parent, f.header);
+    assert.equal(f.roots.get('sidebar-focus')?.parent, f.host, 'ignore links outside the sidebar');
+    f.instance.dispose();
+    assert.equal(f.roots.size, 0);
+  });
+}
+
+for (const anchor of ['nav', 'list']) {
+  test('Priority handles an unknown locale with only the ' + anchor + ' anchor', () => {
+    const f = priorityFixture({ picker: 'sidebar-search-button', anchor });
+    f.instance.syncDom();
+    assert.equal(f.roots.get('sidebar-bell')?.parent, f.header);
+    assert.equal(f.roots.get('sidebar-focus')?.parent, f.host);
+    assert.equal(f.roots.get('sidebar-focus')?.before, anchor === 'nav' ? f.after : f.list);
+    f.instance.dispose();
+  });
+}
+
+test('Priority uses compatibility selectors and removes obsolete mounts during navigation', () => {
+  const dom = {};
+  const f = priorityFixture({ picker: 'conversation-picker-trigger', dom });
+  dom.query = key => key === 'sidebarNavItems' ? f.nav : null;
+  f.instance.syncDom();
+  assert.equal(f.roots.get('sidebar-focus')?.source, f.nav);
+  assert.equal(f.roots.get('sidebar-bell')?.parent, f.header);
+  dom.query = () => null;
+  f.document.querySelector = sel => sel.includes('Sidebar') ? f.sidebar : null;
+  f.instance.syncDom();
+  assert.equal(f.roots.size, 0);
+  f.instance.dispose();
+});
+
+test('Priority prefers the native search button and skips sidebar lookups when closed', () => {
+  const f = priorityFixture({ picker: 'sidebar-search-button', open: false });
+  const query = f.document.querySelector;
+  f.document.querySelector = sel => {
+    assert.ok(sel.includes('sidebar-search-button'), 'unexpected lookup: ' + sel);
+    return sel.includes('搜索对话') ? { parentElement: {} } : query(sel);
+  };
+  f.instance.syncDom();
+  assert.equal(f.roots.get('sidebar-bell')?.parent, f.header);
+  assert.equal(f.roots.has('sidebar-focus'), false);
+  f.instance.dispose();
+});
+
+test('Drawer canvas covers localized and test-ID-only sidebar layouts', () => {
+  const drawers = readFileSync(new URL('./sidebar-drawers.js', import.meta.url), 'utf8');
+  const canvas = drawers.match(/[^{}]+\{\s*background-color: var\(--agy-sb-canvas\) !important;/)?.[0] || '';
+  for (const label of ['边栏', '邊欄']) assert.ok(canvas.includes('[aria-label="' + label + '"]'));
+  for (const id of ['sidebar', 'sidebar-navigation-items', 'conversation-list-sidebar']) {
+    assert.ok(canvas.includes('[data-testid="' + id + '"]'), id);
+  }
 });
