@@ -11,6 +11,28 @@
     'all': Number.POSITIVE_INFINITY
   };
 
+  const SIDEBAR_SELECTOR = [
+    '[role="navigation"][aria-label="Sidebar"]', '[role="navigation"][data-agy-original-aria-label="Sidebar"]',
+    '[role="navigation"][aria-label="侧边栏"]', '[role="navigation"][aria-label="側邊欄"]',
+    '[role="navigation"][aria-label="边栏"]', '[role="navigation"][aria-label="邊欄"]',
+    '[data-testid="sidebar"]'
+  ].join(',');
+  const PICKER_LABELS = [
+    'button[data-agy-original-aria-label="Open Conversation Picker"]',
+    'button[aria-label="Open Conversation Picker"]',
+    'button[aria-label="打开会话选择器"]',
+    'button[aria-label="打开对话选择器"]',
+    'button[aria-label="開啟會話選擇器"]',
+    'button[aria-label="開啟對話選擇器"]',
+    'button[aria-label="開啟對話挑選器"]',
+    'button[data-agy-original-aria-label="Search conversations"]',
+    'button[aria-label="Search conversations"]',
+    'button[aria-label="搜索会话"]',
+    'button[aria-label="搜索对话"]',
+    'button[aria-label="搜尋會話"]',
+    'button[aria-label="搜尋對話"]'
+  ].join(',');
+
   // The full Priority/Bell/taskbar/upgrade experience; the host only supplies generic roots and hooks.
   globalThis.__agyCreateWorkspacePriority = function createWorkspacePriority(env, host = {}) {
     const R = env.R, h = env.h;
@@ -624,6 +646,40 @@
             }))));
     }
 
+    const sidebarNav = root => adapter.dom?.query?.('sidebarNavItems', root) || root.querySelector('[data-testid="sidebar-navigation-items"]');
+    const sidebarList = root => adapter.dom?.query?.('sidebarList', root) || root.querySelector('[data-testid="conversation-list-sidebar"]');
+
+    const sidebarContainer = '[role="navigation"],nav,aside';
+
+    function findSidebar() {
+      return document.querySelector(SIDEBAR_SELECTOR)
+        || adapter.dom?.query?.('sidebar', document)
+        || sidebarNav(document)?.closest?.(sidebarContainer)
+        || sidebarList(document)?.closest?.(sidebarContainer);
+    }
+
+    function priorityAnchor(sidebar) {
+      const nav = sidebarNav(sidebar);
+      if (nav) return { source: nav, before: nav.nextSibling };
+      // A page can have its own Customizations link outside the sidebar.
+      const link = sidebar.querySelector('a[href="/customizations"]');
+      if (link) {
+        const block = link.parentElement === sidebar ? link : link.parentElement;
+        return { source: block, before: block.nextSibling };
+      }
+      const list = sidebarList(sidebar);
+      return list && { source: list, before: list };
+    }
+
+    function toolbarAnchor(button) {
+      let anchor = button;
+      for (let d = 0; d < 3 && anchor?.parentElement; d++) {
+        if (typeof getComputedStyle !== 'function' || getComputedStyle(anchor.parentElement)?.display?.includes('flex')) break;
+        anchor = anchor.parentElement;
+      }
+      return anchor;
+    }
+
     function renderSidebarUi() {
       const current = options();
       const sidebarFocusVisible = current.enabled && current.sidebarFocusBell;
@@ -631,56 +687,31 @@
         env.dropRoot?.('sidebar-bell');
         env.dropRoot?.('sidebar-focus');
       } else {
-        const pickerSelectors = [
-          'button[data-agy-original-aria-label="Open Conversation Picker"]',
-          'button[aria-label="Open Conversation Picker"]',
-          'button[aria-label="打开会话选择器"]',
-          'button[aria-label="開啟會話選擇器"]',
-          'button[data-agy-original-aria-label="Search conversations"]',
-          'button[aria-label="Search conversations"]',
-          'button[aria-label="搜索会话"]',
-          'button[aria-label="搜尋會話"]',
-          '[data-testid="conversation-picker-trigger"]',
-          '[data-testid="sidebar-search-button"]'
-        ].join(',');
-        const sidebarEl = document.querySelector('[role="navigation"][aria-label="Sidebar"],[role="navigation"][data-agy-original-aria-label="Sidebar"]')
-          || document.querySelector('[role="navigation"][aria-label="侧边栏"],[role="navigation"][aria-label="側邊欄"]');
-        let searchBtn = document.querySelector(pickerSelectors) || sidebarEl?.querySelector?.('button[aria-label*="Search"],button[data-agy-original-aria-label*="Search"],button[aria-label*="搜索"]');
+        let searchBtn = adapter.dom?.query?.('sidebarSearch', document)
+          || document.querySelector('[data-testid="sidebar-search-button"],[data-testid="conversation-picker-trigger"]')
+          || document.querySelector(PICKER_LABELS);
+        const sidebar = (sidebarFocusOpen || !searchBtn) && findSidebar();
+        if (!searchBtn) searchBtn = sidebar?.querySelector?.('button[aria-label*="Search"],button[data-agy-original-aria-label*="Search"],button[aria-label*="搜索"],button[aria-label*="搜尋"]');
         if (!searchBtn) {
           const forwardBtn = document.querySelector('button[data-agy-original-aria-label="Go Forward"],button[aria-label="Go Forward"],button[aria-label="前进"],button[aria-label="前進"]');
-          if (forwardBtn?.parentElement) {
-            let fwdAnchor = forwardBtn;
-            for (let d = 0; d < 3 && fwdAnchor.parentElement; d++) {
-              const disp = typeof getComputedStyle === 'function' ? (getComputedStyle(fwdAnchor.parentElement)?.display || '') : 'flex';
-              if (disp.includes('flex')) break;
-              fwdAnchor = fwdAnchor.parentElement;
-            }
-            const nextEl = fwdAnchor.nextElementSibling;
-            const candidateBtn = nextEl?.matches?.('button,[role="button"]') ? nextEl : nextEl?.querySelector?.('button,[role="button"]');
-            if (candidateBtn && !candidateBtn.closest?.('[data-agy-powertools-root]')) searchBtn = candidateBtn;
-          }
+          const nextEl = toolbarAnchor(forwardBtn)?.nextElementSibling;
+          const candidateBtn = nextEl?.matches?.('button,[role="button"]') ? nextEl : nextEl?.querySelector?.('button,[role="button"]');
+          if (candidateBtn && !candidateBtn.closest?.('[data-agy-powertools-root]')) searchBtn = candidateBtn;
         }
-        if (searchBtn?.parentElement) {
-          let bellAnchor = searchBtn;
-          for (let d = 0; d < 3 && bellAnchor.parentElement; d++) {
-            const disp = typeof getComputedStyle === 'function' ? (getComputedStyle(bellAnchor.parentElement)?.display || '') : 'flex';
-            if (disp.includes('flex')) break;
-            bellAnchor = bellAnchor.parentElement;
-          }
-          if (bellAnchor.parentElement) {
-            env.renderRoot?.('sidebar-bell', bellAnchor.parentElement, bellAnchor.nextSibling, searchBtn, h(SidebarActiveBell), 'sidebar-bell');
-          }
+        const bellAnchor = toolbarAnchor(searchBtn);
+        if (bellAnchor?.parentElement) {
+          env.renderRoot?.('sidebar-bell', bellAnchor.parentElement, bellAnchor.nextSibling, searchBtn, h(SidebarActiveBell), 'sidebar-bell');
+        } else {
+          env.dropRoot?.('sidebar-bell');
         }
-        if (sidebarFocusOpen && sidebarEl) {
-          const navBlock = sidebarEl.querySelector?.('[data-testid="sidebar-navigation-items"]') || document.querySelector('a[href="/customizations"]')?.parentElement;
-          if (navBlock?.parentElement) {
-            env.renderRoot?.('sidebar-focus', navBlock.parentElement, navBlock.nextSibling, navBlock, h(SidebarFocusPanel), 'sidebar-focus');
-          }
+        const anchor = sidebarFocusOpen && sidebar && priorityAnchor(sidebar);
+        if (anchor?.source?.parentElement) {
+          env.renderRoot?.('sidebar-focus', anchor.source.parentElement, anchor.before, anchor.source, h(SidebarFocusPanel), 'sidebar-focus');
         } else {
           env.dropRoot?.('sidebar-focus');
         }
       }
-      const auxToggleWanted = Boolean(options().enabled && isHomeDraftRoute() && !document.querySelector('[data-testid="toggle-aux-sidebar"]') && adapter.canToggleAuxPane?.());
+      const auxToggleWanted = Boolean(current.enabled && isHomeDraftRoute() && !document.querySelector('[data-testid="toggle-aux-sidebar"]') && adapter.canToggleAuxPane?.());
       if (auxToggleWanted) {
         const toolbarEl = document.querySelector('[data-testid="pane-titlebar-toolbar"]');
         const toolbarRow = toolbarEl?.lastElementChild?.matches?.('div:not([aria-hidden="true"])') ? toolbarEl.lastElementChild : toolbarEl;
