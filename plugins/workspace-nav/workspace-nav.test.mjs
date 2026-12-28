@@ -181,3 +181,97 @@ test('Priority avoids the legacy optics 3.0.3 pseudo-icon selector during a part
   const source = readFileSync(new URL('./priority-window.js', import.meta.url), 'utf8');
   assert.equal(source.includes('agy-priority-head-label'), false);
 });
+
+test('Priority mounts sidebar panel across native localized sidebar aria-labels (e.g. zh-CN 边栏 and unknown locales)', () => {
+  const source = readFileSync(new URL('./priority-window.js', import.meta.url), 'utf8');
+  const runCase = (sidebarLabel, allowAriaMatch) => {
+    const makeEl = (tag, attrs = {}) => {
+      const map = new Map(Object.entries(attrs));
+      const el = {
+        tagName: tag.toUpperCase(),
+        parentElement: null,
+        children: [],
+        nextSibling: null,
+        dataset: {},
+        getAttribute: k => map.get(k) ?? null,
+        setAttribute: (k, v) => map.set(k, String(v)),
+        matches: sel => sel.split(',').some(part => {
+          const s = part.trim();
+          if (s === '[role="navigation"]') return map.get('role') === 'navigation';
+          if (s === 'aside') return el.tagName === 'ASIDE';
+          if (s === '[data-testid="sidebar-navigation-items"]') return map.get('data-testid') === 'sidebar-navigation-items';
+          if (s === '[data-testid="sidebar-search-button"]') return map.get('data-testid') === 'sidebar-search-button';
+          return false;
+        }),
+        closest(sel) {
+          let cur = el;
+          while (cur) {
+            if (cur.matches(sel)) return cur;
+            cur = cur.parentElement;
+          }
+          return null;
+        },
+        querySelector: sel => (sel.includes('sidebar-navigation-items') ? navItems : null),
+        appendChild() {},
+        remove() {}
+      };
+      return el;
+    };
+    const sidebar = makeEl('div', { role: 'navigation', 'aria-label': sidebarLabel });
+    const navWrap = makeEl('div');
+    navWrap.parentElement = sidebar;
+    const navItems = makeEl('div', { 'data-testid': 'sidebar-navigation-items' });
+    navItems.parentElement = navWrap;
+    const headerBar = makeEl('div');
+    const searchBtn = makeEl('button', { 'data-testid': 'sidebar-search-button', 'aria-label': '搜索对话' });
+    searchBtn.parentElement = headerBar;
+    const roots = new Map();
+    const doc = {
+      head: { appendChild() {} },
+      createElement: tag => makeEl(tag),
+      addEventListener() {},
+      hasFocus: () => true,
+      title: 'Antigravity',
+      querySelector(sel) {
+        if (allowAriaMatch && sel.includes(`[aria-label="${sidebarLabel}"]`)) return sidebar;
+        if (sel.includes('sidebar-navigation-items')) return navItems;
+        if (sel.includes('sidebar-search-button')) return searchBtn;
+        return null;
+      }
+    };
+    const ctx = vm.createContext({
+      document: doc,
+      window: { addEventListener() {} },
+      location: { pathname: '/c/test' },
+      getComputedStyle: () => ({ display: 'flex' }),
+      AbortController,
+      MutationObserver: class { observe() {} disconnect() {} },
+      __agyInitialPriorityState: { open: true, entries: [] },
+      __agyModuleBus: { onHook: () => () => {} }
+    });
+    vm.runInContext(source, ctx);
+    const inst = ctx.__agyCreateWorkspacePriority({
+      R: { useEffect() {} },
+      h: (t, p, ...c) => ({ t, p, c }),
+      adapter: { conversationDirectory: () => ({ byId: {}, running: [], unread: [] }), executionState: () => null },
+      request: () => Promise.resolve(null),
+      uiText: zh => zh,
+      t: zh => zh,
+      options: () => ({ enabled: true, sidebarFocusBell: true, priorityWindow: '24h', priorityMaxItems: 10, priorityVisibleRows: 5, taskbarBadge: false, upgradeGuard: false }),
+      currentId: () => '',
+      isExecActive: () => false,
+      useRevision() {},
+      renderRoot: (key, parent) => roots.set(key, parent),
+      dropRoot: key => roots.delete(key),
+      emit() {},
+      mount() {}
+    });
+    inst.syncDom();
+    assert.equal(roots.has('sidebar-bell'), true, `expected sidebar-bell for ${sidebarLabel}`);
+    assert.equal(roots.has('sidebar-focus'), true, `expected sidebar-focus for ${sidebarLabel}`);
+    assert.equal(roots.get('sidebar-focus'), navWrap);
+    inst.dispose();
+  };
+  runCase('边栏', true);
+  runCase('サイドバー', false);
+});

@@ -635,17 +635,24 @@
           'button[data-agy-original-aria-label="Open Conversation Picker"]',
           'button[aria-label="Open Conversation Picker"]',
           'button[aria-label="打开会话选择器"]',
+          'button[aria-label="打开对话选择器"]',
           'button[aria-label="開啟會話選擇器"]',
+          'button[aria-label="開啟對話選擇器"]',
           'button[data-agy-original-aria-label="Search conversations"]',
           'button[aria-label="Search conversations"]',
           'button[aria-label="搜索会话"]',
+          'button[aria-label="搜索对话"]',
           'button[aria-label="搜尋會話"]',
+          'button[aria-label="搜尋對話"]',
           '[data-testid="conversation-picker-trigger"]',
           '[data-testid="sidebar-search-button"]'
         ].join(',');
         const sidebarEl = document.querySelector('[role="navigation"][aria-label="Sidebar"],[role="navigation"][data-agy-original-aria-label="Sidebar"]')
-          || document.querySelector('[role="navigation"][aria-label="侧边栏"],[role="navigation"][aria-label="側邊欄"]');
-        let searchBtn = document.querySelector(pickerSelectors) || sidebarEl?.querySelector?.('button[aria-label*="Search"],button[data-agy-original-aria-label*="Search"],button[aria-label*="搜索"]');
+          || document.querySelector('[role="navigation"][aria-label="侧边栏"],[role="navigation"][aria-label="側邊欄"],[role="navigation"][aria-label="边栏"],[role="navigation"][aria-label="邊欄"]')
+          || document.querySelector('[data-testid="sidebar-navigation-items"]')?.closest?.('[role="navigation"],aside')
+          || document.querySelector('[data-testid="conversation-list-sidebar"]')?.closest?.('[role="navigation"],aside')
+          || document.querySelector('[data-testid="sidebar"]');
+        let searchBtn = document.querySelector(pickerSelectors) || sidebarEl?.querySelector?.('button[aria-label*="Search"],button[data-agy-original-aria-label*="Search"],button[aria-label*="搜索"],button[aria-label*="搜尋"]');
         if (!searchBtn) {
           const forwardBtn = document.querySelector('button[data-agy-original-aria-label="Go Forward"],button[aria-label="Go Forward"],button[aria-label="前进"],button[aria-label="前進"]');
           if (forwardBtn?.parentElement) {
