@@ -1,4 +1,5 @@
 (() => {
+  const ACTIVE_KEY = Symbol.for('agy.workspacePriority.active');
   const PRIORITY_STORAGE_KEY = 'agy-powertools:priority-state-v1';
   const PRIORITY_COLLAPSED_KEY = 'agy-priority-collapsed';
   const PRIORITY_WINDOW_MS = {
@@ -14,8 +15,7 @@
   const SIDEBAR_SELECTOR = [
     '[role="navigation"][aria-label="Sidebar"]', '[role="navigation"][data-agy-original-aria-label="Sidebar"]',
     '[role="navigation"][aria-label="侧边栏"]', '[role="navigation"][aria-label="側邊欄"]',
-    '[role="navigation"][aria-label="边栏"]', '[role="navigation"][aria-label="邊欄"]',
-    '[data-testid="sidebar"]'
+    '[role="navigation"][aria-label="边栏"]', '[role="navigation"][aria-label="邊欄"]'
   ].join(',');
   const PICKER_LABELS = [
     'button[data-agy-original-aria-label="Open Conversation Picker"]',
@@ -35,6 +35,7 @@
 
   // The full Priority/Bell/taskbar/upgrade experience; the host only supplies generic roots and hooks.
   globalThis.__agyCreateWorkspacePriority = function createWorkspacePriority(env, host = {}) {
+    document[ACTIVE_KEY]?.dispose();
     const R = env.R, h = env.h;
     const adapter = env.adapter, request = env.request;
     const uiText = env.uiText, t = env.t;
@@ -152,7 +153,10 @@
     }
 
     function persistPriorityState() {
+      if (disposed) return;
       const serialized = { open: Boolean(sidebarFocusOpen), entries: [...priorityLedger].slice(-100) };
+      // Re-enabling Max in this window reuses the host's initial snapshot.
+      if (priorityHostHydrated) globalThis.__agyInitialPriorityState = serialized;
       try {
         globalThis.localStorage?.setItem(PRIORITY_STORAGE_KEY, JSON.stringify(serialized));
       } catch {}
@@ -337,6 +341,7 @@
     }
 
     function handleSidebarBellClick(event) {
+      if (disposed || !options().enabled || !options().sidebarFocusBell) return;
       event?.preventDefault?.();
       event?.stopPropagation?.();
       if (sidebarFocusOpen && priorityCollapsed) {
@@ -649,13 +654,12 @@
     const sidebarNav = root => adapter.dom?.query?.('sidebarNavItems', root) || root.querySelector('[data-testid="sidebar-navigation-items"]');
     const sidebarList = root => adapter.dom?.query?.('sidebarList', root) || root.querySelector('[data-testid="conversation-list-sidebar"]');
 
-    const sidebarContainer = '[role="navigation"],nav,aside';
-
     function findSidebar() {
-      return document.querySelector(SIDEBAR_SELECTOR)
-        || adapter.dom?.query?.('sidebar', document)
-        || sidebarNav(document)?.closest?.(sidebarContainer)
-        || sidebarList(document)?.closest?.(sidebarContainer);
+      const container = '[role="navigation"],nav,aside';
+      return adapter.dom?.query?.('sidebar') || document.querySelector('[data-testid="sidebar"]')
+        || sidebarNav(document)?.closest?.(container)
+        || sidebarList(document)?.closest?.(container)
+        || document.querySelector(SIDEBAR_SELECTOR);
     }
 
     function priorityAnchor(sidebar) {
@@ -687,7 +691,7 @@
         env.dropRoot?.('sidebar-bell');
         env.dropRoot?.('sidebar-focus');
       } else {
-        let searchBtn = adapter.dom?.query?.('sidebarSearch', document)
+        let searchBtn = adapter.dom?.query?.('sidebarSearch')
           || document.querySelector('[data-testid="sidebar-search-button"],[data-testid="conversation-picker-trigger"]')
           || document.querySelector(PICKER_LABELS);
         const sidebar = (sidebarFocusOpen || !searchBtn) && findSidebar();
@@ -716,6 +720,7 @@
         const toolbarEl = document.querySelector('[data-testid="pane-titlebar-toolbar"]');
         const toolbarRow = toolbarEl?.lastElementChild?.matches?.('div:not([aria-hidden="true"])') ? toolbarEl.lastElementChild : toolbarEl;
         if (toolbarRow) env.renderRoot?.('new-chat-aux-toggle', toolbarRow, null, toolbarRow, h(NewChatAuxToggle), 'new-chat-aux-toggle');
+        else env.dropRoot?.('new-chat-aux-toggle');
       } else {
         env.dropRoot?.('new-chat-aux-toggle');
       }
@@ -754,12 +759,13 @@
     if (titleObserver && titleElement) titleObserver.observe(titleElement, { childList: true, characterData: true, subtree: true });
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('focus', () => {
+        if (disposed || !options().enabled) return;
         const id = env.currentId?.() || '';
         if (id) unfocusedFinishedIds.delete(id);
         if (options().enabled && options().sidebarFocusBell) syncPriorityItems({ activeId: id, focused: true });
         syncTaskbarBadge();
       }, { signal: signalController.signal });
-      window.addEventListener('blur', () => syncTaskbarBadge(), { signal: signalController.signal });
+      window.addEventListener('blur', () => { if (!disposed && options().enabled) syncTaskbarBadge(); }, { signal: signalController.signal });
     }
 
     // Client update guard.
@@ -792,7 +798,7 @@
 
     // Session search shortcut.
     document.addEventListener('keydown', event => {
-      if (!options().enabled || !options().sessionSearch || !options().sessionSearchShortcut || event.defaultPrevented || event.isComposing) return;
+      if (disposed || !options().enabled || !options().sessionSearch || !options().sessionSearchShortcut || event.defaultPrevented || event.isComposing) return;
       if ((event.metaKey || event.ctrlKey) && event.altKey && !event.shiftKey && (event.code === 'KeyF' || String(event.key || '').toLowerCase() === 'f')) {
         if (event.target?.closest?.('.xterm, [data-testid="terminal"]')) return;
         event.preventDefault();
@@ -801,21 +807,33 @@
       }
     }, { capture: true, signal: signalController.signal });
 
+    let restoreMenuAnchor;
     function openMenuAtPointer(button, event, priorityId = '') {
       event.preventDefault(); event.stopPropagation();
-      priorityMenuTargetId = priorityId || '';
       if (button.getAttribute('aria-expanded') === 'true') return;
+      restoreMenuAnchor?.();
+      priorityMenuTargetId = priorityId;
       const { clientX: x, clientY: y } = event;
+      const original = Object.getOwnPropertyDescriptor(button, 'getBoundingClientRect');
+      const atPointer = () => new DOMRect(x, y);
+      let timer;
       const restore = () => {
+        if (restoreMenuAnchor !== restore) return;
+        restoreMenuAnchor = null;
+        clearTimeout(timer);
         watch.disconnect();
-        delete button.getBoundingClientRect;
+        if (button.getBoundingClientRect === atPointer) {
+          if (original) Object.defineProperty(button, 'getBoundingClientRect', original);
+          else delete button.getBoundingClientRect;
+        }
         if (priorityId && priorityMenuTargetId === priorityId) priorityMenuTargetId = '';
       };
       const watch = new MutationObserver(() => { if (button.getAttribute('aria-expanded') !== 'true') restore(); });
       watch.observe(button, { attributes: true, attributeFilter: ['aria-expanded'] });
-      button.getBoundingClientRect = () => new DOMRect(x, y);
-      button.click();
-      setTimeout(() => { if (button.getAttribute('aria-expanded') !== 'true') restore(); }, 300);
+      restoreMenuAnchor = restore;
+      button.getBoundingClientRect = atPointer;
+      timer = setTimeout(() => { if (button.getAttribute('aria-expanded') !== 'true') restore(); }, 300);
+      try { button.click(); } catch (error) { restore(); throw error; }
     }
 
     function PriorityConversationContextMenu({ x, y, id, onClose }) {
@@ -1122,7 +1140,7 @@
     }
 
     document.addEventListener('contextmenu', event => {
-      if (!options().enabled) return;
+      if (disposed || !options().enabled) return;
       // Priority items reuse the menu of their native row when mounted, injecting Remove from Priority via priorityMenuTargetId.
       const focusId = event.target.closest?.('[data-testid="agy-sidebar-focus-item"]')?.dataset.conversationId;
       if (!focusId) priorityMenuTargetId = '';
@@ -1162,7 +1180,7 @@
     }, { capture: true, signal: signalController.signal });
 
     document.addEventListener('mousedown', event => {
-      if (!priorityMenuOpen) return;
+      if (disposed || !options().enabled || !priorityMenuOpen) return;
       if (event.target?.closest?.('[data-testid="agy-priority-options-menu"],[data-testid="agy-priority-options-btn"]')) return;
       priorityMenuOpen = false;
       env.mount?.(); env.emit?.();
@@ -1189,6 +1207,7 @@
       renderSidebarUi();
     }
     function syncOptions() {
+      if (disposed) return;
       if (options().enabled && options().sidebarFocusBell) syncPriorityItems();
       else { sidebarFocusOpen = false; priorityMenuOpen = false; }
       renderSidebarUi();
@@ -1196,7 +1215,9 @@
     function dispose() {
       if (disposed) return;
       disposed = true;
+      if (document[ACTIVE_KEY] === api) delete document[ACTIVE_KEY];
       signalController.abort();
+      restoreMenuAnchor?.();
       for (const off of offHooks.splice(0)) { try { off?.(); } catch {} }
       titleObserver?.disconnect();
       styleEl?.remove?.();
@@ -1207,7 +1228,7 @@
       priorityLedger.clear();
     }
     syncTaskbarBadge();
-    return {
+    const api = {
       syncOptions,
       syncDom,
       syncExecution: execution => syncTaskbarBadge(execution),
@@ -1216,6 +1237,8 @@
       clearReadPriorityChats,
       dispose
     };
+    document[ACTIVE_KEY] = api;
+    return api;
   };
 
   // The conversation menu is shared by all plugins; workspace-nav adds its project pin and Priority dismiss entries.
