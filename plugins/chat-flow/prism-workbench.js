@@ -2,6 +2,7 @@
   const EFFORT_STORAGE_KEY = 'agy.effortMemory.v1';
   const EFFORT_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
   const CODE_FOLD_MIN_LINES = 48;
+  const ACTIVE_WORKBENCH = Symbol.for('agy.chatFlow.workbench');
   const TABLE_PAGE_LIMIT = 100;
   const FONT_SPECIMEN_SIZES = [12, 16, 20, 28, 36, 48];
   const OMNI_EXT_KINDS = {
@@ -49,6 +50,7 @@
   };
 
   function createWorkbench(env = {}) {
+    document[ACTIVE_WORKBENCH]?.dispose();
     let disposed = false;
     let syncedOptions = null;
     let syncTimer = null;
@@ -87,9 +89,7 @@
     const titleCache = new Map(); // cacheKey -> translated
 
     // Code block fold state
-    const stickyCodeHeaders = new Set();
-    const foldedPreEls = new Set();
-    const injectedCodeNodes = new Set();
+    const codeFolds = new Map();
 
     // Inline step diff state
     const diffDrawerMap = new WeakMap(); // row -> { drawer, open, loading, path }
@@ -280,6 +280,11 @@
         }
       }
       return node;
+    }
+
+    function removeStyles() {
+      for (const style of document.querySelectorAll('style[data-agy-workbench-style]')) style.remove();
+      styleEl = null;
     }
 
     function injectStyles() {
@@ -2581,7 +2586,15 @@
     // 3. Code Block Sticky Header & Manual Fold + Inline Step Diff
     // =========================================================================
     function countCodeLines(pre) {
-      const code = pre.querySelector?.('code') || pre;
+      // A pre can also wrap a diagram or media. Only count actual code or plain text.
+      const dom = env.adapter?.dom;
+      const block = dom?.query?.('codeBlock', pre) || pre.querySelector('.code-block');
+      if (block?.closest('pre') === pre) {
+        const rows = dom?.queryAll?.('codeLine', block)?.length || block.querySelectorAll('.code-line').length;
+        if (rows) return rows;
+      }
+      const code = pre.children.length ? pre.querySelector('code') : pre;
+      if (code !== pre && code?.parentElement !== pre) return 0;
       const raw = String(code.textContent || '');
       const trimmed = raw.endsWith('\n') ? raw.slice(0, -1) : raw;
       return trimmed ? trimmed.split('\n').length : 0;
@@ -2591,14 +2604,13 @@
       const wasFolded = pre.getAttribute?.('data-agy-code-folded') === '1';
       if (wasFolded) {
         pre.removeAttribute?.('data-agy-code-folded');
-        foldedPreEls.delete(pre);
         btn.setAttribute?.('aria-expanded', 'true');
         btn.textContent = tr(`折叠 (${lineCount}行)`, `Fold (${lineCount} lines)`);
         return;
       }
 
       // Measure scroll position BEFORE folding to prevent viewport jumps
-      const viewport = pre.closest?.('[data-testid="autoscroll-viewport"]') || document.querySelector?.('[data-testid="autoscroll-viewport"]');
+      const viewport = env.adapter?.dom?.closest?.(pre, 'autoscrollViewport') || pre.closest('[data-testid="autoscroll-viewport"]');
       const preRectBefore = pre.getBoundingClientRect?.();
       const vpRect = viewport?.getBoundingClientRect?.();
       const heightBefore = preRectBefore?.height ?? pre.offsetHeight ?? 0;
@@ -2608,7 +2620,6 @@
       const scrolledPastTop = preTopRel < 0;
 
       pre.setAttribute?.('data-agy-code-folded', '1');
-      foldedPreEls.add(pre);
       btn.setAttribute?.('aria-expanded', 'false');
       btn.textContent = tr(`展开 (${lineCount}行)`, `Expand (${lineCount} lines)`);
 
@@ -2623,17 +2634,39 @@
       }
     }
 
-    let codeFoldBtnByPre = new WeakMap();
+    function onCodeFoldClick(event) {
+      if (disposed) return;
+      const opts = getOpts();
+      if (!opts.enabled || !opts.codeBlockFold) return;
+      const btn = event.currentTarget;
+      const pre = btn.parentElement?.nextElementSibling;
+      if (codeFolds.get(pre)?.btn !== btn || pre.closest('[data-streaming="true"]')) return;
+      const lines = countCodeLines(pre);
+      if (lines < CODE_FOLD_MIN_LINES) return;
+      event.preventDefault();
+      event.stopPropagation();
+      toggleCodeFold(pre, btn, lines);
+    }
+
+    function removeCodeFold(pre) {
+      const { header, btn } = codeFolds.get(pre);
+      btn?.removeEventListener?.('click', onCodeFoldClick);
+      btn?.remove();
+      header.classList.remove('agy-code-sticky-header');
+      if (header.classList.contains('agy-code-synth-header')) header.remove();
+      pre.removeAttribute('data-agy-code-folded');
+      codeFolds.delete(pre);
+    }
 
     function cleanupCodeFold() {
       document.documentElement?.removeAttribute?.('data-agy-code-fold');
-      for (const pre of foldedPreEls) pre.removeAttribute?.('data-agy-code-folded');
-      foldedPreEls.clear();
-      for (const hEl of stickyCodeHeaders) hEl.classList?.remove?.('agy-code-sticky-header');
-      stickyCodeHeaders.clear();
-      for (const node of injectedCodeNodes) node.remove?.();
-      injectedCodeNodes.clear();
-      codeFoldBtnByPre = new WeakMap();
+      for (const pre of codeFolds.keys()) removeCodeFold(pre);
+      // A previous plugin version may have left decorations on unrelated host nodes.
+      for (const node of document.querySelectorAll('.agy-code-sticky-header, .agy-code-synth-header, [data-testid="agy-code-fold-btn"], pre[data-agy-code-folded]')) {
+        node.classList.remove('agy-code-sticky-header');
+        node.removeAttribute('data-agy-code-folded');
+        if (node.matches('.agy-code-synth-header, [data-testid="agy-code-fold-btn"]')) node.remove();
+      }
     }
 
     function syncCodeFold() {
@@ -2643,69 +2676,70 @@
         return;
       }
       document.documentElement?.setAttribute?.('data-agy-code-fold', '1');
-      const containers = [...(document.querySelectorAll?.('[data-testid="conversation-view"], [data-testid="artifact-view"]') || [])];
-      const pres = [];
-      for (const c of containers) {
-        for (const p of c.querySelectorAll?.('pre') || []) pres.push(p);
+      const dom = env.adapter?.dom;
+      const containers = new Set([
+        ...(dom?.queryAll?.('conversationView') ?? document.querySelectorAll('[data-testid="conversation-view"]')),
+        ...(dom?.queryAll?.('artifactView') || []),
+        ...document.querySelectorAll('[data-testid="artifact-view"]')
+      ]);
+      const blocks = new Map();
+      for (const container of containers) {
+        for (const pre of container.querySelectorAll('pre')) {
+          if (blocks.has(pre) || pre.closest('[data-agy-powertools-root], [data-streaming="true"]')) continue;
+          const lineCount = countCodeLines(pre);
+          if (lineCount) blocks.set(pre, lineCount);
+        }
       }
 
-      for (const pre of pres) {
-        if (pre.closest?.('[data-agy-powertools-root]')) continue;
-        if (pre.closest?.('[data-streaming="true"]')) continue;
-
-        let header = pre.previousElementSibling;
-        if (header?.matches?.('pre') || (header && !header.matches?.('[data-testid="code-block-header"], .code-header, header, .agy-code-synth-header') && !header.querySelector?.('button'))) {
-          header = null;
+      // Release obsolete controls before a replacement pre can reuse the same header.
+      for (const [pre, { header, btn }] of codeFolds) {
+        if (!blocks.has(pre) || pre.previousElementSibling !== header ||
+            (btn && (btn.parentElement !== header || blocks.get(pre) < CODE_FOLD_MIN_LINES))) {
+          removeCodeFold(pre);
         }
-        if (header) {
-          header.classList?.add?.('agy-code-sticky-header');
-          stickyCodeHeaders.add(header);
-        }
-
-        const lineCount = countCodeLines(pre);
-        if (lineCount < CODE_FOLD_MIN_LINES) continue;
-
-        const trackedBtn = codeFoldBtnByPre.get(pre);
-        const existingBtn = header && trackedBtn?.parentElement === header ? trackedBtn : null;
-        const isFolded = pre.getAttribute?.('data-agy-code-folded') === '1';
-        const label = isFolded ? tr(`展开 (${lineCount}行)`, `Expand (${lineCount} lines)`) : tr(`折叠 (${lineCount}行)`, `Fold (${lineCount} lines)`);
-        if (existingBtn) {
-          if (existingBtn.textContent !== label) existingBtn.textContent = label;
-          continue;
-        }
-        if (trackedBtn) { trackedBtn.remove?.(); injectedCodeNodes.delete(trackedBtn); }
-        const staleBtn = header?.querySelector?.('[data-testid="agy-code-fold-btn"]');
-        if (staleBtn) { staleBtn.remove?.(); injectedCodeNodes.delete(staleBtn); }
-
-        if (!header && pre.parentElement) {
+      }
+      for (const [pre, lineCount] of blocks) {
+        const previous = pre.previousElementSibling;
+        const tracked = codeFolds.get(pre);
+        const isHeader = previous && (dom?.matches?.(previous, 'codeBlockHeader') ||
+          previous.matches('[data-testid="code-block-header"], .code-header') ||
+          (tracked && previous.classList.contains('agy-code-synth-header')));
+        if (tracked && !isHeader) removeCodeFold(pre);
+        let header = isHeader ? previous : null;
+        if (!header) {
+          if (lineCount < CODE_FOLD_MIN_LINES) continue;
           header = el('div', {
-            className: 'agy-code-sticky-header agy-code-synth-header',
+            className: 'agy-code-synth-header',
             'data-agy-powertools-root': 'workbench-code-fold',
             translate: 'no',
             'data-agy-no-translate': 'true'
           });
           pre.parentElement.insertBefore(header, pre);
-          injectedCodeNodes.add(header);
-          stickyCodeHeaders.add(header);
         }
-        if (!header) continue;
-
+        header.classList.add('agy-code-sticky-header');
+        const existingBtn = codeFolds.get(pre)?.btn;
+        if (!existingBtn) header.querySelector('[data-testid="agy-code-fold-btn"]')?.remove();
+        if (lineCount < CODE_FOLD_MIN_LINES) {
+          if (!tracked) codeFolds.set(pre, { header });
+          continue;
+        }
+        const isFolded = pre.getAttribute('data-agy-code-folded') === '1';
+        const label = isFolded ? tr(`展开 (${lineCount}行)`, `Expand (${lineCount} lines)`) : tr(`折叠 (${lineCount}行)`, `Fold (${lineCount} lines)`);
+        if (existingBtn) {
+          if (existingBtn.textContent !== label) existingBtn.textContent = label;
+          continue;
+        }
         const btn = el('button', {
           type: 'button',
           className: 'agy-code-fold-btn',
           'data-testid': 'agy-code-fold-btn',
           'data-agy-powertools-root': 'workbench-code-fold',
           'aria-expanded': String(!isFolded),
-          textContent: label,
-          onClick: e => {
-            e.preventDefault();
-            e.stopPropagation();
-            toggleCodeFold(pre, btn, countCodeLines(pre));
-          }
+          textContent: label
         });
+        btn.addEventListener('click', onCodeFoldClick);
         header.appendChild(btn);
-        injectedCodeNodes.add(btn);
-        codeFoldBtnByPre.set(pre, btn);
+        codeFolds.set(pre, { header, btn });
       }
     }
 
@@ -4386,9 +4420,6 @@
     function runSync() {
       if (disposed) return;
       pruneDisconnected(trackedTitleEls);
-      pruneDisconnected(stickyCodeHeaders);
-      pruneDisconnected(foldedPreEls);
-      pruneDisconnected(injectedCodeNodes);
       pruneDisconnected(injectedDiffNodes);
       pruneDisconnected(chatHiddenRows);
       pruneDisconnected(trackedChatRows);
@@ -4397,6 +4428,7 @@
       }
       const opts = getOpts();
       if (!opts.enabled) {
+        removeStyles();
         closeRailPopover();
         closeQuickMenu();
         closeOmniViewer();
@@ -4503,15 +4535,13 @@
         scheduleSync();
       });
       try {
-        observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-expanded', 'aria-selected', 'data-state'] });
+        observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-expanded', 'aria-selected', 'data-state', 'data-streaming'] });
       } catch {
         try { observer.observe(document.body, { childList: true, subtree: true }); } catch {}
       }
     }
 
-    runSync();
-
-    return {
+    const api = {
       sync(nextOptions) {
         if (disposed) return;
         syncedOptions = nextOptions && typeof nextOptions === 'object' ? { ...nextOptions } : null;
@@ -4531,6 +4561,7 @@
       dispose() {
         if (disposed) return;
         disposed = true;
+        if (document[ACTIVE_WORKBENCH] === api) delete document[ACTIVE_WORKBENCH];
         if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
         observer?.disconnect?.();
         ac?.abort?.();
@@ -4547,10 +4578,14 @@
         for (const bar of document.querySelectorAll?.('[data-agy-effort-slider="1"], [data-agy-effort-sep="1"], [data-agy-codex-back="1"]') || []) bar.remove?.();
         setEffortSliderReadyAttr(false);
         clearTriggerEffortTint();
-        styleEl?.remove?.();
-        styleEl = null;
+        removeStyles();
       }
     };
+    document[ACTIVE_WORKBENCH] = api;
+    removeStyles();
+    cleanupCodeFold();
+    runSync();
+    return api;
   }
 
   globalThis.__agyCreateWorkbench = createWorkbench;

@@ -2248,6 +2248,177 @@ test('effortSlider pre-cloak clears data-agy-codex-selector when an open model p
   wb.dispose();
 });
 
+test('codeBlockFold leaves tables and unrelated controls alone before diagrams, short and long code (#208)', () => {
+  const dom = createMockDom();
+  const { document } = dom;
+  const view = document.body.appendChild(document.createElement('div'));
+  view.setAttribute('data-testid', 'conversation-view');
+  for (const kind of ['mermaid-wrapper', 'md-image-strip', 'carousel', 'md-math-display', 'short', 'long', 'toolbar']) {
+    const host = view.appendChild(document.createElement(kind === 'toolbar' ? 'header' : 'div'));
+    if (kind !== 'toolbar') host.className = 'md-table-host';
+    host.appendChild(document.createElement('button')).textContent = 'Copy';
+    const pre = view.appendChild(document.createElement('pre'));
+    const code = ['short', 'long', 'toolbar'].includes(kind);
+    const content = pre.appendChild(document.createElement(code ? 'code' : 'div'));
+    if (!code) content.className = kind;
+    content.textContent = 'line\n'.repeat(kind === 'short' ? 47 : 48);
+  }
+  const wb = dom.createWorkbench();
+  wb.sync();
+  for (const host of view.querySelectorAll('.md-table-host, header')) {
+    assert.equal(host.classList.contains('agy-code-sticky-header'), false);
+    assert.equal(host.querySelectorAll('button').length, 1);
+  }
+  assert.equal(view.querySelectorAll('.agy-code-synth-header').length, 2);
+  assert.equal(view.querySelectorAll('.agy-code-fold-btn').length, 2);
+  for (const btn of view.querySelectorAll('.agy-code-fold-btn')) {
+    const pre = btn.parentElement.nextElementSibling;
+    assert.ok(pre.querySelector('code'));
+    btn.click();
+    assert.equal(pre.getAttribute('data-agy-code-folded'), '1');
+  }
+  wb.dispose();
+});
+
+test('codeBlockFold counts rendered code rows and removes obsolete controls when a block changes or disappears', () => {
+  const dom = createMockDom();
+  const { document } = dom;
+  const view = document.body.appendChild(document.createElement('div'));
+  view.setAttribute('data-testid', 'artifact-view');
+  const pre = view.appendChild(document.createElement('pre'));
+  const surface = pre.appendChild(document.createElement('div'));
+  surface.className = 'md-code-surface';
+  const block = surface.appendChild(document.createElement('div'));
+  block.className = 'code-block';
+  for (let i = 0; i < 48; i++) {
+    const row = block.appendChild(document.createElement('div'));
+    row.className = 'code-line';
+    row.textContent = 'content';
+  }
+  const wb = dom.createWorkbench();
+  const btn = view.querySelector('.agy-code-fold-btn');
+  assert.match(btn?.textContent || '', /48/);
+  btn.click();
+  assert.equal(pre.getAttribute('data-agy-code-folded'), '1');
+  block.firstChild.remove();
+  wb.sync();
+  assert.equal(pre.hasAttribute('data-agy-code-folded'), false);
+  assert.equal(view.querySelector('.agy-code-synth-header'), null);
+  pre.textContent = 'line\n'.repeat(50);
+  wb.sync();
+  assert.ok(view.querySelector('.agy-code-fold-btn'));
+  pre.remove();
+  wb.sync();
+  assert.equal(view.querySelector('.agy-code-synth-header'), null);
+  wb.dispose();
+});
+
+test('codeBlockFold respects adapter anchors, streaming and disabled settings without swallowing stale clicks', () => {
+  const dom = createMockDom();
+  const { document } = dom;
+  const view = document.body.appendChild(document.createElement('div'));
+  const header = view.appendChild(document.createElement('div'));
+  const pre = view.appendChild(document.createElement('pre'));
+  pre.textContent = 'line\n'.repeat(48);
+  const adapter = { dom: {
+    queryAll: key => key === 'conversationView' ? [view] : [],
+    matches: (el, key) => key === 'codeBlockHeader' && el === header
+  } };
+  const opts = { enabled: true, codeBlockFold: true };
+  const wb = dom.createWorkbench({ adapter, options: () => opts });
+  const btn = header.querySelector('.agy-code-fold-btn');
+  assert.ok(btn);
+  opts.codeBlockFold = false;
+  assert.equal(btn.dispatchEvent({ type: 'click' }), true);
+  assert.equal(pre.hasAttribute('data-agy-code-folded'), false);
+  wb.sync();
+  assert.equal(header.classList.contains('agy-code-sticky-header'), false);
+  opts.codeBlockFold = true;
+  wb.sync();
+  header.querySelector('.agy-code-fold-btn').click();
+  view.setAttribute('data-streaming', 'true');
+  wb.sync();
+  assert.equal(pre.hasAttribute('data-agy-code-folded'), false);
+  assert.equal(header.querySelector('.agy-code-fold-btn'), null);
+  assert.equal(btn.dispatchEvent({ type: 'click' }), true);
+  wb.dispose();
+});
+
+test('codeBlockFold replaces cloned controls and never scrolls a different conversation', () => {
+  const dom = createMockDom();
+  const { document } = dom;
+  const viewport = document.body.appendChild(document.createElement('div'));
+  viewport.setAttribute('data-testid', 'autoscroll-viewport');
+  viewport.scrollTop = 450;
+  const view = document.body.appendChild(document.createElement('div'));
+  view.setAttribute('data-testid', 'artifact-view');
+  const header = view.appendChild(document.createElement('div'));
+  header.className = 'code-header';
+  const pre = view.appendChild(document.createElement('pre'));
+  pre._rectFn = node => ({ top: -200, height: node.hasAttribute('data-agy-code-folded') ? 112 : 800 });
+  const code = pre.appendChild(document.createElement('code'));
+  code.className = 'code-block';
+  code.textContent = 'line\n'.repeat(48);
+  const wb = dom.createWorkbench();
+  assert.ok(header.querySelector('.agy-code-fold-btn'));
+  const copy = view.insertBefore(header.cloneNode(true), pre);
+  header.remove();
+  wb.sync();
+  assert.equal(copy.querySelectorAll('.agy-code-fold-btn').length, 1);
+  copy.querySelector('.agy-code-fold-btn').click();
+  assert.equal(pre.getAttribute('data-agy-code-folded'), '1');
+  assert.equal(viewport.scrollTop, 450);
+  wb.dispose();
+});
+
+test('codeBlockFold cleans stale table decorations and survives workbench replacement, disable and disposal', () => {
+  const dom = createMockDom();
+  const { document } = dom;
+  const view = document.body.appendChild(document.createElement('div'));
+  view.setAttribute('data-testid', 'conversation-view');
+  const style = document.head.appendChild(document.createElement('style'));
+  style.setAttribute('data-agy-workbench-style', '1');
+  style.id = 'agy-workbench-style';
+  const table = view.appendChild(document.createElement('div'));
+  table.className = 'md-table-host agy-code-sticky-header';
+  const copy = table.appendChild(document.createElement('button'));
+  const stale = table.appendChild(document.createElement('button'));
+  stale.setAttribute('data-testid', 'agy-code-fold-btn');
+  const pre = view.appendChild(document.createElement('pre'));
+  pre.textContent = 'line\n'.repeat(48);
+  const first = dom.createWorkbench();
+  assert.equal(style.isConnected, false);
+  assert.equal(table.className, 'md-table-host');
+  assert.equal(table.firstChild, copy);
+  assert.equal(table.children.length, 1);
+  const old = view.querySelector('.agy-code-fold-btn');
+  old.click();
+  vm.runInContext(source, dom.context);
+  const second = dom.createWorkbench();
+  first.dispose();
+  assert.equal(document.querySelectorAll('#agy-workbench-style').length, 1);
+  assert.equal(view.querySelectorAll('.agy-code-fold-btn').length, 1);
+  assert.equal(old.dispatchEvent({ type: 'click' }), true);
+  assert.equal(pre.hasAttribute('data-agy-code-folded'), false);
+  second.sync({ enabled: false });
+  assert.equal(document.querySelector('#agy-workbench-style'), null);
+  assert.equal(view.querySelector('.agy-code-synth-header'), null);
+  table.classList.add('agy-code-sticky-header');
+  table.appendChild(stale);
+  pre.setAttribute('data-agy-code-folded', '1');
+  second.sync({ enabled: false });
+  assert.equal(table.className, 'md-table-host');
+  assert.equal(table.children.length, 1);
+  assert.equal(pre.hasAttribute('data-agy-code-folded'), false);
+  second.sync({ enabled: true });
+  const live = view.querySelector('.agy-code-fold-btn');
+  live.click();
+  assert.equal(pre.getAttribute('data-agy-code-folded'), '1');
+  second.dispose();
+  assert.equal(live.dispatchEvent({ type: 'click' }), true);
+  assert.equal(document.querySelector('.agy-code-sticky-header, .agy-code-fold-btn, [data-agy-code-folded], [data-agy-code-fold]'), null);
+});
+
 test('codeBlockFold attaches independent fold buttons to sibling <pre> blocks in the same container', () => {
   const dom = createMockDom();
   const { document } = dom;
