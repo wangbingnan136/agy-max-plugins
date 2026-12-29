@@ -346,8 +346,10 @@
 
     const goalAutoPausing = new Set();
     const goalResuming = new Set();
+    const OPTIMISTIC_PAUSE_RETRY_MS = 5000;
+    const optimisticPauseBackoff = new Map();
     let lastAutoPauseRefreshKey = '';
-    async function updateConversationGoalStatus(conversationId, nextStatus) {
+    async function updateConversationGoalStatus(conversationId, nextStatus, { skipCancel = false } = {}) {
       const current = effectiveGoalFor(conversationId);
       if (!conversationId) return null;
       if (nextStatus === 'active' && goalResuming.has(conversationId)) return current;
@@ -355,15 +357,18 @@
       const currentData = stateForConversation(conversationId);
       const exec = adapter.executionState?.(conversationId);
       const hadNative = Boolean(currentData?.transcriptGoal?.status === 'active');
-      if ((nextStatus === 'paused' || nextStatus === 'cleared') && conversationId === currentId() && isExecActive(exec)) {
+      if (!skipCancel && (nextStatus === 'paused' || nextStatus === 'cleared') && conversationId === currentId() && isExecActive(exec)) {
         await adapter.cancelInvocation?.(conversationId);
       }
       const lastTurn = currentData?.turns?.at(-1);
-      const turnActive = isExecActive(exec) || lastTurn?.status === 'running' || lastTurn?.status === 'canceling';
+      const execKnown = Boolean(exec && Number.isInteger(exec.status) && exec.status > 0);
+      const turnActive = isExecActive(exec) || (!execKnown && (lastTurn?.status === 'running' || lastTurn?.status === 'canceling'));
       const activeTurnStart = exec?.userTurnStartStepIndex ?? exec?.turnStartStepIndex ?? lastTurn?.stepIndexStart ?? -1;
-      const currentStepIndex = turnActive
-        ? (activeTurnStart >= 0 ? activeTurnStart - 1 : -1)
-        : Math.max(lastTurn?.stepIndexEnd ?? -1, exec?.lastStepIndex ?? -1, exec?.turnStartStepIndex ?? -1, current?.stepIndex ?? -1);
+      const tipStep = Math.max(lastTurn?.stepIndexEnd ?? -1, exec?.lastStepIndex ?? -1, exec?.turnStartStepIndex ?? -1);
+      const generatingNow = Boolean(exec && [2, 3, 4].includes(exec.status)) || !execKnown;
+      const currentStepIndex = turnActive && generatingNow
+        ? Math.max(activeTurnStart >= 0 ? activeTurnStart - 1 : -1, tipStep > 0 ? tipStep - 1 : -1)
+        : Math.max(tipStep, current?.stepIndex ?? -1);
       const res = await request('goal.setStatus', {
         conversationId,
         status: nextStatus,
@@ -903,8 +908,13 @@
       if (!cid || !('goal' in data)) return;
       const prev = goalOverrides.get(cid);
       if (!data.goal && prev?.optimistic && prev.status === 'active' && Date.now() - (prev.startedAtMs || 0) < 5000 && isExecActive(adapter.executionState?.(cid))) return;
-      if (data.goal) goalOverrides.set(cid, data.goal);
-      else goalOverrides.delete(cid);
+      if (data.goal) {
+        goalOverrides.set(cid, data.goal);
+        if (!data.goal.optimistic) optimisticPauseBackoff.delete(cid);
+      } else {
+        goalOverrides.delete(cid);
+        optimisticPauseBackoff.delete(cid);
+      }
       syncGoalToAdapter(cid, data.goal);
     }
 
@@ -914,12 +924,12 @@
 
     const stopGoalDetect = adapter.onGoalDetected?.((cid, detected) => {
       if (!cid || !detected) return;
+      optimisticPauseBackoff.delete(cid);
       goalOverrides.set(cid, detected);
-      if (detected.status === 'paused' && detected.optimistic) {
-        void updateConversationGoalStatus(cid, 'paused');
-        return;
-      }
       mount(); emit();
+      if (detected.status === 'paused' && detected.optimistic) {
+        void updateConversationGoalStatus(cid, 'paused', { skipCancel: true }).catch(() => {});
+      }
     });
 
     function extendConversationMenu(items, ctx) {
@@ -1405,21 +1415,36 @@
         const curGoal = effectiveGoalFor(activeId);
         if (curGoal?.status === 'active') {
           const liveExec = adapter.executionState?.(activeId);
-          if (liveExec?.status === 1 && [1, 2, 3, 6, 11].includes(liveExec.terminationReason)) {
+          const hasActiveBackground = Boolean(
+            liveExec && (
+              liveExec.notFullyIdle === true ||
+              liveExec.hasRunningSubagents === true ||
+              (Array.isArray(liveExec.activeSubagents) && liveExec.activeSubagents.length > 0) ||
+              (liveExec.waitingStepsCount || 0) > 0 ||
+              liveExec.live?.waiting === true
+            )
+          );
+          if (liveExec?.status === 1 && [1, 2, 3, 6, 11].includes(liveExec.terminationReason) && (liveExec.terminationReason === 2 || !hasActiveBackground)) {
             const threshold = Number.isInteger(curGoal.activeAfterStepIndex)
               ? curGoal.activeAfterStepIndex
               : (Number.isInteger(curGoal.stepIndex) ? curGoal.stepIndex - 1 : -1);
             const execStep = liveExec.lastStepIndex ?? liveExec.turnStartStepIndex ?? -1;
             if (execStep > threshold) {
+              const autoPauseKey = `${activeId}:${execStep}:${liveExec.terminationReason}`;
               if (curGoal.optimistic) {
-                goalAutoPausing.add(activeId);
-                void updateConversationGoalStatus(activeId, 'paused').finally(() => goalAutoPausing.delete(activeId));
-              } else {
-                const refreshKey = `${activeId}:${execStep}:${liveExec.terminationReason}`;
-                if (lastAutoPauseRefreshKey !== refreshKey) {
-                  lastAutoPauseRefreshKey = refreshKey;
-                  void env.refresh();
+                const prevBackoff = optimisticPauseBackoff.get(activeId);
+                const nowMs = Date.now();
+                if (!prevBackoff || prevBackoff.key !== autoPauseKey || nowMs >= prevBackoff.retryAfterMs) {
+                  optimisticPauseBackoff.set(activeId, { key: autoPauseKey, retryAfterMs: nowMs + OPTIMISTIC_PAUSE_RETRY_MS });
+                  goalAutoPausing.add(activeId);
+                  void updateConversationGoalStatus(activeId, 'paused', { skipCancel: true })
+                    .then(res => { if (res) optimisticPauseBackoff.delete(activeId); })
+                    .catch(() => {})
+                    .finally(() => goalAutoPausing.delete(activeId));
                 }
+              } else if (lastAutoPauseRefreshKey !== autoPauseKey) {
+                lastAutoPauseRefreshKey = autoPauseKey;
+                void env.refresh();
               }
             }
           }
@@ -1450,6 +1475,7 @@
       try { stopOverviewNavigation?.(); } catch {}
       for (const off of offHooks) { try { off(); } catch {} }
       try { stopGoalDetect?.(); } catch {}
+      optimisticPauseBackoff.clear();
       clearResumeEditTimer();
       clearTimeout(pendingAuxCarryTimer);
       clearTimeout(overviewPinResizeTimer);
