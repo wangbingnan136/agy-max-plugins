@@ -10,9 +10,10 @@
 
   let stageUpdatesEnabled=false,goalBarEnabled=false,inlineImagesEnabled=false,prefixLockEnabled=false,docCompactEnabled=false;
   const frozenPlannerSnapshots=new Map();
-  const conversationGoals=new Map(),goalDetectListeners=new Set();
+  const conversationGoals=new Map(),goalDetectListeners=new Set(),editRevertListeners=new Set();
   let pendingEdit=null;
   const suspendedEdits=new Map();
+  const editSubmittingIds=new Set();
   const editListeners=new Set();
   const notifyEdit=()=>{for(const listener of editListeners)listener(pendingEdit);};
   let busyEditCid='';
@@ -24,11 +25,14 @@
   }
   function onEditChange(listener){editListeners.add(listener);return()=>editListeners.delete(listener);}
   function onGoalDetected(listener){goalDetectListeners.add(listener);return()=>goalDetectListeners.delete(listener);}
-  const PASTE_APPENDIX_RE=/\n\n---\n\[Pasted text #\d+[\s\S]*$/;
+  function onEditReverted(listener){editRevertListeners.add(listener);return()=>editRevertListeners.delete(listener);}
+  const SLASH_GOAL_RE=/^\/goal(?=$|\s|[^A-Za-z0-9_-])/i;
+  const SLASH_GOAL_STRIP_RE=/^\/goal(?=$|\s|[^A-Za-z0-9_-])\s*/i;
+  const PASTE_APPENDIX_RE=/\n\n---\n\[(?:Pasted text #\d+|Document:)[\s\S]*$/;
   function userMessageText(element){
     const msg=userMessage(element);
     if(!msg?.step?.items)return '';
-    return kit.extractItemsPlainText(msg.step.items).replace(/^\/goal\b\s*/i,'').replace(PASTE_APPENDIX_RE,'').trim();
+    return kit.extractItemsPlainText(msg.step.items).replace(SLASH_GOAL_STRIP_RE,'').replace(PASTE_APPENDIX_RE,'').trim();
   }
   const goalGuardrailRules={
     run_tests:'Run relevant automated tests or verification commands and ensure they pass before declaring completion.',
@@ -49,7 +53,10 @@
       const checklistBlock=checks.length?`\n\nAcceptance Checklist (every item must be satisfied before emitting <!-- GOAL_COMPLETE -->):\n${checks.map(it=>`- [${it.done?'x':' '}] ${it.text.trim()}`).join('\n')}`:'';
       const rails=Array.isArray(goal.guardrails)?goal.guardrails.map(id=>goalGuardrailRules[id]).filter(Boolean):[];
       const guardrailBlock=rails.length?`\n\nExecution Guardrails:\n${rails.map(rule=>`- ${rule}`).join('\n')}`:'';
-      const pasteNote=/\[Pasted text #\d+/.test(goal.text)?'\n\nEach [Pasted text #N] above stands for text the user pasted in full into the message that set this goal; read it there.':'';
+      const refNotes=[];
+      if(/\[Pasted text #\d+/.test(goal.text))refNotes.push('Each [Pasted text #N] above stands for text the user pasted in full into the message that set this goal; read it there.');
+      if(/\[Document #\d+:/.test(goal.text))refNotes.push('Each [Document #N: ...] above refers to a compacted document attached to the message that set this goal; read its index card and disk paths there.');
+      const pasteNote=refNotes.length?`\n\n${refNotes.join('\n')}`:'';
       return `Active Conversation Goal (treat this as the authoritative current objective, superseding any earlier /goal wording if edited):\n<GOAL>\n${goal.text}${checklistBlock}${guardrailBlock}${pasteNote}\n</GOAL>\nWork thoroughly until every requirement of this goal is fulfilled. Include <!-- GOAL_COMPLETE --> only when this exact goal is completely satisfied, or <!-- GOAL_CANCELLED --> if cancelled.`;
     }
     return '';
@@ -86,10 +93,10 @@
     }
     return {stageUpdates:stageUpdatesEnabled};
   }
-  function collectTailPromptNotes(cascadeId='',inlineImagePromptOverride=null){
+  function collectTailPromptNotes(cascadeId='',inlineImagePromptOverride=null,{skipGoal=false}={}){
     if(!prefixLockEnabled)return '';
     const notes=[];
-    const goalRule=goalBarEnabled&&cascadeId?buildGoalPromptRule(conversationGoals.get(cascadeId)):'';
+    const goalRule=!skipGoal&&goalBarEnabled&&cascadeId?buildGoalPromptRule(conversationGoals.get(cascadeId)):'';
     if(goalRule)notes.push(goalRule);
     const inlineImageRule=inlineImagesEnabled
       ?(inlineImagePromptOverride!==null?inlineImagePromptOverride:(globalThis.__agyInlineImages?.buildPromptSectionForCascade?.(cascadeId)||''))
@@ -131,16 +138,22 @@
     }
     return false;
   }
-  function detectOutgoingGoal(payload){
+  function detectOutgoingGoal(payload,edit=null){
     if(!goalBarEnabled||!payload?.cascadeId)return null;
     const raw=kit.extractItemsPlainText(payload.items);
-    const hasSlash=/^\/goal(?:\s|$)/i.test(raw)||(Array.isArray(payload.items)&&payload.items.some(it=>/^\/?goal$/i.test(slashCommandNameOf(it))));
+    const hasSlash=SLASH_GOAL_RE.test(raw)||(Array.isArray(payload.items)&&payload.items.some(it=>/^\/?goal$/i.test(slashCommandNameOf(it))));
     if(!hasSlash)return null;
-    const cleanText=raw.replace(/^\/goal\b\s*/i,'').replace(PASTE_APPENDIX_RE,'').trim()||'目标任务';
+    const cleanText=raw.replace(SLASH_GOAL_STRIP_RE,'').replace(PASTE_APPENDIX_RE,'').trim()||'目标任务';
     const priorExec=kit.executionState(payload.cascadeId);
-    const activeAfterStepIndex=Math.max(priorExec?.lastStepIndex??-1,priorExec?.turnStartStepIndex??-1);
+    const editingStep=Number.isInteger(edit?.stepIndex)&&edit.stepIndex>=0?edit.stepIndex:-1;
+    const activeAfterStepIndex=editingStep>=0
+      ? editingStep-1
+      : Math.max(priorExec?.lastStepIndex??-1,priorExec?.turnStartStepIndex??-1);
     const now=Date.now();
-    const optimistic={text:cleanText,status:'active',startedAtMs:now,updatedAtMs:now,activeAfterStepIndex,custom:false,optimistic:true};
+    const optimistic={
+      text:cleanText,status:'active',startedAtMs:now,updatedAtMs:now,activeAfterStepIndex,custom:false,optimistic:true,
+      ...(editingStep>=0?{editedStepIndex:editingStep,stepIndex:editingStep}:{})
+    };
     conversationGoals.set(payload.cascadeId,optimistic);
     for(const fn of goalDetectListeners){try{fn(payload.cascadeId,optimistic);}catch{}}
     return optimistic;
@@ -157,7 +170,7 @@
     // Keep draft paste chips recoverable even while the master switch is off.
     if(!featureOn&&!globalThis.__agyLongPaste?.hasDrafts)return;
     if(ctx.chatFlow)return;
-    ctx.chatFlow={inlinePrompt:'',longPaste:null,detectedGoal:null,editPath:false};
+    ctx.chatFlow={inlinePrompt:'',longPaste:null,detectedGoal:null,revertedGoal:null,editPath:false};
     const edit=pendingEdit&&ctx.payload?.cascadeId===pendingEdit.cascadeId?pendingEdit:null;
     let outgoing=ctx.payload;
     const inlinePrepared=featureOn&&inlineImagesEnabled
@@ -173,8 +186,19 @@
       longPaste?.commit?.();
     });
     ctx.postError.push(()=>{
-      if(!ctx.chatFlow.editPath)longPaste?.recover?.();
-      pauseDetectedGoal(ctx.payload?.cascadeId||'',ctx.chatFlow.detectedGoal);
+      const cid=ctx.payload?.cascadeId||'';
+      if(ctx.chatFlow.editPath){
+        if(cid&&ctx.chatFlow.revertedGoal){
+          conversationGoals.set(cid,ctx.chatFlow.revertedGoal);
+          for(const fn of goalDetectListeners){try{fn(cid,ctx.chatFlow.revertedGoal);}catch{}}
+        }else if(cid&&ctx.chatFlow.detectedGoal&&conversationGoals.get(cid)===ctx.chatFlow.detectedGoal){
+          conversationGoals.delete(cid);
+          for(const fn of goalDetectListeners){try{fn(cid,null);}catch{}}
+        }
+        return;
+      }
+      longPaste?.recover?.();
+      pauseDetectedGoal(cid,ctx.chatFlow.detectedGoal);
     });
     try{
       longPaste=globalThis.__agyLongPaste?.prepareOutgoingPayload?.(outgoing,edit?.box);
@@ -187,17 +211,27 @@
     }
     ctx.chatFlow.longPaste=longPaste;
     ctx.payload=outgoing;
-    // Detect after the paste build: before it, paste chips are still bare ids in the text.
-    ctx.chatFlow.detectedGoal=featureOn?detectOutgoingGoal(outgoing):null;
-    ctx.captureTemplate();
     const outCid=outgoing?.cascadeId||'';
+    // When editing a step at or before the current goal's origin, drop the superseded goal before building prompt notes.
+    if(featureOn&&edit&&outCid&&Number.isInteger(edit.stepIndex)){
+      const existingGoal=conversationGoals.get(outCid);
+      const existingStep=Number.isInteger(existingGoal?.stepIndex)?existingGoal.stepIndex:-1;
+      if(existingGoal&&(existingStep>=edit.stepIndex||(existingStep<0&&(existingGoal.activeAfterStepIndex??-1)>=edit.stepIndex))){
+        ctx.chatFlow.revertedGoal=existingGoal;
+        conversationGoals.delete(outCid);
+      }
+    }
+    // Detect after the paste build: before it, paste chips are still bare ids in the text.
+    ctx.chatFlow.detectedGoal=featureOn?detectOutgoingGoal(outgoing,edit):null;
+    ctx.captureTemplate();
     if(featureOn&&prefixLockEnabled&&outCid&&!frozenPlannerSnapshots.has(outCid)){
       frozenPlannerSnapshots.set(outCid,{stageUpdates:stageUpdatesEnabled});
     }
     const rawPlain=kit.extractItemsPlainText(outgoing?.items);
     const isSlashCompact=/^\/compact(?:\s|$)/i.test(rawPlain)||(Array.isArray(outgoing?.items)&&outgoing.items.some(it=>/^\/?compact$/i.test(slashCommandNameOf(it))));
     if(featureOn&&prefixLockEnabled&&outCid&&!isSlashCompact&&Array.isArray(outgoing?.items)){
-      const tailNotes=collectTailPromptNotes(outCid,ctx.chatFlow.inlinePrompt);
+      // On the initial /goal turn itself, <USER_REQUEST> and the native /goal slash command already carry the goal text.
+      const tailNotes=collectTailPromptNotes(outCid,ctx.chatFlow.inlinePrompt,{skipGoal:Boolean(ctx.chatFlow.detectedGoal)});
       const tailChunk=buildTailContextChunk(tailNotes);
       const cleanedItems=stripHiddenTailItems(outgoing.items);
       if(tailChunk)ctx.payload={...outgoing,items:[...cleanedItems,tailChunk]};
@@ -232,7 +266,8 @@
     if(!edit)return;
     if(edit.submitting){ctx.abort(new Error('Agy Max: edit already submitting'));return;}
     edit.submitting=true;
-    ctx.chatFlow=ctx.chatFlow||{inlinePrompt:'',longPaste:null,detectedGoal:null,editPath:false};
+    editSubmittingIds.add(edit.cascadeId);
+    ctx.chatFlow=ctx.chatFlow||{inlinePrompt:'',longPaste:null,detectedGoal:null,revertedGoal:null,editPath:false};
     ctx.chatFlow.editPath=true;
     const outCid=ctx.payload?.cascadeId||'';
     try{
@@ -255,13 +290,14 @@
         const res=await ctx.callNative(nextPayload);
         checkEditResult(res);
         ctx.markSent();
+        for(const fn of editRevertListeners){try{fn(edit.cascadeId,edit.stepIndex,Boolean(ctx.chatFlow.detectedGoal));}catch{}}
         return {handled:res};
       }catch(error){
         restoreFailedEditDraft(edit,ctx.payload?.items||[],ctx.payload?.media||[]);
         ctx.markFailed(error);
         throw error;
       }finally{optimisticRevert?.dispose?.();}
-    }finally{edit.submitting=false;edit.rewinding=false;syncEditBusy();}
+    }finally{edit.submitting=false;edit.rewinding=false;editSubmittingIds.delete(edit.cascadeId);syncEditBusy();}
   }
   function setGoalBar(enabled){goalBarEnabled=enabled===true;}
   function setPrefixLock(enabled){prefixLockEnabled=enabled===true;if(!prefixLockEnabled)frozenPlannerSnapshots.clear();syncScopePill();}
@@ -1431,8 +1467,8 @@
     if(busyEditCid)kit.setConversationBusy(busyEditCid,false);
     busyEditCid='';
     globalThis.__agyInlineImages?.dispose?.();
-    pendingEdit=null;suspendedEdits.clear();editListeners.clear();
-    conversationGoals.clear();goalDetectListeners.clear();
+    pendingEdit=null;suspendedEdits.clear();editSubmittingIds.clear();editListeners.clear();
+    conversationGoals.clear();goalDetectListeners.clear();editRevertListeners.clear();
     frozenPlannerSnapshots.clear();
     if(originalSegmentRender&&kit.hookNames?.segment&&globalThis[kit.hookNames.segment]===stageSegmentRender)globalThis[kit.hookNames.segment]=originalSegmentRender;
     if(originalScopePill&&kit.hookNames?.contextScopePill&&globalThis[kit.hookNames.contextScopePill]===wrappedScopePill)globalThis[kit.hookNames.contextScopePill]=originalScopePill;
@@ -1450,7 +1486,7 @@
   adapter.extend('chat-flow',{
     get pendingEdit(){return pendingEdit;},
     get stageUpdates(){return kit.isEnabled()&&stageUpdatesEnabled;},
-    onEditChange,onGoalDetected,beginEdit,suspendEdit,resumeEdit,getSuspendedEdit,clearSuspendedEdits,editDraftSnapshots,cancelEdit,
+    onEditChange,onGoalDetected,onEditReverted,isEditSubmitting:cid=>Boolean(cid&&editSubmittingIds.has(cid)),beginEdit,suspendEdit,resumeEdit,getSuspendedEdit,clearSuspendedEdits,editDraftSnapshots,cancelEdit,
     resumeGoalInvocation:(cascadeId,text='继续推进当前目标')=>kit.sendPlainUserMessage(cascadeId,String(text||'').trim()||'继续推进当前目标',{allowComposerFallback:true}),
     setConversationGoal,setStageUpdates,setGoalBar,setPrefixLock,getFrozenPlannerSnapshot,
     setInlineImages,setInlineImagesLanguage,setDocCompact,

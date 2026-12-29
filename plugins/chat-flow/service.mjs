@@ -99,8 +99,10 @@ export async function registerModule(bus, ctx) {
       checklist: request.checklist,
       guardrails: request.guardrails,
       sourceStepIndex: request.sourceStepIndex,
+      sourceStartedAtMs: request.sourceStartedAtMs,
       currentStepIndex: request.currentStepIndex,
-      startedAtMs: request.startedAtMs
+      startedAtMs: request.startedAtMs,
+      replace: Boolean(request.replace)
     });
     return { ok: true, goal: resolveConversationGoal(null, saved) };
   });
@@ -110,13 +112,27 @@ export async function registerModule(bus, ctx) {
     const saved = goals.setStatus(request.conversationId, request.status, {
       fallbackText: request.text,
       sourceStepIndex: request.sourceStepIndex,
+      sourceStartedAtMs: request.sourceStartedAtMs,
+      fromNative: typeof request.fromNative === 'boolean' ? request.fromNative : null,
       currentStepIndex: request.currentStepIndex,
       startedAtMs: request.startedAtMs
     });
+    const nativeStub = request.hadNativeGoal
+      ? {
+          status: 'active',
+          stepIndex: Number.isInteger(saved.sourceStepIndex) ? saved.sourceStepIndex : -1,
+          startedAtMs: Number.isFinite(saved.sourceStartedAtMs) ? saved.sourceStartedAtMs : null
+        }
+      : null;
     return {
       ok: true,
-      goal: resolveConversationGoal(request.hadNativeGoal ? { status: 'active', stepIndex: -1 } : null, saved)
+      goal: resolveConversationGoal(nativeStub, saved)
     };
+  });
+
+  bus.registerRpc('chat-flow', 'goal.dropFromStep', request => {
+    const dropped = goals.dropFromStep?.(request.conversationId, request.stepIndex) || false;
+    return { ok: true, dropped };
   });
 
   // The bus uses the first matching route. Check the dedicated provider at dispatch time:

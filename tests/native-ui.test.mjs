@@ -1967,6 +1967,155 @@ test('ComposerGoalBar renders floating pill with checklist progress and expands 
   p.context.__agyPowertools.dispose();
 });
 
+test('goal resume works despite stale running turn cache, rolls back when resume returns false, and drops goal on edit revert', async () => {
+  const p = page(true);
+  p.context.location.pathname = '/c/conv-goal-edge';
+  const renderedByMount = new Map();
+  let stateSlots = [];
+  p.context.React = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+    useState(init) {
+      const idx = stateSlots.length;
+      if (stateSlots.length === idx) stateSlots.push(typeof init === 'function' ? init() : init);
+      return [stateSlots[idx], next => { stateSlots[idx] = typeof next === 'function' ? next(stateSlots[idx]) : next; }];
+    },
+    useEffect() {},
+    useRef: v => ({ current: v }),
+    useReducer: (fn, init) => [init, () => {}]
+  };
+  const evalTree = node => {
+    if (!node || typeof node !== 'object') return node;
+    if (typeof node.type === 'function') return evalTree(node.type(node.props || {}));
+    return { ...node, children: (node.children || []).flat(Infinity).map(evalTree) };
+  };
+  const findByTestId = (node, id) => {
+    if (!node || typeof node !== 'object') return null;
+    if (node.props?.['data-testid'] === id) return node;
+    for (const c of node.children || []) {
+      const hit = findByTestId(c, id);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const makeNode = (tag, attrs = {}) => {
+    const node = {
+      tag, dataset: { ...(attrs.dataset || {}) }, children: [], parentElement: null, isConnected: true, style: {},
+      setAttribute(k, v) { if (k.startsWith('data-')) this.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = v; },
+      removeAttribute() {}, toggleAttribute() {},
+      closest(sel) { return sel === '.surface-composer-card' ? (this === card ? card : this.parentElement?.closest?.(sel) || null) : null; },
+      querySelector() { return null; }, querySelectorAll() { return []; },
+      insertBefore(child, before) {
+        child.parentElement = this; child.isConnected = true;
+        const idx = before ? this.children.indexOf(before) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, child); else this.children.push(child);
+        return child;
+      },
+      appendChild(child) { return this.insertBefore(child, null); },
+      remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(c => c !== this); this.isConnected = false; }
+    };
+    return node;
+  };
+  const inputBox = makeNode('div');
+  const card = makeNode('div');
+  const modelBtn = makeNode('button');
+  card.appendChild(modelBtn);
+  inputBox.appendChild(card);
+  p.document.createElement = tag => makeNode(tag);
+  p.document.querySelector = sel => sel === '[data-testid="model-selector-trigger"]' ? modelBtn : null;
+  p.document.querySelectorAll = sel => sel === '[data-testid="model-selector-trigger"]' ? [modelBtn] : [];
+  p.document.head.append = () => {};
+
+  let goalState = { text: '修复竞态目标', status: 'paused', pausedElapsedMs: 4000, startedAtMs: Date.now() - 10000, updatedAtMs: Date.now() - 2000, stepIndex: 3, activeAfterStepIndex: 2 };
+  let resumeReturn = true;
+  const resumeCalls = [];
+  const statusCalls = [];
+  const dropCalls = [];
+  let editRevertCb = null;
+  let goalDetectCb = null;
+  let execState = { conversationId: 'conv-goal-edge', status: 1, lastStepIndex: 6, terminationReason: 2 };
+  p.context.__agyNativeAdapter = {
+    wrap: el => el,
+    composerCascadeId: () => 'conv-goal-edge',
+    executionState: () => execState,
+    setConversationGoal() {},
+    onGoalDetected(fn) { goalDetectCb = fn; return () => { goalDetectCb = null; }; },
+    onEditReverted(fn) { editRevertCb = fn; return () => { editRevertCb = null; }; },
+    async resumeGoalInvocation(cid, prompt) { resumeCalls.push([cid, prompt]); return resumeReturn; }
+  };
+  p.context.ReactDOM = { createRoot(mount) { return { render(el) { renderedByMount.set(mount, el); }, unmount() { renderedByMount.delete(mount); } }; } };
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    if (req.method === 'settings.get') { queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, { enabled: true, goalBar: true })); return; }
+    if (req.method === 'state') {
+      // Deliberately report stale turn status='running' while live execState.status is 1 (IDLE)
+      queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, {
+        conversationId: 'conv-goal-edge',
+        goal: goalState,
+        turns: [{ stepIndexStart: 3, stepIndexEnd: 6, status: 'running' }],
+        requests: []
+      }));
+      return;
+    }
+    if (req.method === 'goal.setStatus') {
+      statusCalls.push(req.payload);
+      goalState = { ...goalState, status: req.payload.status, activeAfterStepIndex: req.payload.currentStepIndex };
+      queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, { ok: true, goal: goalState }));
+      return;
+    }
+    if (req.method === 'goal.dropFromStep') {
+      dropCalls.push(req.payload);
+      goalState = null;
+      queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, { ok: true, dropped: true }));
+      return;
+    }
+    queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, {}));
+  };
+  p.context.__agyInitialSettings = { enabled: true, goalBar: true };
+  loadChatFlowWindow(p.context);
+  vm.runInContext(source, p.context);
+  await new Promise(r => setTimeout(r, 40));
+
+  const goalMount = inputBox.children[0];
+  // 1. Clicking Resume while execState is IDLE=1 succeeds even though cached turn status is stale 'running'
+  stateSlots = [];
+  findByTestId(evalTree(renderedByMount.get(goalMount)), 'agy-goal-pause-btn').props.onClick();
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(resumeCalls.length, 1);
+  assert.equal(statusCalls.at(-1).status, 'active');
+  assert.equal(statusCalls.at(-1).currentStepIndex, 6);
+
+  // 2. If resumeGoalInvocation returns false silently, goal rolls back to paused
+  findByTestId(evalTree(renderedByMount.get(goalMount)), 'agy-goal-pause-btn').props.onClick();
+  await new Promise(r => setTimeout(r, 30));
+  resumeReturn = false;
+  stateSlots = [];
+  findByTestId(evalTree(renderedByMount.get(goalMount)), 'agy-goal-pause-btn').props.onClick();
+  await new Promise(r => setTimeout(r, 40));
+  assert.equal(resumeCalls.length, 2);
+  assert.equal(statusCalls.at(-1).status, 'paused');
+  stateSlots = [];
+  assert.equal(evalTree(renderedByMount.get(goalMount)).props['data-paused'], 'true');
+
+  // 3. Editing step 3 to remove /goal calls goal.dropFromStep and clears the goal bar immediately
+  editRevertCb('conv-goal-edge', 3, false);
+  await new Promise(r => setTimeout(r, 20));
+  assert.deepEqual(dropCalls, [{ conversationId: 'conv-goal-edge', stepIndex: 3 }]);
+  stateSlots = [];
+  assert.equal(evalTree(renderedByMount.get(goalMount)), null);
+
+  // 4. Optimistic /goal survives >5s when backend poll hasn't flushed past activeAfterStepIndex yet while running
+  execState = { conversationId: 'conv-goal-edge', status: 2, lastStepIndex: 6, terminationReason: 0 };
+  goalDetectCb('conv-goal-edge', { text: '慢速落盘目标', status: 'active', startedAtMs: Date.now() - 12000, updatedAtMs: Date.now() - 12000, activeAfterStepIndex: 6, optimistic: true });
+  p.context.__agyModuleBus.runHookSync('state.ingested', null, {
+    cid: 'conv-goal-edge',
+    data: { conversationId: 'conv-goal-edge', goal: null, turns: [{ stepIndexStart: 3, stepIndexEnd: 6, status: 'complete' }] }
+  });
+  stateSlots = [];
+  assert.equal(findByTestId(evalTree(renderedByMount.get(goalMount)), 'agy-goal-bar-text')?.children?.[0], '慢速落盘目标');
+
+  p.context.__agyPowertools.dispose();
+});
+
 test('idle state polls with an identical reply do not re-render; a changed reply does', async () => {
   const p = page(true);
   let intervalCb = null;
