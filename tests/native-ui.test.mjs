@@ -1902,30 +1902,36 @@ test('ComposerGoalBar renders floating pill with checklist progress and expands 
   const pillTree = evalTree(renderedByMount.get(goalMount));
   assert.equal(pillTree.props['data-testid'], 'agy-goal-bar');
   assert.equal(pillTree.props.className, 'agy-goal-bar');
-  // Collapsed floating pill hides destructive clear button and displays checklist 1/2 chip
+  // Collapsed B2 tucked shelf omits redundant clear/edit/checklist/guardrail chrome
   assert.equal(findByTestId(pillTree, 'agy-goal-clear-btn'), null);
-  const checkChip = findByTestId(pillTree, 'agy-goal-checklist-chip');
-  assert.ok(checkChip);
-  assert.equal(checkChip.children[0], '✓ 1/2');
-  assert.equal(findByTestId(pillTree, 'agy-goal-bar-text').children[0], '【粘贴的文本 #2 · 40 行】 重构配额模块并补齐测试');
+  assert.equal(findByTestId(pillTree, 'agy-goal-edit-btn'), null);
+  assert.equal(findByTestId(pillTree, 'agy-goal-checklist-chip'), null);
+  assert.equal(findByTestId(pillTree, 'agy-goal-guardrails-chip'), null);
+  const barTextBtn = findByTestId(pillTree, 'agy-goal-bar-text');
+  assert.equal(barTextBtn.children[1].children[0], '【粘贴的文本 #2 · 40 行】 重构配额模块并补齐测试');
 
-  // Clicking edit button expands GoalInlineDeck directly inside the goal-bar slot (zero document.body drawer)
+  // Clicking the goal bar text expands the streamlined GoalInlineDeck directly inside goal-bar (zero document.body drawer)
   stateSlots = [];
-  findByTestId(pillTree, 'agy-goal-edit-btn').props.onClick();
+  barTextBtn.props.onClick();
   assert.equal(bodyAppends, 0);
   const deckTree = evalTree(renderedByMount.get(goalMount));
   assert.equal(deckTree.props['data-testid'], 'agy-goal-editor');
   assert.ok(deckTree.props.className.includes('agy-goal-deck'));
   assert.equal(findByTestId(deckTree, 'agy-goal-textarea').props.value, '【粘贴的文本 #2 · 40 行】 重构配额模块并补齐测试');
-  assert.ok(findByTestId(deckTree, 'agy-goal-checklist'));
-  assert.ok(findByTestId(deckTree, 'agy-goal-guardrails'));
+  assert.equal(findByTestId(deckTree, 'agy-goal-checklist'), null);
+  assert.equal(findByTestId(deckTree, 'agy-goal-guardrails'), null);
   assert.ok(findByTestId(deckTree, 'agy-goal-clear-btn'));
+  assert.equal(findByTestId(deckTree, 'agy-goal-save-btn').props.disabled, true);
 
-  // Toggle minimal_diff guardrail + type pending checklist item + click Save -> persists both and collapses back to pill
-  const guardrailWrap = findByTestId(deckTree, 'agy-goal-guardrails');
-  const minDiffBtn = guardrailWrap.children.flat(Infinity).find(btn => btn?.props?.['data-guardrail-id'] === 'minimal_diff');
-  minDiffBtn.props.onClick();
-  findByTestId(deckTree, 'agy-goal-checklist-input').props.onChange({ target: { value: '检查无多余文件改动' } });
+  // Clicking clear arms inline two-step confirm rather than immediately discarding the goal
+  findByTestId(deckTree, 'agy-goal-clear-btn').props.onClick();
+  const confirmDeck = evalTree(renderedByMount.get(goalMount));
+  assert.ok(findByTestId(confirmDeck, 'agy-goal-clear-confirm'));
+  findByTestId(confirmDeck, 'agy-goal-clear-cancel').props.onClick();
+  assert.equal(findByTestId(evalTree(renderedByMount.get(goalMount)), 'agy-goal-clear-confirm'), null);
+
+  // Editing text enables Save, persists normalized stored text (clearing legacy checklist/guardrails), and collapses back
+  findByTestId(deckTree, 'agy-goal-textarea').props.onChange({ target: { value: '【粘贴的文本 #2 · 40 行】 重构配额模块并验证回归' } });
   const dirtyDeck = evalTree(renderedByMount.get(goalMount));
   const saveBtn = findByTestId(dirtyDeck, 'agy-goal-save-btn');
   assert.equal(saveBtn.props.disabled, false);
@@ -1934,10 +1940,9 @@ test('ComposerGoalBar renders floating pill with checklist progress and expands 
   await new Promise(r => setTimeout(r, 30));
 
   assert.equal(savedPayloads.length, 1);
-  assert.equal(savedPayloads[0].text, '[Pasted text #2 +40 lines] 重构配额模块并补齐测试');
-  assert.equal(savedPayloads[0].checklist.length, 3);
-  assert.equal(savedPayloads[0].checklist[2].text, '检查无多余文件改动');
-  assert.deepEqual(savedPayloads[0].guardrails, ['run_tests', 'minimal_diff']);
+  assert.equal(savedPayloads[0].text, '[Pasted text #2 +40 lines] 重构配额模块并验证回归');
+  assert.deepEqual(savedPayloads[0].checklist, []);
+  assert.deepEqual(savedPayloads[0].guardrails, []);
 
   stateSlots = [];
   const collapsedAgain = evalTree(renderedByMount.get(goalMount));

@@ -68,6 +68,24 @@ test('/goal with long pastes keeps the paste refs, not chip ids or pasted bodies
   adapter.dispose();
 });
 
+test('/goal with compacted document appendix strips index card body and detects spaceless CJK /goal',async()=>{
+  const service={forkConversation(){},sendUserCascadeMessage:payload=>payload};
+  const element={'__reactFiber$fixture':{tag:10,type:{},memoizedProps:{value:service},return:null}};
+  const built='/goal这个项目之前做过了 [Document #1: 第5章.docx] 跑第一轮实验\n\n---\n[Document: 第5章.docx | DOCX | 182.7 KiB -> Lossless local index]\n- Full extracted Markdown: `/tmp/document.md`';
+  const context=vm.createContext({document:{querySelector:()=>element,querySelectorAll:()=>[]},I:{},tc:(_,value)=>structuredClone(value),Wb:(_,value)=>value,
+    __agyLongPaste:{prepareOutgoingPayload:payload=>({build:async()=>({...payload,items:[{chunk:{case:'text',value:built}}]}),commit(){},recover(){}})}});
+  boot(context);
+  const adapter=context.__agyNativeAdapter;
+  const detected=[];adapter.onGoalDetected((_,goal)=>detected.push(goal.text));
+  adapter.setGoalBar(true);
+  const sent=await service.sendUserCascadeMessage({cascadeId:'conv-doc-goal',items:[{chunk:{case:'text',value:'/goal这个项目之前做过了 3f2a9c1e-0000-4000-8000-000000000002 跑第一轮实验'}}]});
+  assert.deepEqual(detected,['这个项目之前做过了 [Document #1: 第5章.docx] 跑第一轮实验']);
+  const goalPrompt=sent.cascadeConfig.plannerConfig.promptSectionCustomizationConfig.appendPromptSections.find(p=>p.title==='powertools_active_goal')?.content||'';
+  assert.ok(goalPrompt.includes('<GOAL>\n这个项目之前做过了 [Document #1: 第5章.docx] 跑第一轮实验'));
+  assert.ok(goalPrompt.includes('compacted document index')&&!goalPrompt.includes('Lossless local index'));
+  adapter.dispose();
+});
+
 
 test('detaching a side conversation leaves it intact when the native fork fails', async () => {
   const events = [];

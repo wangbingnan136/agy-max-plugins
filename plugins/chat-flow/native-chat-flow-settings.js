@@ -79,7 +79,7 @@
         toggle('inlineImages', text('输入框行内图片胶囊', 'Inline image chips'), text('粘贴图片时插入编号胶囊，支持悬停预览与点击放大。', 'Insert numbered image chips at cursor with hover preview and lightbox.')),
         toggle('hdImagePaste', text('高清大图无损粘贴 (>2000px)', 'Lossless HD image paste (>2000px)'), text('单独粘贴长边超 2000px 大图时以原生文件引用无损插入。', 'Save solo pasted images >2000px (up to 20 MiB) intact as file mentions.'), text('原图在插件数据目录保留 14 天；图文混贴、小图、超 20 MiB 或 SSH 窗口自动回退原生粘贴流程。', 'Originals kept for 14 days; mixed paste, small/oversized images, or SSH windows use native paste.')),
         toggle('queueReorder', text('排队消息拖拽排序', 'Drag to reorder queued messages'), text('在「排队消息」卡片中拖动左侧抓手或按 Alt+上下键调整发送顺序。', 'Drag the left grip or press Alt+Up/Down in Queued Messages to reorder.'), text('通过将受影响队列尾部移出后按新顺序重新入队实现；若消息已发出或入队失败会自动还原并提示。', 'Re-queues affected tail items in new order and restores original order on conflict.')),
-        toggle('goalBar', text('目标常驻栏与目标编辑', 'Persistent Goal bar & editor'), text('运行 /goal 时在输入框上方悬浮显示目标进度与完成清单。', 'Float an active /goal pill above the composer with inline checklist editor.')))),
+        toggle('goalBar', text('目标常驻栏与目标编辑', 'Persistent Goal bar & editor'), text('运行 /goal 时在输入框顶边贴合显示目标条，支持一键暂停与直接编辑。', 'Dock a compact /goal shelf onto the composer with quick pause and inline editing.')))),
       settingsSection(text('阅读与消息操作', 'Reading & message actions'), h(TP, null,
         reading[0], reading[1], reading[2],
         workbenchRailRow(kit, ctx),
