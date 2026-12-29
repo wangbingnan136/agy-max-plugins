@@ -1436,6 +1436,24 @@
       return ids;
     }
 
+    function visibleComposerConversationIds(primaryId = '') {
+      const ids = visiblePaneConversationIds();
+      if (primaryId) ids.add(primaryId);
+      const dom = kit.dom || adapter?.dom || null;
+      const triggers = dom?.queryAll
+        ? dom.queryAll('composerTrigger')
+        : (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function'
+          ? document.querySelectorAll('[data-testid="model-selector-trigger"]')
+          : []);
+      for (const el of triggers) {
+        const card = el?.closest?.('.surface-composer-card');
+        if (!card) continue;
+        const cid = clientComposerConversationId(el, card);
+        if (cid) ids.add(cid);
+      }
+      return ids;
+    }
+
     function syncKeepAliveSession(cid, rawObs, isActiveTurn = false, now = Date.now(), meta = null) {
       if (!cid) return null;
       if (meta?.source && adapter.isNestedComposer?.(meta.source)) return null;
@@ -2232,12 +2250,13 @@
       categories.push({ key: 'free', label: '剩余空间', tokens: free, percent: pct(free), tone: 'free' });
       return { ...data, contextWindow: { ...cw, serverMaxTokens: cw.maxTokens, maxTokens: cap, usedPercent: pct(used), freePercent: pct(free), categories } };
     }
-    function updateStall(cid, ex) {
+    function updateStall(cid, ex, { emitChange = true } = {}) {
       const track = globalThis.__agyDashboard?.trackStall;
-      if (!cid || !track) return;
+      if (!cid || !track) return false;
       const { next, changed } = track(stallTrack.get(cid) || null, ex, isExecActive(ex));
       if (next) stallTrack.set(cid, next); else stallTrack.delete(cid);
-      if (changed) emit();
+      if (changed && emitChange) emit();
+      return Boolean(changed);
     }
     function announceError(cid, ex, now = Date.now()) {
       const D = globalThis.__agyDashboard;
@@ -2644,7 +2663,10 @@
       }).catch(() => {}).finally(() => { fxLoading = false; });
     }
     function onOptions() {
-      if (!options.enabled) restoreLabels();
+      if (!options.enabled) {
+        restoreLabels();
+        if (stallTrack.size) stallTrack.clear();
+      }
       ensureFxRate();
       try { adapter.setCacheKeepAlive?.(Boolean(options.enabled && options.cacheKeepAlive)); } catch {}
       try { adapter.setImageCompact?.(Boolean(options.enabled && hasMod('chat-flow') && options.imageCompact !== false)); } catch {}
@@ -2702,7 +2724,19 @@
     function onConversationRefreshed(id, execution) {
       if (disposed) return;
       if (shouldPassiveSyncQuota(Date.now())) void refreshAccount(false).catch(() => {});
-      updateStall(id, execution);
+      const observedIds = visibleComposerConversationIds(id);
+      let stallChanged = false;
+      for (const cid of observedIds) {
+        const ex = (cid === id && execution !== undefined) ? execution : (adapter.executionState?.(cid) ?? null);
+        if (updateStall(cid, ex, { emitChange: false })) stallChanged = true;
+      }
+      for (const trackedCid of [...stallTrack.keys()]) {
+        if (!observedIds.has(trackedCid)) {
+          stallTrack.delete(trackedCid);
+          stallChanged = true;
+        }
+      }
+      if (stallChanged) emit();
       if (options.errorExplain !== false) announceError(id, execution);
       syncSubagents(id);
     }
@@ -2749,7 +2783,8 @@
       const showQuota = Boolean(options.composerQuota && !inlineMounted && liveQuotaInfo);
       const stallLimit = options.stallHintMinutes ?? 5;
       const stall = stallLimit > 0 && cid ? stallTrack.get(cid) : null;
-      const stallMinutes = stall ? Math.floor((Date.now() - stall.sinceMs) / 60000) : 0;
+      // Only trust minutes confirmed by trackStall so an unobserved entry can never drift upward.
+      const stallMinutes = stall && Number.isFinite(stall.minutes) ? Math.max(0, Math.floor(stall.minutes)) : 0;
       const showStall = Boolean(stall && stallMinutes >= stallLimit);
       return { cid, hasConversation, effectiveData, showContext, showCachePill, showSpeed, showQuota, liveQuotaInfo, stallLimit, stall, stallMinutes, showStall, hasTelemetry: showContext || showCachePill || showSpeed || showQuota || showStall };
     }
@@ -3014,6 +3049,8 @@
       btwList = [];
       changedLabels.clear();
       fullTurnDetailsCache.clear();
+      stallTrack.clear();
+      errorSeen.clear();
       eligibilityPending.clear();
       accountEmailKey = null;
       account = null;

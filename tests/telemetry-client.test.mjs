@@ -1045,3 +1045,121 @@ test('quota notices distinguish provisional reports and omit unannounced events'
   assert.equal(await read({ announced: false }), null);
   assert.equal(await read({ kind: 'maintenance' }), null);
 });
+
+test('sidebar/secondary composer stall tracking stays in sync, prunes hidden chats, and clears on disable/dispose', async () => {
+  const dashMod = await import('../scripts/core-path.mjs').then(({ coreUrl }) => import(coreUrl('lib/dashboard.mjs')));
+  let now = 1_700_000_000_000;
+  let activeId = 'side-1';
+  let mountedModels = [];
+  let enabled = true;
+  let emits = 0;
+
+  const makeComposer = cid => {
+    const card = { isConnected: true, cid, closest: sel => sel === '.surface-composer-card' ? card : null };
+    const model = { isConnected: true, cid, closest: sel => sel === '.surface-composer-card' ? card : null };
+    return { card, model };
+  };
+  const mainComposer = makeComposer('main-1');
+  const sideComposer = makeComposer('side-1');
+
+  const execByCid = new Map([
+    ['main-1', { conversationId: 'main-1', status: 1, lastStepIndex: 1, live: { progressSig: '1:3:0:10:0' } }],
+    ['side-1', { conversationId: 'side-1', status: 2, lastStepIndex: 1, live: { progressSig: '1:2:0:10:0', inFlightStep: true } }]
+  ]);
+
+  const h = (type, props, ...children) => ({ type, props: { ...(props || {}), children: children.length <= 1 ? children[0] : children }, children });
+  const Simple = ({ children }) => h('div', null, children);
+  const context = vm.createContext({
+    console,
+    clearTimeout() {},
+    Date: class extends Date { static now() { return now; } },
+    document: {
+      querySelectorAll: sel => sel === '[data-testid="model-selector-trigger"]' ? mountedModels : []
+    },
+    HC: Simple,
+    IC: Simple,
+    JC: Simple,
+    Uy: ({ children, ...p }) => h('button', p, children),
+    __agyInstalledModules: ['telemetry'],
+    __agyDashboard: {
+      trackStall: (prev, ex, active) => dashMod.trackStall(prev, ex, active, now)
+    }
+  });
+  for (const source of [busSource, telemetryClientSource]) vm.runInContext(source, context);
+  const bus = context.__agyModuleBus;
+  const kit = {
+    R: {
+      Fragment: Symbol('Fragment'),
+      createElement: h,
+      useState: init => [typeof init === 'function' ? init() : init, () => {}],
+      useEffect() {}
+    },
+    h,
+    uiText: (zh, en) => en,
+    t: v => v,
+    emit: () => { emits++; },
+    currentId: () => activeId,
+    options: () => ({ enabled, language: 'en', stallHintMinutes: 5, contextRing: false, composerCachePill: false, speedStats: false, composerQuota: false }),
+    isExecActive: ex => Boolean(ex && (ex.status === 2 || ex.status === 4 || ex.live?.inFlightStep)),
+    adapter: {
+      composerCascadeId: el => el?.cid || '',
+      executionState: cid => execByCid.get(cid) || null
+    }
+  };
+  bus.runHookSync('host.ready', null, { kit });
+  const item = bus.listComposerItems().find(spec => spec.moduleId === 'telemetry');
+  const renderFor = cid => expand(item.render(kit, { conversationId: cid, data: { conversationId: cid, telemetry: {}, requests: [] } }));
+  const refresh = () => bus.runHookSync('conversation.refreshed', null, { kit, id: activeId, execution: execByCid.get(activeId) || null });
+
+  // 1. side-1 starts as main route while running -> recorded in stallTrack at t0.
+  mountedModels = [sideComposer.model];
+  refresh();
+  assert.equal(find(renderFor('side-1'), 'agy-stall-trigger'), null);
+
+  // 2. User switches main route to main-1 while side-1 stays visible in sidebar/split pane.
+  //    Over the next 10 minutes side-1 keeps making progress and finishes; it must NEVER show a stale 10m stall alert.
+  activeId = 'main-1';
+  mountedModels = [mainComposer.model, sideComposer.model];
+  now += 4 * 60e3;
+  execByCid.set('side-1', { conversationId: 'side-1', status: 2, lastStepIndex: 2, live: { progressSig: '2:2:0:40:0', inFlightStep: true } });
+  refresh();
+  now += 6 * 60e3; // 10 minutes after t0!
+  execByCid.set('side-1', { conversationId: 'side-1', status: 1, lastStepIndex: 3, live: { progressSig: '3:3:0:200:0', inFlightStep: false } });
+  refresh();
+  assert.equal(find(renderFor('side-1'), 'agy-stall-trigger'), null, 'active then finished sidebar chat must not show stale 10m stall');
+
+  // 3. If side-1 genuinely stalls in the sidebar for 6 minutes, the stall hint appears and clears once it advances or finishes.
+  execByCid.set('side-1', { conversationId: 'side-1', status: 2, lastStepIndex: 4, live: { progressSig: '4:2:0:0:0', inFlightStep: true } });
+  refresh();
+  now += 6 * 60e3;
+  refresh();
+  const stalledBtn = find(renderFor('side-1'), 'agy-stall-trigger');
+  assert.ok(stalledBtn, 'genuine sidebar stall surfaces after threshold');
+  assert.match(stalledBtn.props['aria-label'], /6 min/);
+
+  // 4. Unmounting side-1 from visible composers prunes its stall entry so revisiting later does not show stale time.
+  mountedModels = [mainComposer.model];
+  refresh();
+  now += 10 * 60e3;
+  assert.equal(find(renderFor('side-1'), 'agy-stall-trigger'), null, 'unobserved chat is pruned and cannot drift upward');
+
+  // 5. Re-stall side-1, then disable telemetry -> clears stall state immediately.
+  mountedModels = [mainComposer.model, sideComposer.model];
+  refresh();
+  now += 6 * 60e3;
+  refresh();
+  assert.ok(find(renderFor('side-1'), 'agy-stall-trigger'));
+  enabled = false;
+  bus.runHookSync('options.applied', null, { kit });
+  enabled = true;
+  assert.equal(find(renderFor('side-1'), 'agy-stall-trigger'), null, 'disabling clears stall state');
+
+  // 6. Re-stall side-1, then dispose -> clears stall state with zero residual.
+  refresh();
+  now += 6 * 60e3;
+  refresh();
+  assert.ok(find(renderFor('side-1'), 'agy-stall-trigger'));
+  bus.runHookSync('host.dispose', null, { kit });
+  assert.equal(find(renderFor('side-1'), 'agy-stall-trigger'), null, 'dispose clears stall state');
+  assert.ok(emits > 0);
+});
