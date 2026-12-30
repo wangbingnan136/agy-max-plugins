@@ -83,7 +83,7 @@ function createHarness(dashboard) {
     hasModuleCenter: true,
     consumeRequestedTab: () => ''
   });
-  return { ctx, panels, storage };
+  return { ctx, panels, storage, resetCursor: () => { cursor = 0; } };
 }
 
 function expand(node) {
@@ -190,4 +190,52 @@ test('panels respect direct host lookups and display missing prices without cras
   const partial = { modelIdentity: dashboard.modelIdentity };
   assert.equal(modelPrices(partial), '-');
   assert.deepEqual(priceCells(partial), ['-', '-', '-', '-']);
+});
+
+function findAll(node, testId, out = []) {
+  if (!node || typeof node !== 'object') return out;
+  if (Array.isArray(node)) {
+    for (const child of node) findAll(child, testId, out);
+    return out;
+  }
+  if (node.props?.['data-testid'] === testId) out.push(node);
+  for (const child of node.children || []) findAll(child, testId, out);
+  return out;
+}
+
+test('EventTable always renders chat.19 responseModel as a subtitle when present and allows searching by it', () => {
+  const { ctx, panels, resetCursor } = createHarness();
+  const ui = ctx.__agyTelemetryPanelsApi(panels.pluginKit);
+  const requests = [
+    { id: 'r1', conversationId: 'c1', timestampMs: 1_700_000_000_000, model: 'Gemini Neon (XHigh)', responseModel: 'gemini-4-neon', status: 'success', inputTokens: 100, cacheReadTokens: 0, outputTokens: 50 },
+    { id: 'r2', conversationId: 'c1', timestampMs: 1_700_000_010_000, model: 'gemini-3.8-flash', responseModel: 'gemini-3.8-flash', status: 'success', inputTokens: 100, cacheReadTokens: 0, outputTokens: 50 },
+    { id: 'r3', conversationId: 'c1', timestampMs: 1_700_000_020_000, model: 'Gemini Hydrogen (High)', responseModel: 'gemini-4-hydrogen-tiered-high', status: 'success', inputTokens: 100, cacheReadTokens: 0, outputTokens: 50 },
+    { id: 'r4', conversationId: 'c1', timestampMs: 1_700_000_030_000, model: 'Gemini Helium (High)', status: 'success', inputTokens: 100, cacheReadTokens: 0, outputTokens: 50 }
+  ];
+  const tree = expand(ui.EventTable({ dashboard: { requests, errors: [] }, unified: true }));
+  const subtitles = findAll(tree, 'agy-request-response-model').map(node => node.children.join(''));
+  assert.deepEqual(subtitles, ['gemini-4-neon', 'gemini-3.8-flash', 'gemini-4-hydrogen-tiered-high']);
+
+  // Search box filters rows by chat.19 responseModel ID as well as display name.
+  const findInput = node => {
+    if (!node || typeof node !== 'object') return null;
+    if (Array.isArray(node)) { for (const c of node) { const hit = findInput(c); if (hit) return hit; } return null; }
+    if (node.type === 'input' && node.props?.type === 'search') return node;
+    for (const c of node.children || []) { const hit = findInput(c); if (hit) return hit; }
+    return null;
+  };
+  const input = findInput(tree);
+  assert.ok(input);
+  input.props.onChange({ target: { value: 'tiered-high' } });
+  resetCursor();
+  const filteredTree = expand(ui.EventTable({ dashboard: { requests, errors: [] }, unified: true }));
+  assert.deepEqual(findAll(filteredTree, 'agy-request-response-model').map(node => node.children.join('')), ['gemini-4-hydrogen-tiered-high']);
+
+  const { ctx: ctx2, panels: panels2 } = createHarness();
+  const ui2 = ctx2.__agyTelemetryPanelsApi(panels2.pluginKit);
+  const errTree = expand(ui2.EventTable({
+    dashboard: { requests: [], errors: [{ id: 'e1', conversationId: 'c1', timestampMs: 1_700_000_040_000, model: 'Claude Opus 5.5 (High)', responseModel: 'claude-opus-5-5-high', error: '503 busy', status: 'error' }] },
+    errors: true
+  }));
+  assert.deepEqual(findAll(errTree, 'agy-request-response-model').map(node => node.children.join('')), ['claude-opus-5-5-high']);
 });

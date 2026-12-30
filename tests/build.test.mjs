@@ -129,7 +129,7 @@ test('build signs bundles the core installs offline and purges only on request',
       'chat-flow': ['pasted-text/conv-test/original.txt'],
       'workspace-nav': ['client-version.json', 'index-snapshots/test/conversation_summaries.db'],
       'memory-guard': ['memory-guard-ls-restart.txt'],
-      telemetry: ['quota-prior-caps.json', 'remote-quota/test/quota-samples.json', 'safety-usage.json', 'usage-events-index-v2.json.gz']
+      telemetry: ['quota-prior-caps.json', 'remote-quota/test/quota-samples.json', 'safety-usage.json', 'usage-events-index-v2.json.gz', 'response-models-index-v1.json.gz']
     };
     const imported = await registry.importOffline(collectionBytes, { install: catalog.plugins.map(p => p.id) });
     assert.deepEqual(imported.failed, []);
