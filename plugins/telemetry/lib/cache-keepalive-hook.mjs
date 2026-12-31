@@ -1,6 +1,7 @@
 import { closeSync, openSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { estimateCjkAwareTokens } from './cache.mjs';
 
 export const KEEPALIVE_COMMAND_WAKEUP_SECONDS = 210;
 export const DEFAULT_KEEPALIVE_MIN_TOKENS = 150_000;
@@ -139,7 +140,7 @@ export function inspectTranscriptTurnBoundary(filePath, { largeLogTokens = LARGE
         const rawText = typeof parsed.content === 'string'
           ? parsed.content
           : (typeof parsed.user_response === 'string' ? parsed.user_response : '');
-        const estTok = Number(parsed.tokens) > 0 ? Number(parsed.tokens) : Math.ceil(rawText.length / 4);
+        const estTok = Number(parsed.tokens) > 0 ? Number(parsed.tokens) : estimateCjkAwareTokens(rawText);
         if (estTok > maxUserTokens) maxUserTokens = estTok;
       }
     }

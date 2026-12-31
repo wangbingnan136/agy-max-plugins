@@ -191,3 +191,165 @@ test('panels respect direct host lookups and display missing prices without cras
   assert.equal(modelPrices(partial), '-');
   assert.deepEqual(priceCells(partial), ['-', '-', '-', '-']);
 });
+
+test('Issue #940: requests EventTable uses widened colgroup widths while preserving errors table widths', () => {
+  const { ctx, panels } = createHarness();
+  const ui = ctx.__agyTelemetryPanelsApi(panels.pluginKit);
+  const reqView = expand(ui.EventTable({
+    scopedRequests: [{ id: 'r1', timestampMs: 1700000000000, model: 'Gemini 4 Neon', status: 'success', inputTokens: 1000, outputTokens: 200, cacheReadTokens: 0 }],
+    dashboard: { requests: [], errors: [], pricing: { rates: [] } },
+    errors: false
+  }));
+  const reqTable = find(reqView, 'agy-requests-table');
+  const reqCols = reqTable.children.find(n => n.type === 'colgroup').children.map(col => col.props?.style?.width ?? null);
+  assert.deepEqual(reqCols, [164, null, 112, 124, 84, 92, 112, 84, 82]);
+  const findByClass = (node, cls) => {
+    if (!node || typeof node !== 'object') return null;
+    if (Array.isArray(node)) { for (const c of node) { const hit = findByClass(c, cls); if (hit) return hit; } return null; }
+    if (node.props?.className === cls) return node;
+    for (const c of node.children || []) { const hit = findByClass(c, cls); if (hit) return hit; }
+    return null;
+  };
+  const statusBadge = findByClass(reqTable, 'pt-status');
+  assert.ok(statusBadge, 'expected .pt-status badge in requests table');
+  assert.equal(statusBadge.children[1].props.className, 'pt-status-label');
+
+  // post_fold_merge anomaly detail surfaces dedicated tooltip
+  const mergeView = expand(ui.EventTable({
+    scopedRequests: [{ id: 'm1', timestampMs: 1700000000000, model: 'Claude Opus 4.6', status: 'success', inputTokens: 46000, outputTokens: 200, cacheReadTokens: 0, cacheHitPercent: 0 }],
+    dashboard: { requests: [], errors: [], pricing: { rates: [] } },
+    scopedAnomalies: new Map([['m1', { cause: 'prefix_changed', detail: 'post_fold_merge', gapMs: 12000, prevHit: 95, curHit: 0, prevCache: 50000, curCache: 0 }]]),
+    errors: false
+  }));
+  const hitCell = find(mergeView, 'agy-request-cache-hit');
+  assert.match(hitCell?.props?.title || '', /post-fold same-role merge/i);
+
+  const errView = expand(ui.EventTable({
+    scopedErrors: [{ id: 'e1', timestampMs: 1700000000000, model: 'Gemini 4 Neon', error: '503' }],
+    dashboard: { requests: [], errors: [], pricing: { rates: [] } },
+    errors: true
+  }));
+  const errTable = find(errView, 'agy-errors-table');
+  const errCols = errTable.children.find(n => n.type === 'colgroup').children.map(col => col.props?.style?.width ?? null);
+  assert.deepEqual(errCols, [164, 190, null, 48]);
+});
+
+test('OverviewQuotaBanner surfaces classified refresh errors with a retry button and clears on recovery', async () => {
+  const states = [];
+  let cursor = 0;
+  const refs = [];
+  let refCursor = 0;
+  const h = (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity).filter(c => c != null && c !== false) });
+  const R = {
+    Fragment: Symbol('Fragment'),
+    createElement: h,
+    useState(init) {
+      const i = cursor++;
+      if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+      return [states[i], next => { states[i] = typeof next === 'function' ? next(states[i]) : next; }];
+    },
+    useEffect() {},
+    useRef(value) {
+      const i = refCursor++;
+      if (!(i in refs)) refs[i] = { current: value };
+      return refs[i];
+    },
+    useMemo: fn => fn(),
+    useCallback: fn => fn,
+    useId: () => 'id-quota',
+    useSyncExternalStore: (_sub, get) => get()
+  };
+  const Simple = ({ children, ...rest }) => h('div', rest, ...(Array.isArray(children) ? children : [children]));
+  const ctx = vm.createContext({
+    __agyInstalledModules: ['telemetry'],
+    React: R,
+    localStorage: { getItem: () => null, setItem() {} },
+    document: { head: { append() {} }, createElement: () => ({ dataset: {}, style: {}, setAttribute() {}, remove() {} }) },
+    Intl, setTimeout, clearTimeout, setInterval, clearInterval,
+    HC: Simple, IC: Simple, JC: Simple, KC: Simple, GC: Simple,
+    Uy: ({ children, ...p }) => h('button', p, ...(Array.isArray(children) ? children : [children])),
+    XP: p => h('input', { type: 'checkbox', ...p }),
+    UP: ({ label, description, rightElement, ...p }) => h('div', p, label, description, rightElement),
+    TP: Simple, VP: Simple,
+    dq: ({ name }) => h('span', null, name),
+    k0: Simple, Sy: Simple, kT: Simple, lT: Simple, mT: Simple, nT: Simple
+  });
+  ctx.__agyDashboard = {
+    modelIdentity: v => v, timestampToMs: v => v, resolveWeeklyQuotaWindow: () => null,
+    dateRange: () => ({ start: 0, end: 1 }), summarizeRequests: () => ({ requests: [], models: [], points: [] }),
+    subscriptionIdentity: () => ({ family: 'pro', style: 'pro', label: 'Pro' }),
+    distributionModels: () => [], annotateCacheAnomalies: () => new Map(), annotateCacheDrops: () => new Map()
+  };
+  vm.runInContext(busSource, ctx);
+  vm.runInContext(panelsSource, ctx);
+  vm.runInContext(telemetrySource, ctx);
+
+  let attempt = 0;
+  const options = { enabled: true, language: 'en' };
+  const panels = ctx.__agyPanels({
+    t: v => v, version: '2.1.0', defaults: options, options: () => options, settingsError: () => '',
+    state: () => null, dashboard: () => null,
+    account: () => ({ groups: [{ displayName: 'Gemini', buckets: [] }] }),
+    estimates: () => [],
+    capabilities: () => ({ email: 'dev@example.com', plan: 'Pro', models: [] }),
+    refreshAccountQuotas: async () => {
+      attempt++;
+      if (attempt === 1) throw new Error('401 UNAUTHENTICATED: token expired');
+      if (attempt === 2) throw new Error('Request timed out after 4010ms');
+      if (attempt === 3) throw new Error('HTTP 403 Cloudflare blocked');
+      if (attempt === 4) throw new Error('connect ECONNREFUSED 127.0.0.1:54032');
+      if (attempt === 5) throw { code: 'E_NET' };
+    },
+    subscribe: () => () => {}, revision: () => 0, loadDashboard: async () => {},
+    modules: () => [], hasModule: () => true, hasModuleCenter: true, consumeRequestedTab: () => ''
+  });
+  const ui = ctx.__agyTelemetryPanelsApi(panels.pluginKit);
+  const render = () => { cursor = 0; refCursor = 0; return expand(ui.OverviewQuotaBanner({})); };
+
+  let tree = render();
+  assert.equal(find(tree, 'agy-overview-quota-error'), null);
+
+  // Double-click in the same tick must only launch 1 refresh call
+  const refreshBtn = find(tree, 'agy-overview-refresh-quota');
+  refreshBtn.props.onClick();
+  refreshBtn.props.onClick();
+  await new Promise(r => setImmediate(r));
+  assert.equal(attempt, 1);
+  tree = render();
+  const authAlert = find(tree, 'agy-overview-quota-error');
+  assert.ok(authAlert);
+  assert.match(authAlert.children[0].children.join(''), /not signed in/i);
+  assert.ok(find(tree, 'agy-overview-quota-retry'));
+
+  // 4010ms timeout must NOT be misclassified as 401
+  find(tree, 'agy-overview-quota-retry').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = render();
+  assert.match(find(tree, 'agy-overview-quota-error').children[0].children.join(''), /timed out/i);
+
+  find(tree, 'agy-overview-quota-retry').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = render();
+  assert.match(find(tree, 'agy-overview-quota-error').children[0].children.join(''), /blocked \(403\)/i);
+
+  // Port 54032 must NOT be misclassified as 403
+  find(tree, 'agy-overview-quota-retry').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = render();
+  const connText = find(tree, 'agy-overview-quota-error').children[0].children.join('');
+  assert.match(connText, /ECONNREFUSED/);
+  assert.doesNotMatch(connText, /blocked \(403\)/i);
+
+  // Plain object error must NOT render [object Object]
+  find(tree, 'agy-overview-quota-retry').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = render();
+  const objText = find(tree, 'agy-overview-quota-error').children[0].children.join('');
+  assert.match(objText, /E_NET/);
+  assert.doesNotMatch(objText, /\[object Object\]/);
+
+  find(tree, 'agy-overview-quota-retry').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = render();
+  assert.equal(find(tree, 'agy-overview-quota-error'), null);
+});

@@ -2567,7 +2567,10 @@
     function refreshAccount(force = false) {
       if (disposed) return Promise.resolve();
       const email = syncQuotaIdentity();
-      if (kit.isSwitchingAccount?.() === true || !canRetrieveQuota()) return Promise.resolve();
+      if (kit.isSwitchingAccount?.() === true) return Promise.resolve();
+      if (!canRetrieveQuota()) {
+        return force ? Promise.reject(new Error('Antigravity quota service is unavailable')) : Promise.resolve();
+      }
       force = force || needsFreshQuota;
       if (loadingAccount && (!force || loadingAccountForced)) return loadingAccount;
       const nowTs = Date.now();

@@ -539,7 +539,10 @@
     function writeEffortMemory(map) {
       try {
         if (typeof localStorage === 'undefined' || typeof localStorage.setItem !== 'function') return;
-        localStorage.setItem(EFFORT_STORAGE_KEY, JSON.stringify(map || {}));
+        // Re-read and merge latest entries so concurrent tabs do not overwrite other models.
+        const latest = readEffortMemory();
+        const patch = map && typeof map === 'object' && !Array.isArray(map) ? map : {};
+        localStorage.setItem(EFFORT_STORAGE_KEY, JSON.stringify({ ...latest, ...patch }));
       } catch {}
     }
 
@@ -1120,8 +1123,7 @@
       if (!getOpts().effortMemory || !modelKey || !effortKey || effortKey === 'fixed') return;
       const mem = readEffortMemory();
       if (mem[modelKey] !== effortKey) {
-        mem[modelKey] = effortKey;
-        writeEffortMemory(mem);
+        writeEffortMemory({ [modelKey]: effortKey });
       }
     }
 
