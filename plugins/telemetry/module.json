@@ -41,7 +41,9 @@
     "remote-quota",
     "safety-usage.json",
     "usage-events-index-v2.json.gz",
-    "usage-events-index-v2-cli.json.gz"
+    "usage-events-index-v2-cli.json.gz",
+    "response-models-index-v1.json.gz",
+    "response-models-index-v1-cli.json.gz"
   ],
   "clientStages": {
     "calendar-vendor.js": "early",

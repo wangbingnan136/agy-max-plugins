@@ -740,7 +740,7 @@ function EventTable({dashboard,loading=false,errors=false,unified=false,controll
   const anomalies=scopedAnomalies||(!errors?(typeof D.annotateCacheDrops==='function'?D.annotateCacheDrops(baseRequests,allDashReqs,effectiveDash?.pricing?.rates):(typeof D.annotateCacheAnomalies==='function'?D.annotateCacheAnomalies(baseRequests):new Map())):new Map());
   const rows=raw.filter(r=>{
     const statusOk=errors||status==='all'||(status==='cache-drop'?anomalies.has(r.id):(status==='error'?(r.status==='error'||Boolean(r.error)):r.status===status));
-    return statusOk&&(model==='all'||r.model===model)&&(scope==='all'||r.conversationId===data?.conversationId)&&`${r.model||''} ${r.id||''} ${r.error||''}`.toLowerCase().includes(query.toLowerCase());
+    return statusOk&&(model==='all'||r.model===model)&&(scope==='all'||r.conversationId===data?.conversationId)&&`${r.model||''} ${r.responseModel||''} ${r.id||''} ${r.error||''}`.toLowerCase().includes(query.toLowerCase());
   });
   const columns=errors?['时间','模型','错误','']:['时间','模型','结果','速度 / 延迟',text('新输入','New input'),'缓存读取',text('缓存命中率','Cache hit rate'),'输出','费用'];
   const copy=async r=>{try{await navigator.clipboard.writeText(r.error);setCopied(r.id);setCopyError('');}catch{setCopyError(text('复制失败，请重试','Copy failed. Try again.'));}};
@@ -810,6 +810,9 @@ function EventTable({dashboard,loading=false,errors=false,unified=false,controll
           const canExpand=unified&&(hasInlineErr||Boolean(anomaly));
           const showErrDetail=hasInlineErr&&(status==='error'||expandedRowId===r.id);
           const showDiagDetail=unified&&Boolean(anomaly)&&(status==='cache-drop'||expandedRowId===r.id);
+          const modelLabel=r.model||t('未知模型');
+          const responseModel=typeof r.responseModel==='string'?r.responseModel.trim():'';
+          const modelTitle=responseModel?`${modelLabel}\n${responseModel}`:modelLabel;
           const mainRow=h('tr',{
             key:`${errors?'err':'req'}:${r.id}:${index}`,
             className:anomaly?'pt-cache-drop-row':undefined,
@@ -818,7 +821,11 @@ function EventTable({dashboard,loading=false,errors=false,unified=false,controll
             onClick:canExpand&&status==='all'?()=>setExpandedRowId(cur=>cur===r.id?'':r.id):undefined
           },
             h('td',{className:'pt-muted pt-date'},time(r.timestampMs)),
-            h('td',{title:r.model},h('span',{className:'pt-error-text'},r.model||t('未知模型')),r.kind==='compaction'&&h('span',{className:'pt-compaction-tag','data-testid':'agy-request-compaction-badge',title:text('上下文压缩：这次模型调用生成摘要，计入用量与费用，不计入解码速度','Context compaction: this model call writes the summary. It counts toward usage and cost, not decode speed')},text('压缩','Compact'))),
+            h('td',{title:modelTitle},
+              h('div',{style:{display:'flex',alignItems:'center',flexWrap:'wrap',gap:4}},
+                h('span',{className:'pt-error-text'},modelLabel),
+                r.kind==='compaction'&&h('span',{className:'pt-compaction-tag','data-testid':'agy-request-compaction-badge',style:{marginLeft:0},title:text('上下文压缩：这次模型调用生成摘要，计入用量与费用，不计入解码速度','Context compaction: this model call writes the summary. It counts toward usage and cost, not decode speed')},text('压缩','Compact'))),
+              responseModel&&h('div',{className:'pt-muted pt-label','data-testid':'agy-request-response-model',title:responseModel,style:{fontSize:11,lineHeight:'15px',marginTop:2,fontFamily:'var(--font-mono,ui-monospace,monospace)'}},responseModel)),
             errors?h(R.Fragment,null,h('td',null,h('span',{className:'pt-error-text',title:r.error},r.error),h(ErrorKindHint,{error:r.error})),h('td',null,h(Uy,{variant:'ghost',size:'icon',tooltip:t(copied===r.id?'已复制':'复制'),'aria-label':text('复制错误','Copy error'),'data-testid':'agy-copy-error',onClick:()=>{void copy(r);}},icon(copied===r.id?'check':'content_copy',15)))):
             h(R.Fragment,null,
               h('td',null,h(Status,{value:r.status})),

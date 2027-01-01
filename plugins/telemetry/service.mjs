@@ -85,6 +85,7 @@ export async function registerModule(bus, ctx) {
     pricingApi,
     { createQuotaTracker, createResetReader },
     { createSafetyLogScanner },
+    { createResponseModelIndex, lookupResponseModel },
     { estimateRequestsCost, summarizeSubagentSession },
     { computeSessionInputStamp, readConversationState }
   ] = await Promise.all([
@@ -93,6 +94,7 @@ export async function registerModule(bus, ctx) {
     import('./lib/pricing.mjs'),
     import('./lib/quota.mjs'),
     import('./lib/safety-log.mjs'),
+    import('./lib/response-models.mjs'),
     import('./lib/subagents.mjs'),
     importCoreLib('session-parser.mjs')
   ]);
@@ -109,6 +111,7 @@ export async function registerModule(bus, ctx) {
   const pricing = createPricingStore(ctx.dataDir);
   const quota = createQuotaTracker(ctx.dataDir);
   const safetyLogs = createSafetyLogScanner(ctx.dataDir);
+  const responseModels = createResponseModelIndex({ dataDir: ctx.dataDir });
   const remoteQuotas = new Map();
   const getRemoteQuota = sshHost => {
     const key = shortHash(sshHost);
@@ -319,10 +322,13 @@ export async function registerModule(bus, ctx) {
     const pricingDateKey = hasUndatedReq && hasScheduledRate ? new Date().toISOString().slice(0, 10) : '';
     const accountTimeline = sshHost ? [] : quota.timeline();
     const modelCacheTtls = sshHost ? {} : resolveLocalModelCacheTtls();
+    const stateModels = !sshHost && Array.isArray(parsed?.requests) && parsed.requests.length
+      ? responseModels.resolve(ctx.appDir, parsed.requests, { force: false })
+      : { byId: null, stamp: '' };
     const stateStamp = parsed?._degraded
       ? ''
       : !sshHost && parsed?._inputStamp
-        ? shortHash(JSON.stringify([parsed._inputStamp, parsed.conversationId || '', goal, rates, curSettings, Boolean(request.compactWire), pricingDateKey, accountTimeline, lastTtlMapCache.stamp]))
+        ? shortHash(JSON.stringify([parsed._inputStamp, parsed.conversationId || '', goal, rates, curSettings, Boolean(request.compactWire), pricingDateKey, accountTimeline, lastTtlMapCache.stamp, stateModels.stamp]))
         : sshHost
           ? computeRemoteStateStamp(parsed, goal, rates, curSettings, request.compactWire, pricingDateKey)
           : '';
@@ -330,8 +336,17 @@ export async function registerModule(bus, ctx) {
       return { unchanged: true, conversationId: parsed.conversationId, _stamp: stateStamp };
     }
     const { _inputStamp: _dropInputStamp, _degraded: _dropDegraded, ...cleanParsed } = parsed;
-    const annotatedRequests = !sshHost && Array.isArray(cleanParsed.requests) && accountTimeline?.length
-      ? cleanParsed.requests.map(r => (r?.accountEmail ? r : { ...r, accountEmail: quota.emailAt(r.timestampMs) }))
+    const annotatedRequests = !sshHost && Array.isArray(cleanParsed.requests)
+      ? cleanParsed.requests.map(r => {
+          const responseModel = lookupResponseModel(r, stateModels.byId);
+          const accountEmail = r?.accountEmail || (accountTimeline?.length ? quota.emailAt(r.timestampMs) : '');
+          if (!responseModel && (!accountEmail || r?.accountEmail)) return r;
+          return {
+            ...r,
+            ...(accountEmail ? { accountEmail } : {}),
+            ...(responseModel ? { responseModel } : {})
+          };
+        })
       : cleanParsed.requests;
     const metrics = {
       // The composer can be the first view opened. Send only the applicable rate.
@@ -442,7 +457,12 @@ export async function registerModule(bus, ctx) {
     const quotaSamples = sshHost ? getRemoteQuota(sshHost).samples(activeEmail) : quota.samples(activeEmail);
     const accountEmails = sshHost ? [] : quota.accounts();
     const accountTimeline = sshHost ? [] : quota.timeline();
-    const hasUndatedReq = Array.isArray(data?.requests) && data.requests.some(r => !Number.isFinite(r?.timestampMs));
+    const rawRequests = Array.isArray(data?.requests) ? data.requests : [];
+    const rawErrors = Array.isArray(data?.errors) ? data.errors : [];
+    const resolvedModels = !sshHost
+      ? responseModels.resolve(ctx.appDir, rawRequests.concat(rawErrors), { force })
+      : { byId: null, stamp: '' };
+    const hasUndatedReq = rawRequests.some(r => !Number.isFinite(r?.timestampMs));
     const hasScheduledRate = Array.isArray(prices?.rates) && prices.rates.some(r => Boolean(r?.until));
     const pricingDateKey = hasUndatedReq && hasScheduledRate ? new Date().toISOString().slice(0, 10) : '';
     const dashStamp = data?._degraded
@@ -457,7 +477,8 @@ export async function registerModule(bus, ctx) {
           quotaSamples,
           accountTimeline,
           accountEmails,
-          pricingDateKey
+          pricingDateKey,
+          resolvedModels.stamp
         ]));
     if (!force && dashStamp && request.ifStamp && request.ifStamp === dashStamp) {
       return { unchanged: true, _stamp: dashStamp, updatedAtMs: data.updatedAtMs };
@@ -466,7 +487,12 @@ export async function registerModule(bus, ctx) {
       return { ...lastDashboardCache.reply, updatedAtMs: data.updatedAtMs };
     }
     const { _degraded: _dropDegraded, ...cleanData } = data || {};
-    const annotate = item => (!sshHost ? { ...item, accountEmail: quota.emailAt(item.timestampMs) } : item);
+    const annotate = item => {
+      if (sshHost) return item;
+      const responseModel = lookupResponseModel(item, resolvedModels.byId);
+      const accountEmail = quota.emailAt(item.timestampMs);
+      return responseModel ? { ...item, accountEmail, responseModel } : { ...item, accountEmail };
+    };
     const reply = {
       ...cleanData,
       pricing: prices,
@@ -549,6 +575,7 @@ export async function registerModule(bus, ctx) {
 
   bus.onUnload('telemetry', () => {
     try { quota.flush?.(); } catch {}
+    try { responseModels.clear(); } catch {}
     for (const tracker of remoteQuotas.values()) {
       try { tracker.flush?.(); } catch {}
     }
