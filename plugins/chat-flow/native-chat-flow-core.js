@@ -24,11 +24,13 @@
   }
   function onEditChange(listener){editListeners.add(listener);return()=>editListeners.delete(listener);}
   function onGoalDetected(listener){goalDetectListeners.add(listener);return()=>goalDetectListeners.delete(listener);}
-  const PASTE_APPENDIX_RE=/\n\n---\n\[Pasted text #\d+[\s\S]*$/;
+  const PASTE_APPENDIX_RE=/\n\n---\n(?:\[Pasted text #\d+|\[Document: )[\s\S]*$/;
+  const SLASH_GOAL_RE=/^\/goal(?=$|[^A-Za-z0-9_-])/i;
+  const SLASH_GOAL_STRIP_RE=/^\/goal(?=$|[^A-Za-z0-9_-])\s*/i;
   function userMessageText(element){
     const msg=userMessage(element);
     if(!msg?.step?.items)return '';
-    return kit.extractItemsPlainText(msg.step.items).replace(/^\/goal\b\s*/i,'').replace(PASTE_APPENDIX_RE,'').trim();
+    return kit.extractItemsPlainText(msg.step.items).replace(SLASH_GOAL_STRIP_RE,'').replace(PASTE_APPENDIX_RE,'').trim();
   }
   const goalGuardrailRules={
     run_tests:'Run relevant automated tests or verification commands and ensure they pass before declaring completion.',
@@ -50,7 +52,8 @@
       const rails=Array.isArray(goal.guardrails)?goal.guardrails.map(id=>goalGuardrailRules[id]).filter(Boolean):[];
       const guardrailBlock=rails.length?`\n\nExecution Guardrails:\n${rails.map(rule=>`- ${rule}`).join('\n')}`:'';
       const pasteNote=/\[Pasted text #\d+/.test(goal.text)?'\n\nEach [Pasted text #N] above stands for text the user pasted in full into the message that set this goal; read it there.':'';
-      return `Active Conversation Goal (treat this as the authoritative current objective, superseding any earlier /goal wording if edited):\n<GOAL>\n${goal.text}${checklistBlock}${guardrailBlock}${pasteNote}\n</GOAL>\nWork thoroughly until every requirement of this goal is fulfilled. Include <!-- GOAL_COMPLETE --> only when this exact goal is completely satisfied, or <!-- GOAL_CANCELLED --> if cancelled.`;
+      const docNote=/\[Document #\d+/.test(goal.text)?'\n\nEach [Document #N: ...] above refers to a compacted document index attached in the message that set this goal; read it there.':'';
+      return `Active Conversation Goal (treat this as the authoritative current objective, superseding any earlier /goal wording if edited):\n<GOAL>\n${goal.text}${checklistBlock}${guardrailBlock}${pasteNote}${docNote}\n</GOAL>\nWork thoroughly until every requirement of this goal is fulfilled. Include <!-- GOAL_COMPLETE --> only when this exact goal is completely satisfied, or <!-- GOAL_CANCELLED --> if cancelled.`;
     }
     return '';
   }
@@ -134,9 +137,9 @@
   function detectOutgoingGoal(payload){
     if(!goalBarEnabled||!payload?.cascadeId)return null;
     const raw=kit.extractItemsPlainText(payload.items);
-    const hasSlash=/^\/goal(?:\s|$)/i.test(raw)||(Array.isArray(payload.items)&&payload.items.some(it=>/^\/?goal$/i.test(slashCommandNameOf(it))));
+    const hasSlash=SLASH_GOAL_RE.test(raw)||(Array.isArray(payload.items)&&payload.items.some(it=>/^\/?goal$/i.test(slashCommandNameOf(it))));
     if(!hasSlash)return null;
-    const cleanText=raw.replace(/^\/goal\b\s*/i,'').replace(PASTE_APPENDIX_RE,'').trim()||'目标任务';
+    const cleanText=raw.replace(SLASH_GOAL_STRIP_RE,'').replace(PASTE_APPENDIX_RE,'').trim()||'目标任务';
     const priorExec=kit.executionState(payload.cascadeId);
     const activeAfterStepIndex=Math.max(priorExec?.lastStepIndex??-1,priorExec?.turnStartStepIndex??-1);
     const now=Date.now();

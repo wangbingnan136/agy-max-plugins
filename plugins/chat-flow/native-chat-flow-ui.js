@@ -20,7 +20,7 @@
   };
 
   // Styles the chat-flow UI used to add from the core density sheet.
-  const STYLE_TEXT = "      html[data-agy-keep-outline] [data-testid=\"overview-panel-host\"][style*=\"--overview-panel-reserve: 336px\"],\n      html[data-agy-keep-outline] [data-testid=\"overview-panel-host\"][style*=\"--overview-panel-reserve:336px\"],\n      html[data-agy-keep-outline][data-agy-pin-overview] [data-testid=\"overview-panel-host\"][style*=\"--overview-panel-reserve\"]:not([style*=\"--overview-panel-reserve: 0\"]):not([style*=\"--overview-panel-reserve:0\"]){--conversation-nav-reserve:3.5rem}\n      @media (max-width: 1120px){\n        html[data-agy-pin-overview] [data-testid=\"overview-panel-host\"][style*=\"--overview-panel-reserve\"]:not([style*=\"--overview-panel-reserve: 0\"]):not([style*=\"--overview-panel-reserve:0\"]){--overview-panel-reserve:clamp(220px,28vw,320px)!important}\n        html[data-agy-pin-overview] [data-testid=\"overview-panel-host-sibling\"]{width:clamp(220px,28vw,320px)!important;max-width:clamp(220px,28vw,320px)!important}\n      }\n      .agy-overview-pin-btn{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;margin-right:2px;border:0;border-radius:6px;background:transparent;color:var(--muted-foreground);opacity:.55;cursor:pointer;transition:background-color 140ms ease,color 140ms ease,opacity 140ms ease;outline:none}\n      .agy-overview-pin-btn:hover{background:color-mix(in srgb,var(--foreground) 8%,transparent);color:var(--foreground)!important;opacity:1!important}\n      .agy-overview-pin-btn:focus-visible{box-shadow:0 0 0 1.5px var(--border);opacity:1!important}\n      .agy-overview-pin-btn[aria-pressed=\"true\"]{color:var(--foreground);background:transparent;opacity:.85}\n      .agy-overview-pin-btn[aria-pressed=\"true\"]:hover{background:color-mix(in srgb,var(--foreground) 8%,transparent);color:var(--foreground)!important;opacity:1!important}\n      .agy-overview-pin-btn svg{width:13px;height:13px;display:block;flex-shrink:0;transition:transform 140ms ease}\n      @media(prefers-reduced-motion:reduce){.agy-overview-pin-btn,.agy-overview-pin-btn svg{transition:none}}\n      html[data-agy-compact] [data-testid=\"agent-response\"]{line-height:1.4}\n      html[data-agy-compact] [data-testid=\"agent-response\"] :is([data-markdown-root],p,li,pre,code,button,.text-base){line-height:1.4}\n      html[data-agy-compact] [data-testid=\"agent-response\"] :is(.text-sm,.text-compact){line-height:1.4}\n      html[data-agy-compact] [data-testid=\"agent-response\"] :is([data-testid=\"worked-for-collapsible\"],[data-testid=\"agy-completion-tools-toggle\"],[data-testid=\"tool-group-collapsible\"],div.group.min-h-8){min-height:24px;padding-block:2px}\n      html[data-agy-compact] [data-testid=\"agent-response\"] [data-testid=\"cascade-system-message-toolbar\"]{gap:4px}\n      html[data-agy-compact] [data-testid=\"cascade-system-message-toolbar\"]{line-height:1.4;gap:4px}\n      html[data-agy-compact] [data-testid=\"cascade-system-message-toolbar\"] :is([data-markdown-root],p,pre,code,button,.text-base){line-height:1.4}\n      html[data-agy-compact] [data-testid=\"cascade-system-message-toolbar\"] :is(p,ul,ol){margin-block:.35em}\n      html[data-agy-compact] [data-testid=\"user-input-step\"],html[data-agy-compact] [data-testid=\"user-input-step\"] .text-base{line-height:1.4}\n      /* Native markdown is a flex column. Keep one source of block spacing,\n         including the host's important heading and divider margins. */\n      html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root]{line-height:1.4;gap:0}\n      html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] :is(p,ul,ol,blockquote){margin-block:0}\n      html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] > :not(style) + :not(style){margin-block-start:8px}\n      html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] :is(h1,h2,h3,h4,h5,h6){line-height:1.4}\n      html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] li{margin-block:2px}\n      html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] :is(li,blockquote) > :not(style) + :not(style){margin-block-start:6px}\n      /* Important native utilities live in a cascade layer. An earlier host\n         layer is required to override them, regardless of specificity. */\n      @layer theme {\n        html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] :is(h1,h2,h3,h4,h5,h6){margin-block:12px 0!important}\n        html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] blockquote > :first-child{margin-block-start:0!important}\n        html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] hr{margin-block:12px!important}\n        html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] hr + :not(style){margin-block-start:0!important}\n        html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] > :first-child,html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] > style + :not(style){margin-block-start:0!important}\n        html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] > :last-child{margin-block-end:0!important}\n      }\n      html[data-agy-compact] [data-testid=\"user-input-step\"]{padding-top:.75rem}\n      html[data-agy-compact] [data-agy-powertools-root=\"completion\"]{margin-block:.125rem}\n      [data-markdown-root] del[data-agy-single-tilde=\"1\"]{text-decoration:none!important}\n      [data-markdown-root] del[data-agy-single-tilde=\"1\"]::before,[data-markdown-root] del[data-agy-single-tilde=\"1\"]::after{content:\"~\"}\n      [data-testid=\"user-input-step\"][data-agy-editing-target]{align-items:stretch!important}\n      [data-testid=\"user-input-step\"][data-agy-editing-target] > :not([data-agy-editor-slot]){display:none!important}\n      [data-agy-editor-slot]{width:100%}\n      [data-testid=\"user-message-content\"][data-agy-expanded]{max-height:none!important;-webkit-mask-image:none!important;mask-image:none!important}\n      [data-agy-powertools-root=\"user-fold\"]:empty{display:none}\n      .agy-goal-bar{margin:0 2px 7px;padding:7px 10px 7px 14px;border-radius:14px;border:0.5px solid var(--border);background:var(--card,var(--background));box-shadow:0 1px 2px rgba(0,0,0,.04);display:flex;align-items:center;gap:8px;font-size:12.5px;line-height:1.35;color:var(--foreground);min-width:0;overflow:hidden;transition:border-color 140ms ease,background-color 140ms ease;animation:agy-soft-in 140ms ease-out both}\n      .agy-goal-bar:not(.agy-goal-deck):hover{border-color:color-mix(in srgb,var(--foreground) 18%,var(--border));background:color-mix(in srgb,var(--secondary) 32%,var(--card,var(--background)))}\n      .agy-goal-bar:not(.agy-goal-deck) > *{white-space:nowrap}\n      .agy-goal-bar[data-paused=true]:not(.agy-goal-deck){border-color:color-mix(in srgb,var(--warning,#f59e0b) 34%,var(--border))}\n      .agy-goal-status-pill{display:inline-flex;align-items:center;gap:6px;padding:0;border:0;background:transparent;font-size:11.5px;font-weight:600;color:var(--muted-foreground);flex-shrink:0}\n      .agy-goal-status-pill[data-paused=true]{color:color-mix(in srgb,var(--warning,#f59e0b) 88%,var(--foreground))}\n      .agy-goal-sep{width:1px;height:12px;background:var(--border);opacity:.85;flex-shrink:0}\n      .agy-goal-pulse-dot{width:6px;height:6px;border-radius:9999px;background:var(--success,#34c759);box-shadow:0 0 0 3px color-mix(in srgb,var(--success,#34c759) 16%,transparent);flex-shrink:0}\n      .agy-goal-pulse-dot[data-paused=true]{background:var(--warning,#ff9500);box-shadow:none}\n      .agy-goal-meta-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:999px;font-size:11px;background:color-mix(in srgb,var(--secondary) 64%,transparent);border:0;color:var(--muted-foreground);min-width:0;overflow:hidden;white-space:nowrap}\n      .agy-goal-timer{font-size:11.5px;color:var(--muted-foreground);flex-shrink:99;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}\n      .agy-goal-btn{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:0;border-radius:8px;background:transparent;color:var(--muted-foreground);cursor:pointer;transition:background 120ms ease,color 120ms ease;flex-shrink:0}\n      .agy-goal-btn:hover,.agy-goal-btn:focus-visible{background:var(--secondary);color:var(--foreground);outline:none}\n      .agy-goal-resume-btn{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 10px;border-radius:999px;border:0;background:color-mix(in srgb,var(--warning,#ff9500) 14%,transparent);color:color-mix(in srgb,var(--warning,#ff9500) 88%,var(--foreground));font:inherit;font-size:11.5px;font-weight:600;cursor:pointer;transition:background 120ms ease;flex-shrink:0}\n      .agy-goal-resume-btn:hover,.agy-goal-resume-btn:focus-visible{background:color-mix(in srgb,var(--warning,#ff9500) 22%,transparent);outline:none}\n      .agy-goal-bar.agy-goal-deck{margin:0 2px 8px;padding:0;border-radius:20px;border:0.5px solid var(--border);background:var(--card,var(--background));box-shadow:0 14px 36px rgba(0,0,0,.14);display:flex;flex-direction:column;align-items:stretch;gap:0;max-height:min(500px,64vh);overflow:hidden}\n      .agy-goal-deck-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;border-bottom:1px solid color-mix(in srgb,var(--border) 68%,transparent);background:transparent;flex-shrink:0;white-space:nowrap}\n      .agy-goal-deck-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:12px 14px;display:flex;flex-direction:column;gap:12px;scrollbar-width:thin}\n      .agy-goal-deck-body > *{flex-shrink:0}\n      .agy-goal-field-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;font-weight:500;color:var(--muted-foreground);margin-bottom:6px;white-space:nowrap}\n      .agy-goal-textarea-wrap{border-radius:10px;border:1px solid var(--border);background:color-mix(in srgb,var(--secondary) 32%,var(--background));overflow:hidden;transition:border-color 140ms ease,background-color 140ms ease,box-shadow 140ms ease}\n      .agy-goal-textarea-wrap:focus-within{border-color:color-mix(in srgb,var(--foreground) 32%,var(--border));background:var(--background);box-shadow:0 0 0 2px color-mix(in srgb,var(--foreground) 6%,transparent)}\n      .agy-goal-textarea,.agy-goal-textarea:focus,.agy-goal-textarea:focus-visible{display:block;width:100%;min-height:76px;max-height:150px;padding:10px 12px;border:0!important;outline:none!important;box-shadow:none!important;-webkit-appearance:none;resize:none;background:transparent;color:var(--foreground);font:inherit;font-size:12.5px;line-height:1.55;box-sizing:border-box}\n      .agy-goal-checklist-box{border-radius:10px;border:1px solid var(--border);background:color-mix(in srgb,var(--secondary) 28%,var(--background));padding:8px 11px;display:flex;flex-direction:column;gap:5px}\n      .agy-goal-check-row{display:flex;align-items:center;gap:7px;min-width:0;padding:2px 0;font-size:12px;color:var(--foreground)}\n      .agy-goal-check-row[data-done=true] .agy-goal-check-text{color:var(--muted-foreground);text-decoration:line-through}\n      .agy-goal-checkbox{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;padding:0;border-radius:4px;border:1px solid color-mix(in srgb,var(--muted-foreground) 48%,var(--border));background:var(--background);color:transparent;cursor:pointer;font-size:10px;font-weight:700;line-height:1;flex-shrink:0;transition:all 110ms ease}\n      .agy-goal-checkbox[data-checked=true]{background:color-mix(in srgb,var(--success,#10b981) 16%,var(--background));border-color:var(--success,#10b981);color:var(--success,#10b981)}\n      .agy-goal-check-del{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--muted-foreground);opacity:.6;cursor:pointer;flex-shrink:0}\n      .agy-goal-check-del:hover{opacity:1;background:var(--secondary);color:var(--error,#ef4444)}\n      .agy-goal-check-add{display:flex;align-items:center;gap:6px}\n      .agy-goal-check-row + .agy-goal-check-add{padding-top:5px;margin-top:2px;border-top:1px dashed color-mix(in srgb,var(--border) 75%,transparent)}\n      .agy-goal-check-input,.agy-goal-check-input:focus,.agy-goal-check-input:focus-visible{flex:1;min-width:0;border:0!important;outline:none!important;box-shadow:none!important;background:transparent;color:var(--foreground);font:inherit;font-size:12px;padding:3px 2px}\n      .agy-goal-check-input:focus-visible{outline:2px solid var(--primary,currentColor)!important;outline-offset:1px;border-radius:3px}\n      .agy-goal-chips{display:flex;flex-wrap:wrap;gap:6px}\n      .agy-goal-chip{display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border-radius:8px;border:1px solid var(--border);background:transparent;color:var(--muted-foreground);font:inherit;font-size:11.5px;line-height:1.3;white-space:nowrap;flex-shrink:0;cursor:pointer;transition:background-color 110ms ease,border-color 110ms ease,color 110ms ease}\n      .agy-goal-chip:hover,.agy-goal-chip:focus-visible{background:var(--secondary);color:var(--foreground);outline:none}\n      .agy-goal-chip[aria-pressed=\"true\"]{background:color-mix(in srgb,var(--foreground) 8%,var(--background));border-color:color-mix(in srgb,var(--foreground) 24%,var(--border));color:var(--foreground);font-weight:500}\n      .agy-goal-deck-foot{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:9px 14px;border-top:1px solid color-mix(in srgb,var(--border) 68%,transparent);background:transparent;flex-shrink:0}\n      .agy-goal-danger-btn{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 8px;border:0;border-radius:7px;background:transparent;color:var(--muted-foreground);font:inherit;font-size:12px;font-weight:500;white-space:nowrap;flex-shrink:0;cursor:pointer;transition:background-color 110ms ease,color 110ms ease}\n      .agy-goal-danger-btn:hover,.agy-goal-danger-btn:focus-visible{background:color-mix(in srgb,var(--error,#ef4444) 10%,transparent);color:var(--error,#ef4444);outline:none}\n      .agy-goal-action-btn{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 10px;border-radius:8px;border:1px solid var(--border);background:transparent;color:var(--foreground);font:inherit;font-size:12px;font-weight:500;white-space:nowrap;flex-shrink:0;cursor:pointer;transition:background-color 110ms ease}\n      .agy-goal-action-btn:hover:not(:disabled),.agy-goal-action-btn:focus-visible:not(:disabled){background:var(--secondary);outline:none}\n      .agy-goal-action-btn:disabled{opacity:.42;cursor:default}\n      .agy-goal-save-btn{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 12px;border-radius:8px;border:0;background:var(--foreground);color:var(--background);font:inherit;font-size:12px;font-weight:500;white-space:nowrap;flex-shrink:0;cursor:pointer;transition:opacity 110ms ease}\n      .agy-goal-save-btn:hover:not(:disabled),.agy-goal-save-btn:focus-visible:not(:disabled){opacity:.88;outline:none}\n      .agy-goal-save-btn:disabled{background:var(--secondary);color:var(--muted-foreground);opacity:.72;cursor:default}\n      html[data-agy-inline-images] .surface-composer-card .border-b.border-border:has(> [data-agy-inline-media-anchor=\"empty\"]):not(:has(> :not([data-agy-inline-media-anchor]))){display:none!important}\n      html[data-agy-inline-images] [data-testid=\"user-message-media-scroll\"]:has([data-agy-inline-media-empty]){display:none!important}\n      .agy-inline-img-chip{display:inline-flex;align-items:center;gap:4px;vertical-align:-0.2em;margin:0 2px;padding:1px 6px 1px 2px;height:21px;border-radius:5px;border:1px solid color-mix(in srgb,var(--border) 92%,transparent);background:var(--card,var(--secondary));color:var(--foreground);font-size:12px;font-weight:450;line-height:1.25;cursor:pointer;user-select:none;transition:border-color 120ms ease,background 120ms ease}\n      .agy-inline-img-chip:hover{border-color:color-mix(in srgb,var(--foreground) 32%,var(--border));background:var(--secondary,var(--muted))}\n      .agy-inline-img-thumb{width:15px;height:15px;border-radius:3px;overflow:hidden;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;background:var(--muted);color:var(--muted-foreground)}\n      .agy-inline-img-thumb-img{width:100%;height:100%;object-fit:cover;display:block}\n      .agy-inline-img-label{white-space:nowrap;font-variant-numeric:tabular-nums}\n      .agy-inline-img-hover{position:fixed;z-index:2147483000;pointer-events:none;padding:4px;border-radius:8px;border:1px solid var(--border);background:var(--popover,var(--card));box-shadow:0 10px 28px rgba(0,0,0,.22);max-width:256px}\n      .agy-inline-img-hover-img{display:block;max-width:240px;max-height:180px;width:auto;height:auto;object-fit:contain;border-radius:5px;background:var(--muted)}\n      .agy-inline-img-hover-caption{display:flex;align-items:center;gap:6px;padding:4px 2px 1px;font-size:11px;line-height:1.3;color:var(--muted-foreground);max-width:240px}\n      .agy-inline-img-hover-num{font-weight:600;color:var(--foreground);flex-shrink:0}\n      .agy-inline-img-hover-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n      .agy-inline-img-lightbox{position:fixed;inset:0;z-index:2147483001;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center;padding:24px}\n      .agy-inline-img-lightbox-inner{display:flex;flex-direction:column;align-items:center;gap:10px;max-width:92vw;max-height:92vh}\n      .agy-inline-img-lightbox-bar{display:flex;align-items:center;justify-content:space-between;gap:16px;width:100%;color:#fff;font-size:13px}\n      .agy-inline-img-lightbox-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.92}\n      .agy-inline-img-lightbox-close{border:0;background:rgba(255,255,255,.14);color:#fff;width:28px;height:28px;border-radius:999px;font-size:18px;line-height:1;cursor:pointer}\n      .agy-inline-img-lightbox-close:hover{background:rgba(255,255,255,.26)}\n      .agy-inline-img-lightbox-img{max-width:88vw;max-height:78vh;object-fit:contain;border-radius:8px;box-shadow:0 16px 48px rgba(0,0,0,.45)}\n      .agy-inline-img-lightbox-nav{display:flex;align-items:center;gap:12px;color:#fff;font-size:12px}\n      .agy-inline-img-lightbox-btn{border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.12);color:#fff;padding:4px 10px;border-radius:6px;cursor:pointer}\n      .agy-inline-img-lightbox-btn:hover{background:rgba(255,255,255,.24)}\n";
+  const STYLE_TEXT = "      html[data-agy-keep-outline] [data-testid=\"overview-panel-host\"][style*=\"--overview-panel-reserve: 336px\"],\n      html[data-agy-keep-outline] [data-testid=\"overview-panel-host\"][style*=\"--overview-panel-reserve:336px\"],\n      html[data-agy-keep-outline][data-agy-pin-overview] [data-testid=\"overview-panel-host\"][style*=\"--overview-panel-reserve\"]:not([style*=\"--overview-panel-reserve: 0\"]):not([style*=\"--overview-panel-reserve:0\"]){--conversation-nav-reserve:3.5rem}\n      @media (max-width: 1120px){\n        html[data-agy-pin-overview] [data-testid=\"overview-panel-host\"][style*=\"--overview-panel-reserve\"]:not([style*=\"--overview-panel-reserve: 0\"]):not([style*=\"--overview-panel-reserve:0\"]){--overview-panel-reserve:clamp(220px,28vw,320px)!important}\n        html[data-agy-pin-overview] [data-testid=\"overview-panel-host-sibling\"]{width:clamp(220px,28vw,320px)!important;max-width:clamp(220px,28vw,320px)!important}\n      }\n      .agy-overview-pin-btn{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;margin-right:2px;border:0;border-radius:6px;background:transparent;color:var(--muted-foreground);opacity:.55;cursor:pointer;transition:background-color 140ms ease,color 140ms ease,opacity 140ms ease;outline:none}\n      .agy-overview-pin-btn:hover{background:color-mix(in srgb,var(--foreground) 8%,transparent);color:var(--foreground)!important;opacity:1!important}\n      .agy-overview-pin-btn:focus-visible{box-shadow:0 0 0 1.5px var(--border);opacity:1!important}\n      .agy-overview-pin-btn[aria-pressed=\"true\"]{color:var(--foreground);background:transparent;opacity:.85}\n      .agy-overview-pin-btn[aria-pressed=\"true\"]:hover{background:color-mix(in srgb,var(--foreground) 8%,transparent);color:var(--foreground)!important;opacity:1!important}\n      .agy-overview-pin-btn svg{width:13px;height:13px;display:block;flex-shrink:0;transition:transform 140ms ease}\n      @media(prefers-reduced-motion:reduce){.agy-overview-pin-btn,.agy-overview-pin-btn svg{transition:none}}\n      html[data-agy-compact] [data-testid=\"agent-response\"]{line-height:1.4}\n      html[data-agy-compact] [data-testid=\"agent-response\"] :is([data-markdown-root],p,li,pre,code,button,.text-base){line-height:1.4}\n      html[data-agy-compact] [data-testid=\"agent-response\"] :is(.text-sm,.text-compact){line-height:1.4}\n      html[data-agy-compact] [data-testid=\"agent-response\"] :is([data-testid=\"worked-for-collapsible\"],[data-testid=\"agy-completion-tools-toggle\"],[data-testid=\"tool-group-collapsible\"],div.group.min-h-8){min-height:24px;padding-block:2px}\n      html[data-agy-compact] [data-testid=\"agent-response\"] [data-testid=\"cascade-system-message-toolbar\"]{gap:4px}\n      html[data-agy-compact] [data-testid=\"cascade-system-message-toolbar\"]{line-height:1.4;gap:4px}\n      html[data-agy-compact] [data-testid=\"cascade-system-message-toolbar\"] :is([data-markdown-root],p,pre,code,button,.text-base){line-height:1.4}\n      html[data-agy-compact] [data-testid=\"cascade-system-message-toolbar\"] :is(p,ul,ol){margin-block:.35em}\n      html[data-agy-compact] [data-testid=\"user-input-step\"],html[data-agy-compact] [data-testid=\"user-input-step\"] .text-base{line-height:1.4}\n      /* Native markdown is a flex column. Keep one source of block spacing,\n         including the host's important heading and divider margins. */\n      html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root]{line-height:1.4;gap:0}\n      html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] :is(p,ul,ol,blockquote){margin-block:0}\n      html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] > :not(style) + :not(style){margin-block-start:8px}\n      html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] :is(h1,h2,h3,h4,h5,h6){line-height:1.4}\n      html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] li{margin-block:2px}\n      html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] :is(li,blockquote) > :not(style) + :not(style){margin-block-start:6px}\n      /* Important native utilities live in a cascade layer. An earlier host\n         layer is required to override them, regardless of specificity. */\n      @layer theme {\n        html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] :is(h1,h2,h3,h4,h5,h6){margin-block:12px 0!important}\n        html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] blockquote > :first-child{margin-block-start:0!important}\n        html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] hr{margin-block:12px!important}\n        html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] hr + :not(style){margin-block-start:0!important}\n        html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] > :first-child,html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] > style + :not(style){margin-block-start:0!important}\n        html[data-agy-compact] [data-testid=\"agent-response\"] [data-markdown-root] > :last-child{margin-block-end:0!important}\n      }\n      html[data-agy-compact] [data-testid=\"user-input-step\"]{padding-top:.75rem}\n      html[data-agy-compact] [data-agy-powertools-root=\"completion\"]{margin-block:.125rem}\n      [data-markdown-root] del[data-agy-single-tilde=\"1\"]{text-decoration:none!important}\n      [data-markdown-root] del[data-agy-single-tilde=\"1\"]::before,[data-markdown-root] del[data-agy-single-tilde=\"1\"]::after{content:\"~\"}\n      [data-testid=\"user-input-step\"][data-agy-editing-target]{align-items:stretch!important}\n      [data-testid=\"user-input-step\"][data-agy-editing-target] > :not([data-agy-editor-slot]){display:none!important}\n      [data-agy-editor-slot]{width:100%}\n      [data-testid=\"user-message-content\"][data-agy-expanded]{max-height:none!important;-webkit-mask-image:none!important;mask-image:none!important}\n      [data-agy-powertools-root=\"user-fold\"]:empty{display:none}\n      [data-agy-powertools-root=\"goal-bar\"]:empty{display:none}\n      .agy-goal-bar{margin:0 clamp(14px,var(--agy-card-radius,16px),24px) 0;padding:3px 6px 3px 13px;min-height:34px;border-radius:13px 13px 0 0;border:0.5px solid var(--border);border-bottom:0;background:color-mix(in srgb,var(--card,var(--background)) 78%,transparent);-webkit-backdrop-filter:blur(20px) saturate(140%);backdrop-filter:blur(20px) saturate(140%);box-shadow:inset 0 0.5px 0 color-mix(in srgb,var(--foreground) 10%,transparent);display:flex;align-items:center;gap:8px;font-size:12.5px;line-height:1.35;color:var(--foreground);min-width:0;overflow:hidden;transition:border-color 140ms ease,background-color 140ms ease;animation:agy-soft-in 180ms cubic-bezier(.32,.72,0,1) both}\n      .agy-goal-bar:not(.agy-goal-deck):hover{background:color-mix(in srgb,var(--secondary) 36%,color-mix(in srgb,var(--card,var(--background)) 84%,transparent))}\n      .agy-goal-bar:not(.agy-goal-deck) > *{white-space:nowrap}\n      .agy-goal-bar[data-paused=true]:not(.agy-goal-deck){border-color:color-mix(in srgb,var(--warning,#f59e0b) 36%,var(--border));background:color-mix(in srgb,var(--warning,#f59e0b) 10%,color-mix(in srgb,var(--card,var(--background)) 86%,transparent))}\n      .agy-goal-trigger{flex:1;min-width:0;min-height:28px;display:flex;align-items:center;gap:8px;padding:0;border:0;background:transparent;color:var(--foreground);font:inherit;font-weight:500;text-align:left;cursor:pointer;outline:none}\n      .agy-goal-trigger:focus-visible{box-shadow:0 0 0 2px var(--primary,currentColor);border-radius:6px}\n      .agy-goal-pulse-dot{width:7px;height:7px;border-radius:9999px;background:var(--success,#30d158);box-shadow:0 0 0 3px color-mix(in srgb,var(--success,#30d158) 16%,transparent);flex-shrink:0}\n      .agy-goal-pulse-dot[data-paused=true]{background:var(--warning,#f59e0b);box-shadow:0 0 0 3px color-mix(in srgb,var(--warning,#f59e0b) 18%,transparent)}\n      .agy-goal-timer{font-size:12px;font-weight:400;color:var(--muted-foreground);white-space:nowrap}\n      .agy-goal-btn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;min-width:28px;min-height:28px;padding:0;border:0;border-radius:8px;background:transparent;color:var(--muted-foreground);cursor:pointer;transition:background 120ms ease,color 120ms ease;flex-shrink:0}\n      .agy-goal-btn:hover,.agy-goal-btn:focus-visible{background:var(--secondary);color:var(--foreground);outline:none}\n      .agy-goal-resume-btn{display:inline-flex;align-items:center;gap:4px;min-height:28px;padding:0 10px;border-radius:999px;border:0;background:color-mix(in srgb,var(--warning,#f59e0b) 16%,transparent);color:color-mix(in srgb,var(--warning,#f59e0b) 88%,var(--foreground));font:inherit;font-size:12px;font-weight:600;cursor:pointer;transition:background 120ms ease;flex-shrink:0}\n      .agy-goal-resume-btn:hover,.agy-goal-resume-btn:focus-visible{background:color-mix(in srgb,var(--warning,#f59e0b) 24%,transparent);outline:none}\n      .agy-goal-bar.agy-goal-deck{margin:0 clamp(14px,var(--agy-card-radius,16px),24px) 0;padding:10px 12px;border-radius:14px 14px 0 0;border:0.5px solid var(--border);border-bottom:0;background:color-mix(in srgb,var(--card,var(--background)) 84%,transparent);-webkit-backdrop-filter:blur(24px) saturate(145%);backdrop-filter:blur(24px) saturate(145%);box-shadow:inset 0 0.5px 0 color-mix(in srgb,var(--foreground) 12%,transparent);display:flex;flex-direction:column;align-items:stretch;gap:8px;overflow:hidden}\n      .agy-goal-deck-head{display:flex;align-items:center;justify-content:space-between;gap:8px;white-space:nowrap}\n      .agy-goal-textarea{display:block;width:100%;min-height:68px;max-height:150px;padding:8px 10px;border-radius:10px;border:0.5px solid var(--border);background:color-mix(in srgb,var(--background) 82%,transparent);color:var(--foreground);font:inherit;font-size:13px;line-height:1.5;resize:none;box-sizing:border-box;outline:none;transition:border-color 140ms ease,box-shadow 140ms ease}\n      .agy-goal-textarea:focus,.agy-goal-textarea:focus-visible{border-color:color-mix(in srgb,var(--primary,var(--foreground)) 64%,var(--border));box-shadow:0 0 0 2px color-mix(in srgb,var(--primary,var(--foreground)) 16%,transparent)}\n      .agy-goal-deck-foot{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}\n      .agy-goal-danger-btn{display:inline-flex;align-items:center;gap:4px;min-height:28px;padding:0 8px;border:0;border-radius:7px;background:transparent;color:var(--error,#ef4444);font:inherit;font-size:12px;font-weight:500;white-space:nowrap;flex-shrink:0;cursor:pointer;transition:background-color 110ms ease}\n      .agy-goal-danger-btn:hover,.agy-goal-danger-btn:focus-visible,.agy-goal-danger-btn[data-confirm=true]{background:color-mix(in srgb,var(--error,#ef4444) 12%,transparent);outline:none}\n      .agy-goal-action-btn{display:inline-flex;align-items:center;gap:5px;min-height:28px;padding:0 10px;border-radius:8px;border:0.5px solid var(--border);background:transparent;color:var(--foreground);font:inherit;font-size:12px;font-weight:500;white-space:nowrap;flex-shrink:0;cursor:pointer;transition:background-color 110ms ease}\n      .agy-goal-action-btn:hover:not(:disabled),.agy-goal-action-btn:focus-visible:not(:disabled){background:var(--secondary);outline:none}\n      .agy-goal-action-btn:disabled{opacity:.42;cursor:default}\n      .agy-goal-save-btn{display:inline-flex;align-items:center;gap:5px;min-height:28px;padding:0 12px;border-radius:8px;border:0;background:var(--foreground);color:var(--background);font:inherit;font-size:12.5px;font-weight:600;white-space:nowrap;flex-shrink:0;cursor:pointer;transition:opacity 110ms ease}\n      .agy-goal-save-btn:hover:not(:disabled),.agy-goal-save-btn:focus-visible:not(:disabled){opacity:.88;outline:none}\n      .agy-goal-save-btn:disabled{background:var(--secondary);color:var(--muted-foreground);opacity:.68;cursor:default}\n      @media(prefers-reduced-motion:reduce){.agy-goal-bar,.agy-goal-bar.agy-goal-deck{animation:none;transition:none}}\n      @media(prefers-reduced-transparency:reduce){.agy-goal-bar,.agy-goal-bar.agy-goal-deck{-webkit-backdrop-filter:none;backdrop-filter:none;background:var(--card,var(--background))}}\n      html[data-agy-inline-images] .surface-composer-card .border-b.border-border:has(> [data-agy-inline-media-anchor=\"empty\"]):not(:has(> :not([data-agy-inline-media-anchor]))){display:none!important}\n      html[data-agy-inline-images] [data-testid=\"user-message-media-scroll\"]:has([data-agy-inline-media-empty]){display:none!important}\n      .agy-inline-img-chip{display:inline-flex;align-items:center;gap:4px;vertical-align:-0.2em;margin:0 2px;padding:1px 6px 1px 2px;height:21px;border-radius:5px;border:1px solid color-mix(in srgb,var(--border) 92%,transparent);background:var(--card,var(--secondary));color:var(--foreground);font-size:12px;font-weight:450;line-height:1.25;cursor:pointer;user-select:none;transition:border-color 120ms ease,background 120ms ease}\n      .agy-inline-img-chip:hover{border-color:color-mix(in srgb,var(--foreground) 32%,var(--border));background:var(--secondary,var(--muted))}\n      .agy-inline-img-thumb{width:15px;height:15px;border-radius:3px;overflow:hidden;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;background:var(--muted);color:var(--muted-foreground)}\n      .agy-inline-img-thumb-img{width:100%;height:100%;object-fit:cover;display:block}\n      .agy-inline-img-label{white-space:nowrap;font-variant-numeric:tabular-nums}\n      .agy-inline-img-hover{position:fixed;z-index:2147483000;pointer-events:none;padding:4px;border-radius:8px;border:1px solid var(--border);background:var(--popover,var(--card));box-shadow:0 10px 28px rgba(0,0,0,.22);max-width:256px}\n      .agy-inline-img-hover-img{display:block;max-width:240px;max-height:180px;width:auto;height:auto;object-fit:contain;border-radius:5px;background:var(--muted)}\n      .agy-inline-img-hover-caption{display:flex;align-items:center;gap:6px;padding:4px 2px 1px;font-size:11px;line-height:1.3;color:var(--muted-foreground);max-width:240px}\n      .agy-inline-img-hover-num{font-weight:600;color:var(--foreground);flex-shrink:0}\n      .agy-inline-img-hover-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n      .agy-inline-img-lightbox{position:fixed;inset:0;z-index:2147483001;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center;padding:24px}\n      .agy-inline-img-lightbox-inner{display:flex;flex-direction:column;align-items:center;gap:10px;max-width:92vw;max-height:92vh}\n      .agy-inline-img-lightbox-bar{display:flex;align-items:center;justify-content:space-between;gap:16px;width:100%;color:#fff;font-size:13px}\n      .agy-inline-img-lightbox-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.92}\n      .agy-inline-img-lightbox-close{border:0;background:rgba(255,255,255,.14);color:#fff;width:28px;height:28px;border-radius:999px;font-size:18px;line-height:1;cursor:pointer}\n      .agy-inline-img-lightbox-close:hover{background:rgba(255,255,255,.26)}\n      .agy-inline-img-lightbox-img{max-width:88vw;max-height:78vh;object-fit:contain;border-radius:8px;box-shadow:0 16px 48px rgba(0,0,0,.45)}\n      .agy-inline-img-lightbox-nav{display:flex;align-items:center;gap:12px;color:#fff;font-size:12px}\n      .agy-inline-img-lightbox-btn{border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.12);color:#fff;padding:4px 10px;border-radius:6px;cursor:pointer}\n      .agy-inline-img-lightbox-btn:hover{background:rgba(255,255,255,.24)}\n";
   const viewSelector = '[data-testid="conversation-view"]';
   const navigatorSelector = '[data-testid="conversation-navigator"]';
   const hiddenSelector = '.hidden, .invisible, [hidden], [aria-hidden="true"]';
@@ -346,8 +346,10 @@
 
     const goalAutoPausing = new Set();
     const goalResuming = new Set();
+    const OPTIMISTIC_PAUSE_RETRY_MS = 5000;
+    const optimisticPauseBackoff = new Map();
     let lastAutoPauseRefreshKey = '';
-    async function updateConversationGoalStatus(conversationId, nextStatus) {
+    async function updateConversationGoalStatus(conversationId, nextStatus, { skipCancel = false } = {}) {
       const current = effectiveGoalFor(conversationId);
       if (!conversationId) return null;
       if (nextStatus === 'active' && goalResuming.has(conversationId)) return current;
@@ -355,15 +357,18 @@
       const currentData = stateForConversation(conversationId);
       const exec = adapter.executionState?.(conversationId);
       const hadNative = Boolean(currentData?.transcriptGoal?.status === 'active');
-      if ((nextStatus === 'paused' || nextStatus === 'cleared') && conversationId === currentId() && isExecActive(exec)) {
+      if (!skipCancel && (nextStatus === 'paused' || nextStatus === 'cleared') && conversationId === currentId() && isExecActive(exec)) {
         await adapter.cancelInvocation?.(conversationId);
       }
       const lastTurn = currentData?.turns?.at(-1);
-      const turnActive = isExecActive(exec) || lastTurn?.status === 'running' || lastTurn?.status === 'canceling';
+      const execKnown = Boolean(exec && Number.isInteger(exec.status) && exec.status > 0);
+      const turnActive = isExecActive(exec) || (!execKnown && (lastTurn?.status === 'running' || lastTurn?.status === 'canceling'));
       const activeTurnStart = exec?.userTurnStartStepIndex ?? exec?.turnStartStepIndex ?? lastTurn?.stepIndexStart ?? -1;
-      const currentStepIndex = turnActive
-        ? (activeTurnStart >= 0 ? activeTurnStart - 1 : -1)
-        : Math.max(lastTurn?.stepIndexEnd ?? -1, exec?.lastStepIndex ?? -1, exec?.turnStartStepIndex ?? -1, current?.stepIndex ?? -1);
+      const tipStep = Math.max(lastTurn?.stepIndexEnd ?? -1, exec?.lastStepIndex ?? -1, exec?.turnStartStepIndex ?? -1);
+      const generatingNow = Boolean(exec && [2, 3, 4].includes(exec.status)) || !execKnown;
+      const currentStepIndex = turnActive && generatingNow
+        ? Math.max(activeTurnStart >= 0 ? activeTurnStart - 1 : -1, tipStep > 0 ? tipStep - 1 : -1)
+        : Math.max(tipStep, current?.stepIndex ?? -1);
       const res = await request('goal.setStatus', {
         conversationId,
         status: nextStatus,
@@ -424,102 +429,56 @@
       return `${hr}h ${remMin}m`;
     }
 
-    const GOAL_GUARDRAIL_OPTIONS = [
-      { id: 'run_tests', zh: '完成前跑通测试', en: 'Pass tests before done' },
-      { id: 'minimal_diff', zh: '最小必要改动', en: 'Minimal surgical diff' },
-      { id: 'no_new_deps', zh: '严禁新增外部依赖', en: 'No new dependencies' },
-      { id: 'final_summary', zh: '完成后附变更摘要', en: 'Summarize changes' }
-    ];
-
-    function GoalUndoSvg() {
-      return h('svg', { width: 13, height: 13, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.1, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
-        h('path', { d: 'M9 14L4 9l5-5' }),
-        h('path', { d: 'M4 9h10.5a5.5 5.5 0 0 1 0 11H11' }));
-    }
-
     function GoalCollapseSvg() {
-      return h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+      return h('svg', { width: 13, height: 13, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
         h('polyline', { points: '6 9 12 15 18 9' }));
     }
 
+    function GoalCloseSvg() {
+      return h('svg', { width: 13, height: 13, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', 'aria-hidden': true },
+        h('path', { d: 'M18 6 6 18M6 6l12 12' }));
+    }
+
     function GoalPauseSvg() {
-      return h('svg', { width: 12, height: 12, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': true },
-        h('rect', { x: 6, y: 5, width: 4, height: 14, rx: 1.2 }),
-        h('rect', { x: 14, y: 5, width: 4, height: 14, rx: 1.2 }));
+      return h('svg', { width: 13, height: 13, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': true },
+        h('rect', { x: 6, y: 5, width: 4, height: 14, rx: 1.4 }),
+        h('rect', { x: 14, y: 5, width: 4, height: 14, rx: 1.4 }));
     }
 
     function GoalPlaySvg() {
-      return h('svg', { width: 11, height: 11, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': true },
+      return h('svg', { width: 12, height: 12, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': true },
         h('path', { d: 'M7 5.5v13l11-6.5-11-6.5Z' }));
-    }
-
-    function GoalEditSvg() {
-      return h('svg', { width: 13, height: 13, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.1, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
-        h('path', { d: 'M12 20h9' }),
-        h('path', { d: 'M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z' }));
     }
 
     function GoalInlineDeck({ conversationId, goal, now, onClose }) {
       const areaRef = R.useRef(null);
       const isPaused = goal?.status === 'paused';
-      const baseChecklist = Array.isArray(goal?.checklist) ? goal.checklist : [];
-      const baseGuardrails = Array.isArray(goal?.guardrails) ? goal.guardrails : [];
       const [draft, setDraft] = R.useState(() => goalDisplayText(goal?.text));
-      const [checklist, setChecklist] = R.useState(() => baseChecklist.map(it => ({ ...it })));
-      const [guardrails, setGuardrails] = R.useState(() => [...baseGuardrails]);
-      const [newCheckText, setNewCheckText] = R.useState('');
+      const [confirmClear, setConfirmClear] = R.useState(false);
       const [saving, setSaving] = R.useState(false);
 
       R.useEffect(() => {
         setDraft(goalDisplayText(goal?.text));
-        setChecklist((Array.isArray(goal?.checklist) ? goal.checklist : []).map(it => ({ ...it })));
-        setGuardrails([...(Array.isArray(goal?.guardrails) ? goal.guardrails : [])]);
-        setNewCheckText('');
+        setConfirmClear(false);
       }, [conversationId, goal?.updatedAtMs]);
 
       R.useEffect(() => {
         areaRef.current?.focus?.();
       }, [conversationId]);
 
-      const pendingItemText = newCheckText.replace(/\s+/g, ' ').trim();
-      const effectiveChecklist = pendingItemText
-        ? [...checklist, { id: `chk-${Date.now()}`, text: pendingItemText, done: false }]
-        : checklist;
-      const sameChecks = effectiveChecklist.length === baseChecklist.length
-        && effectiveChecklist.every((it, idx) => it.text === baseChecklist[idx]?.text && Boolean(it.done) === Boolean(baseChecklist[idx]?.done));
-      const sameRails = guardrails.length === baseGuardrails.length && guardrails.every((id, idx) => id === baseGuardrails[idx]);
-      const dirty = draft.trim() !== goalDisplayText(goal?.text).trim() || !sameChecks || !sameRails;
+      const dirty = draft.trim() !== goalDisplayText(goal?.text).trim();
       const canSave = dirty && Boolean(draft.trim()) && !saving;
-
-      const addCheckItem = () => {
-        const clean = newCheckText.replace(/\s+/g, ' ').trim();
-        if (!clean || checklist.length >= 20) return;
-        setChecklist(prev => [...prev, { id: `chk-${Date.now()}-${prev.length + 1}`, text: clean.slice(0, 300), done: false }]);
-        setNewCheckText('');
-      };
-
-      const toggleGuardrail = id => {
-        setGuardrails(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
-      };
-
-      const revertDraft = () => {
-        setDraft(goalDisplayText(goal?.text));
-        setChecklist(baseChecklist.map(it => ({ ...it })));
-        setGuardrails([...baseGuardrails]);
-        setNewCheckText('');
-      };
 
       const doSave = async () => {
         if (!canSave) return;
         setSaving(true);
         try {
           await saveConversationGoal(conversationId, goalStoredText(draft), {
-            checklist: effectiveChecklist,
-            guardrails,
+            checklist: [],
+            guardrails: [],
             sourceStepIndex: goal.stepIndex ?? -1,
             startedAtMs: goal.startedAtMs
           });
-          setNewCheckText('');
           notify?.({ title: uiText('目标已更新', 'Goal updated'), message: draft.trim().slice(0, 80), tag: 'agy-goal-saved' });
           onClose();
         } catch (error) {
@@ -529,14 +488,6 @@
         }
       };
 
-      const doneCount = checklist.filter(it => it.done).length;
-      const updatedDiffSec = goal.updatedAtMs ? Math.max(0, Math.floor((Date.now() - goal.updatedAtMs) / 1000)) : 0;
-      const updatedText = updatedDiffSec < 60
-        ? uiText('刚刚更新', 'Updated just now')
-        : updatedDiffSec < 3600
-          ? uiText(`${Math.floor(updatedDiffSec / 60)} 分钟前更新`, `Updated ${Math.floor(updatedDiffSec / 60)}m ago`)
-          : `${uiText('更新于 ', 'Updated ')}${new Date(goal.updatedAtMs).toLocaleTimeString(options.language, { hour12: false })}`;
-
       return h('div', {
         className: 'agy-goal-bar agy-goal-deck',
         'data-testid': 'agy-goal-editor',
@@ -544,127 +495,67 @@
         role: 'dialog',
         'aria-label': uiText('编辑目标', 'Edit goal'),
         onKeyDown: e => {
-          if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(); }
-          else if ((e.metaKey || e.ctrlKey) && (e.code === 'KeyS' || String(e.key || '').toLowerCase() === 's' || e.key === 'Enter')) {
+          if (e.key === 'Escape') {
+            e.preventDefault(); e.stopPropagation();
+            if (confirmClear) setConfirmClear(false);
+            else onClose();
+          } else if ((e.metaKey || e.ctrlKey) && (e.code === 'KeyS' || String(e.key || '').toLowerCase() === 's' || e.key === 'Enter')) {
             e.preventDefault(); e.stopPropagation(); void doSave();
           }
         }
       },
         h('div', { className: 'agy-goal-deck-head' },
-          h('div', { className: 'inline-flex items-center gap-2 min-w-0' },
+          h('span', { className: 'inline-flex items-center gap-2 min-w-0' },
             h('span', { className: 'agy-goal-pulse-dot', 'data-paused': isPaused ? 'true' : undefined }),
-            h('span', { className: 'font-semibold text-foreground', style: { fontSize: 13 } }, uiText('编辑当前会话目标', 'Edit active goal')),
-            h('span', { className: 'agy-goal-timer tabular-nums' }, `${isPaused ? uiText('已暂停 ', 'Paused ') : ''}${formatGoalElapsed(goal, now)}`)),
-          h('div', { className: 'inline-flex items-center gap-1.5 shrink-0' },
-            h('span', { className: 'text-muted-foreground hidden sm:inline', style: { fontSize: 11 } }, updatedText),
-            dirty && h('button', {
-              type: 'button',
-              className: 'agy-goal-btn',
-              disabled: saving,
-              title: uiText('撤销未保存修改', 'Revert unsaved changes'),
-              'aria-label': uiText('撤销未保存修改', 'Revert unsaved changes'),
-              'data-testid': 'agy-goal-undo-btn',
-              onClick: revertDraft
-            }, h(GoalUndoSvg)),
-            h('button', {
-              type: 'button',
-              className: 'agy-goal-btn',
-              title: uiText('收起面板', 'Collapse editor'),
-              'aria-label': uiText('收起面板', 'Collapse editor'),
-              'data-testid': 'agy-goal-editor-close',
-              onClick: onClose
-            }, h(GoalCollapseSvg)))),
-
-        h('div', { className: 'agy-goal-deck-body' },
-          h('div', null,
-            h('div', { className: 'agy-goal-field-head' },
-              h('span', null, uiText('核心目标指令', 'Core objective')),
-              h('span', { className: 'tabular-nums font-normal' }, `${draft.trim().length} / 8000`)),
-            h('div', { className: 'agy-goal-textarea-wrap', 'data-paused': isPaused ? 'true' : undefined },
-              h('textarea', {
-                ref: areaRef,
-                rows: 3,
-                value: draft,
-                onChange: e => setDraft(e.target.value),
-                placeholder: uiText('输入当前会话需要持续达成的目标…', 'Describe the ongoing goal for this conversation…'),
-                'aria-label': uiText('目标内容', 'Goal content'),
-                'data-testid': 'agy-goal-textarea',
-                className: 'agy-goal-textarea'
-              }))),
-
-          h('div', null,
-            h('div', { className: 'agy-goal-field-head' },
-              h('span', null, uiText('完成判据 Checklist（全部满足后结束目标）', 'Acceptance checklist (all required before done)')),
-              checklist.length > 0 && h('span', { className: 'tabular-nums', style: { color: doneCount === checklist.length ? 'var(--success,#10b981)' : 'var(--muted-foreground)' } },
-                uiText(`已完成 ${doneCount} / ${checklist.length}`, `${doneCount} / ${checklist.length} done`))),
-            h('div', { className: 'agy-goal-checklist-box', 'data-testid': 'agy-goal-checklist' },
-              checklist.map((item, idx) => h('div', { key: item.id || idx, className: 'agy-goal-check-row', 'data-done': item.done ? 'true' : undefined },
-                h('button', {
-                  type: 'button',
-                  className: 'agy-goal-checkbox',
-                  'data-checked': item.done ? 'true' : undefined,
-                  'aria-label': item.text,
-                  onClick: () => setChecklist(prev => prev.map((entry, i) => i === idx ? { ...entry, done: !entry.done } : entry))
-                }, '✓'),
-                h('span', {
-                  className: 'agy-goal-check-text flex-1 min-w-0 truncate cursor-pointer',
-                  title: item.text,
-                  onClick: () => setChecklist(prev => prev.map((entry, i) => i === idx ? { ...entry, done: !entry.done } : entry))
-                }, item.text),
-                h('button', {
-                  type: 'button',
-                  className: 'agy-goal-check-del',
-                  title: uiText('移除此项', 'Remove item'),
-                  'aria-label': uiText('移除此项', 'Remove item'),
-                  onClick: () => setChecklist(prev => prev.filter((_, i) => i !== idx))
-                }, '×'))),
-              h('div', { className: 'agy-goal-check-add' },
-                h('span', { className: 'text-muted-foreground font-semibold', style: { fontSize: 13 } }, '+'),
-                h('input', {
-                  type: 'text',
-                  value: newCheckText,
-                  onChange: e => setNewCheckText(e.target.value),
-                  onKeyDown: e => {
-                    if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) {
-                      e.preventDefault(); e.stopPropagation(); addCheckItem();
-                    }
-                  },
-                  placeholder: uiText('添加一条完成验收条件，按回车加入…', 'Add an acceptance criterion and press Enter…'),
-                  'data-testid': 'agy-goal-checklist-input',
-                  className: 'agy-goal-check-input'
-                }),
-                newCheckText.trim() && h('button', {
-                  type: 'button',
-                  className: 'agy-goal-action-btn',
-                  style: { padding: '2px 8px', fontSize: 11 },
-                  onClick: addCheckItem
-                }, uiText('添加', 'Add'))))),
-
-          h('div', null,
-            h('div', { className: 'agy-goal-field-head' },
-              h('span', null, uiText('快捷执行护栏（点亮后自动写入 Goal 约束）', 'Execution guardrails (injected into Goal prompt)'))),
-            h('div', { className: 'agy-goal-chips', 'data-testid': 'agy-goal-guardrails' },
-              GOAL_GUARDRAIL_OPTIONS.map(opt => {
-                const active = guardrails.includes(opt.id);
-                return h('button', {
-                  key: opt.id,
-                  type: 'button',
-                  className: 'agy-goal-chip',
-                  'aria-pressed': active ? 'true' : 'false',
-                  'data-guardrail-id': opt.id,
-                  onClick: () => toggleGuardrail(opt.id)
-                }, `${active ? '✓ ' : '+ '}${uiText(opt.zh, opt.en)}`);
-              })))),
-
-        h('div', { className: 'agy-goal-deck-foot' },
+            h('span', { className: 'font-semibold text-foreground', style: { fontSize: 12.5 } },
+              isPaused ? uiText('目标已暂停', 'Goal paused') : uiText('当前目标', 'Active goal')),
+            h('span', { className: 'agy-goal-timer tabular-nums' }, `· ${formatGoalElapsed(goal, now)}`)),
           h('button', {
             type: 'button',
-            className: 'agy-goal-danger-btn',
-            title: uiText('结束并移除目标', 'End and clear goal'),
-            'aria-label': uiText('结束并移除目标', 'End and clear goal'),
-            'data-testid': 'agy-goal-clear-btn',
-            onClick: () => { void updateConversationGoalStatus(conversationId, 'cleared'); }
-          }, uiText('结束目标', 'Clear goal')),
+            className: 'agy-goal-btn',
+            title: uiText('收起 (Esc)', 'Collapse (Esc)'),
+            'aria-label': uiText('收起', 'Collapse'),
+            'data-testid': 'agy-goal-editor-close',
+            onClick: onClose
+          }, h(GoalCollapseSvg))),
+
+        h('textarea', {
+          ref: areaRef,
+          rows: 3,
+          value: draft,
+          onChange: e => setDraft(e.target.value),
+          placeholder: uiText('输入当前会话需要持续达成的目标…', 'Describe the ongoing goal for this conversation…'),
+          'aria-label': uiText('目标内容', 'Goal content'),
+          'data-testid': 'agy-goal-textarea',
+          className: 'agy-goal-textarea'
+        }),
+
+        h('div', { className: 'agy-goal-deck-foot' },
+          confirmClear
+            ? h('span', { className: 'inline-flex items-center gap-1' },
+                h('button', {
+                  type: 'button',
+                  className: 'agy-goal-danger-btn',
+                  'data-confirm': 'true',
+                  'data-testid': 'agy-goal-clear-confirm',
+                  onClick: () => { void updateConversationGoalStatus(conversationId, 'cleared'); }
+                }, uiText('确认结束', 'Confirm end')),
+                h('button', {
+                  type: 'button',
+                  className: 'agy-goal-btn',
+                  title: uiText('取消', 'Cancel'),
+                  'aria-label': uiText('取消结束', 'Cancel'),
+                  'data-testid': 'agy-goal-clear-cancel',
+                  onClick: () => setConfirmClear(false)
+                }, h(GoalCloseSvg)))
+            : h('button', {
+                type: 'button',
+                className: 'agy-goal-danger-btn',
+                title: uiText('结束并移除目标', 'End and clear goal'),
+                'aria-label': uiText('结束并移除目标', 'End and clear goal'),
+                'data-testid': 'agy-goal-clear-btn',
+                onClick: () => setConfirmClear(true)
+              }, uiText('结束目标', 'Clear goal')),
           h('div', { className: 'inline-flex items-center gap-1.5 shrink-0' },
             h('button', {
               type: 'button',
@@ -672,11 +563,6 @@
               'data-testid': 'agy-goal-pause-btn',
               onClick: () => { void updateConversationGoalStatus(conversationId, isPaused ? 'active' : 'paused'); }
             }, isPaused ? h(GoalPlaySvg) : h(GoalPauseSvg), h('span', null, isPaused ? uiText('继续', 'Resume') : uiText('暂停', 'Pause'))),
-            h('button', {
-              type: 'button',
-              className: 'agy-goal-action-btn',
-              onClick: onClose
-            }, uiText('收起', 'Close')),
             h('button', {
               type: 'button',
               className: 'agy-goal-save-btn',
@@ -693,10 +579,11 @@
       const isPaused = goal?.status === 'paused';
       const isEditing = editingGoalConversationId === conversationId;
       R.useEffect(() => {
-        if (!goal || isPaused) return;
+        if (!goal || isPaused || !isEditing) return;
+        setNow(Date.now());
         const timer = setInterval(() => setNow(Date.now()), 1000);
         return () => clearInterval(timer);
-      }, [Boolean(goal), isPaused]);
+      }, [Boolean(goal), isPaused, isEditing]);
       if (!goal) return null;
       const toggleEditor = () => {
         editingGoalConversationId = isEditing ? '' : conversationId;
@@ -710,64 +597,39 @@
           onClose: () => { editingGoalConversationId = ''; mount(); emit(); }
         });
       }
-      const checks = Array.isArray(goal.checklist) ? goal.checklist : [];
-      const rails = Array.isArray(goal.guardrails) ? goal.guardrails : [];
-      const doneChecks = checks.filter(it => it.done).length;
-      const statusLabel = isPaused ? uiText('已暂停', 'Paused') : uiText('进行中', 'Active');
+      const displayText = goalDisplayText(goal.text);
       return h('div', {
         className: 'agy-goal-bar',
         'data-testid': 'agy-goal-bar',
         'data-paused': isPaused ? 'true' : undefined
       },
-        h('span', { className: 'agy-goal-status-pill', 'data-paused': isPaused ? 'true' : undefined },
-          h('span', { className: 'agy-goal-pulse-dot', 'data-paused': isPaused ? 'true' : undefined }),
-          h('span', null, statusLabel)),
-        h('span', { className: 'agy-goal-sep', 'aria-hidden': true }),
         h('button', {
           type: 'button',
           onClick: toggleEditor,
-          title: goalDisplayText(goal.text),
+          title: displayText,
+          'aria-label': uiText('查看或编辑当前目标', 'View or edit active goal'),
           'data-testid': 'agy-goal-bar-text',
-          className: 'flex-1 min-w-0 truncate text-left text-foreground/90 hover:text-foreground bg-transparent border-0 p-0 cursor-pointer font-medium'
-        }, goalDisplayText(goal.text)),
-        checks.length > 0 && h('span', {
-          className: 'agy-goal-meta-pill tabular-nums',
-          'data-testid': 'agy-goal-checklist-chip',
-          title: uiText(`已完成 ${doneChecks}/${checks.length} 项验收条件`, `${doneChecks}/${checks.length} checklist items done`)
-        }, `✓ ${doneChecks}/${checks.length}`),
-        !checks.length && rails.length > 0 && h('span', {
-          className: 'agy-goal-meta-pill tabular-nums',
-          'data-testid': 'agy-goal-guardrails-chip',
-          title: uiText(`已启用 ${rails.length} 项执行护栏`, `${rails.length} guardrails active`)
-        }, `✓ ${rails.length}`),
-        // In STYLE_TEXT the timer (flex-shrink:99) and then the checklist pill give way first, so a narrow composer never clips the action buttons.
-        h('span', { className: 'agy-goal-timer tabular-nums' }, formatGoalElapsed(goal, now)),
-        h('div', { className: 'inline-flex items-center gap-0.5 shrink-0' },
-          isPaused
-            ? h('button', {
-                type: 'button',
-                className: 'agy-goal-resume-btn',
-                title: uiText('继续目标', 'Resume goal'),
-                'aria-label': uiText('继续目标', 'Resume goal'),
-                'data-testid': 'agy-goal-pause-btn',
-                onClick: () => { void updateConversationGoalStatus(conversationId, 'active'); }
-              }, h(GoalPlaySvg), h('span', null, uiText('继续', 'Resume')))
-            : h('button', {
-                type: 'button',
-                className: 'agy-goal-btn',
-                title: uiText('暂停目标', 'Pause goal'),
-                'aria-label': uiText('暂停目标', 'Pause goal'),
-                'data-testid': 'agy-goal-pause-btn',
-                onClick: () => { void updateConversationGoalStatus(conversationId, 'paused'); }
-              }, h(GoalPauseSvg)),
-          h('button', {
-            type: 'button',
-            className: 'agy-goal-btn',
-            title: uiText('编辑目标与验收条件', 'Edit goal & checklist'),
-            'aria-label': uiText('编辑目标', 'Edit goal'),
-            'data-testid': 'agy-goal-edit-btn',
-            onClick: toggleEditor
-          }, h(GoalEditSvg))));
+          className: 'agy-goal-trigger'
+        },
+          h('span', { className: 'agy-goal-pulse-dot', 'data-paused': isPaused ? 'true' : undefined, 'aria-hidden': true }),
+          h('span', { className: 'truncate' }, `${isPaused ? uiText('已暂停 · ', 'Paused · ') : ''}${displayText}`)),
+        isPaused
+          ? h('button', {
+              type: 'button',
+              className: 'agy-goal-resume-btn',
+              title: uiText('继续目标', 'Resume goal'),
+              'aria-label': uiText('继续目标', 'Resume goal'),
+              'data-testid': 'agy-goal-pause-btn',
+              onClick: () => { void updateConversationGoalStatus(conversationId, 'active'); }
+            }, h(GoalPlaySvg), h('span', null, uiText('继续', 'Resume')))
+          : h('button', {
+              type: 'button',
+              className: 'agy-goal-btn',
+              title: uiText('暂停目标', 'Pause goal'),
+              'aria-label': uiText('暂停目标', 'Pause goal'),
+              'data-testid': 'agy-goal-pause-btn',
+              onClick: () => { void updateConversationGoalStatus(conversationId, 'paused'); }
+            }, h(GoalPauseSvg)));
     }
 
     function ResponseActions({ turn, conversationId }) {
@@ -903,8 +765,13 @@
       if (!cid || !('goal' in data)) return;
       const prev = goalOverrides.get(cid);
       if (!data.goal && prev?.optimistic && prev.status === 'active' && Date.now() - (prev.startedAtMs || 0) < 5000 && isExecActive(adapter.executionState?.(cid))) return;
-      if (data.goal) goalOverrides.set(cid, data.goal);
-      else goalOverrides.delete(cid);
+      if (data.goal) {
+        goalOverrides.set(cid, data.goal);
+        if (!data.goal.optimistic) optimisticPauseBackoff.delete(cid);
+      } else {
+        goalOverrides.delete(cid);
+        optimisticPauseBackoff.delete(cid);
+      }
       syncGoalToAdapter(cid, data.goal);
     }
 
@@ -914,12 +781,12 @@
 
     const stopGoalDetect = adapter.onGoalDetected?.((cid, detected) => {
       if (!cid || !detected) return;
+      optimisticPauseBackoff.delete(cid);
       goalOverrides.set(cid, detected);
-      if (detected.status === 'paused' && detected.optimistic) {
-        void updateConversationGoalStatus(cid, 'paused');
-        return;
-      }
       mount(); emit();
+      if (detected.status === 'paused' && detected.optimistic) {
+        void updateConversationGoalStatus(cid, 'paused', { skipCancel: true }).catch(() => {});
+      }
     });
 
     function extendConversationMenu(items, ctx) {
@@ -1405,21 +1272,36 @@
         const curGoal = effectiveGoalFor(activeId);
         if (curGoal?.status === 'active') {
           const liveExec = adapter.executionState?.(activeId);
-          if (liveExec?.status === 1 && [1, 2, 3, 6, 11].includes(liveExec.terminationReason)) {
+          const hasActiveBackground = Boolean(
+            liveExec && (
+              liveExec.notFullyIdle === true ||
+              liveExec.hasRunningSubagents === true ||
+              (Array.isArray(liveExec.activeSubagents) && liveExec.activeSubagents.length > 0) ||
+              (liveExec.waitingStepsCount || 0) > 0 ||
+              liveExec.live?.waiting === true
+            )
+          );
+          if (liveExec?.status === 1 && [1, 2, 3, 6, 11].includes(liveExec.terminationReason) && (liveExec.terminationReason === 2 || !hasActiveBackground)) {
             const threshold = Number.isInteger(curGoal.activeAfterStepIndex)
               ? curGoal.activeAfterStepIndex
               : (Number.isInteger(curGoal.stepIndex) ? curGoal.stepIndex - 1 : -1);
             const execStep = liveExec.lastStepIndex ?? liveExec.turnStartStepIndex ?? -1;
             if (execStep > threshold) {
+              const autoPauseKey = `${activeId}:${execStep}:${liveExec.terminationReason}`;
               if (curGoal.optimistic) {
-                goalAutoPausing.add(activeId);
-                void updateConversationGoalStatus(activeId, 'paused').finally(() => goalAutoPausing.delete(activeId));
-              } else {
-                const refreshKey = `${activeId}:${execStep}:${liveExec.terminationReason}`;
-                if (lastAutoPauseRefreshKey !== refreshKey) {
-                  lastAutoPauseRefreshKey = refreshKey;
-                  void env.refresh();
+                const prevBackoff = optimisticPauseBackoff.get(activeId);
+                const nowMs = Date.now();
+                if (!prevBackoff || prevBackoff.key !== autoPauseKey || nowMs >= prevBackoff.retryAfterMs) {
+                  optimisticPauseBackoff.set(activeId, { key: autoPauseKey, retryAfterMs: nowMs + OPTIMISTIC_PAUSE_RETRY_MS });
+                  goalAutoPausing.add(activeId);
+                  void updateConversationGoalStatus(activeId, 'paused', { skipCancel: true })
+                    .then(res => { if (res) optimisticPauseBackoff.delete(activeId); })
+                    .catch(() => {})
+                    .finally(() => goalAutoPausing.delete(activeId));
                 }
+              } else if (lastAutoPauseRefreshKey !== autoPauseKey) {
+                lastAutoPauseRefreshKey = autoPauseKey;
+                void env.refresh();
               }
             }
           }
@@ -1450,6 +1332,7 @@
       try { stopOverviewNavigation?.(); } catch {}
       for (const off of offHooks) { try { off(); } catch {} }
       try { stopGoalDetect?.(); } catch {}
+      optimisticPauseBackoff.clear();
       clearResumeEditTimer();
       clearTimeout(pendingAuxCarryTimer);
       clearTimeout(overviewPinResizeTimer);

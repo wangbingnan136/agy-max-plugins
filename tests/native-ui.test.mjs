@@ -1842,13 +1842,20 @@ test('ComposerGoalBar renders floating pill with checklist progress and expands 
   };
 
   let resumedInvocations = [];
+  let cancelInvocations = [];
   let syncedGoals = [];
+  let statusPayloads = [];
   let mockRunning = false;
+  let mockExecOverride = null;
+  let failNextSetStatus = false;
+  let goalDetectCb = null;
   p.context.__agyNativeAdapter = {
     wrap: el => el,
     composerCascadeId: () => 'conv-goal-ui',
-    executionState: () => ({ conversationId: 'conv-goal-ui', status: mockRunning ? 2 : 1, lastStepIndex: 4, terminationReason: mockRunning ? 0 : 2 }),
+    executionState: () => mockExecOverride || ({ conversationId: 'conv-goal-ui', status: mockRunning ? 2 : 1, lastStepIndex: 4, terminationReason: mockRunning ? 0 : 2 }),
+    onGoalDetected: cb => { goalDetectCb = cb; return () => { goalDetectCb = null; }; },
     setConversationGoal(cid, g) { syncedGoals.push([cid, g?.status || null]); },
+    async cancelInvocation(cid) { cancelInvocations.push(cid); return true; },
     async resumeGoalInvocation(cid, prompt) { resumedInvocations.push([cid, prompt, syncedGoals.at(-1)?.[1]]); return true; }
   };
   p.context.ReactDOM = {
@@ -1881,6 +1888,15 @@ test('ComposerGoalBar renders floating pill with checklist progress and expands 
       return;
     }
     if (req.method === 'goal.setStatus') {
+      statusPayloads.push(req.payload);
+      if (failNextSetStatus) {
+        failNextSetStatus = false;
+        queueMicrotask(() => {
+          const handled = p.context.__agyPowertoolsReceive(req.id, { error: 'sidecar restarting' });
+          assert.equal(handled, true);
+        });
+        return;
+      }
       goalState = {
         ...goalState,
         status: req.payload.status,
@@ -1902,30 +1918,36 @@ test('ComposerGoalBar renders floating pill with checklist progress and expands 
   const pillTree = evalTree(renderedByMount.get(goalMount));
   assert.equal(pillTree.props['data-testid'], 'agy-goal-bar');
   assert.equal(pillTree.props.className, 'agy-goal-bar');
-  // Collapsed floating pill hides destructive clear button and displays checklist 1/2 chip
+  // Collapsed B2 tucked shelf omits redundant clear/edit/checklist/guardrail chrome
   assert.equal(findByTestId(pillTree, 'agy-goal-clear-btn'), null);
-  const checkChip = findByTestId(pillTree, 'agy-goal-checklist-chip');
-  assert.ok(checkChip);
-  assert.equal(checkChip.children[0], '✓ 1/2');
-  assert.equal(findByTestId(pillTree, 'agy-goal-bar-text').children[0], '【粘贴的文本 #2 · 40 行】 重构配额模块并补齐测试');
+  assert.equal(findByTestId(pillTree, 'agy-goal-edit-btn'), null);
+  assert.equal(findByTestId(pillTree, 'agy-goal-checklist-chip'), null);
+  assert.equal(findByTestId(pillTree, 'agy-goal-guardrails-chip'), null);
+  const barTextBtn = findByTestId(pillTree, 'agy-goal-bar-text');
+  assert.equal(barTextBtn.children[1].children[0], '【粘贴的文本 #2 · 40 行】 重构配额模块并补齐测试');
 
-  // Clicking edit button expands GoalInlineDeck directly inside the goal-bar slot (zero document.body drawer)
+  // Clicking the goal bar text expands the streamlined GoalInlineDeck directly inside goal-bar (zero document.body drawer)
   stateSlots = [];
-  findByTestId(pillTree, 'agy-goal-edit-btn').props.onClick();
+  barTextBtn.props.onClick();
   assert.equal(bodyAppends, 0);
   const deckTree = evalTree(renderedByMount.get(goalMount));
   assert.equal(deckTree.props['data-testid'], 'agy-goal-editor');
   assert.ok(deckTree.props.className.includes('agy-goal-deck'));
   assert.equal(findByTestId(deckTree, 'agy-goal-textarea').props.value, '【粘贴的文本 #2 · 40 行】 重构配额模块并补齐测试');
-  assert.ok(findByTestId(deckTree, 'agy-goal-checklist'));
-  assert.ok(findByTestId(deckTree, 'agy-goal-guardrails'));
+  assert.equal(findByTestId(deckTree, 'agy-goal-checklist'), null);
+  assert.equal(findByTestId(deckTree, 'agy-goal-guardrails'), null);
   assert.ok(findByTestId(deckTree, 'agy-goal-clear-btn'));
+  assert.equal(findByTestId(deckTree, 'agy-goal-save-btn').props.disabled, true);
 
-  // Toggle minimal_diff guardrail + type pending checklist item + click Save -> persists both and collapses back to pill
-  const guardrailWrap = findByTestId(deckTree, 'agy-goal-guardrails');
-  const minDiffBtn = guardrailWrap.children.flat(Infinity).find(btn => btn?.props?.['data-guardrail-id'] === 'minimal_diff');
-  minDiffBtn.props.onClick();
-  findByTestId(deckTree, 'agy-goal-checklist-input').props.onChange({ target: { value: '检查无多余文件改动' } });
+  // Clicking clear arms inline two-step confirm rather than immediately discarding the goal
+  findByTestId(deckTree, 'agy-goal-clear-btn').props.onClick();
+  const confirmDeck = evalTree(renderedByMount.get(goalMount));
+  assert.ok(findByTestId(confirmDeck, 'agy-goal-clear-confirm'));
+  findByTestId(confirmDeck, 'agy-goal-clear-cancel').props.onClick();
+  assert.equal(findByTestId(evalTree(renderedByMount.get(goalMount)), 'agy-goal-clear-confirm'), null);
+
+  // Editing text enables Save, persists normalized stored text (clearing legacy checklist/guardrails), and collapses back
+  findByTestId(deckTree, 'agy-goal-textarea').props.onChange({ target: { value: '【粘贴的文本 #2 · 40 行】 重构配额模块并验证回归' } });
   const dirtyDeck = evalTree(renderedByMount.get(goalMount));
   const saveBtn = findByTestId(dirtyDeck, 'agy-goal-save-btn');
   assert.equal(saveBtn.props.disabled, false);
@@ -1934,10 +1956,9 @@ test('ComposerGoalBar renders floating pill with checklist progress and expands 
   await new Promise(r => setTimeout(r, 30));
 
   assert.equal(savedPayloads.length, 1);
-  assert.equal(savedPayloads[0].text, '[Pasted text #2 +40 lines] 重构配额模块并补齐测试');
-  assert.equal(savedPayloads[0].checklist.length, 3);
-  assert.equal(savedPayloads[0].checklist[2].text, '检查无多余文件改动');
-  assert.deepEqual(savedPayloads[0].guardrails, ['run_tests', 'minimal_diff']);
+  assert.equal(savedPayloads[0].text, '[Pasted text #2 +40 lines] 重构配额模块并验证回归');
+  assert.deepEqual(savedPayloads[0].checklist, []);
+  assert.deepEqual(savedPayloads[0].guardrails, []);
 
   stateSlots = [];
   const collapsedAgain = evalTree(renderedByMount.get(goalMount));
@@ -1956,13 +1977,113 @@ test('ComposerGoalBar renders floating pill with checklist progress and expands 
   assert.equal(resumedInvocations.length, 1);
   assert.deepEqual(resumedInvocations[0], ['conv-goal-ui', '继续推进当前目标', 'active']);
 
-  // If a turn is already running when user clicks ▶ 继续, status flips to active without sending a duplicate message
+  // If a turn is already yielded on a background task when user clicks ▶ 继续, status flips to active
+  // without sending a duplicate message and floors activeAfterStepIndex at tipStep (210) so a persisted cancel at 210 cannot re-pause
   findByTestId(evalTree(renderedByMount.get(goalMount)), 'agy-goal-pause-btn').props.onClick();
   await new Promise(r => setTimeout(r, 30));
   mockRunning = true;
+  mockExecOverride = { conversationId: 'conv-goal-ui', status: 1, turnStartStepIndex: 3, lastStepIndex: 210, terminationReason: 4, notFullyIdle: true, backgroundTaskCount: 1 };
   findByTestId(evalTree(renderedByMount.get(goalMount)), 'agy-goal-pause-btn').props.onClick();
   await new Promise(r => setTimeout(r, 30));
   assert.equal(resumedInvocations.length, 1);
+  assert.equal(statusPayloads.at(-1).currentStepIndex, 210);
+
+  // Explicit cancel with a background task (terminationReason=2, notFullyIdle=true) is NOT active:
+  // clicking ▶ 继续 dispatches resumeGoalInvocation and sets currentStepIndex=210 so it does not snap back to paused
+  findByTestId(evalTree(renderedByMount.get(goalMount)), 'agy-goal-pause-btn').props.onClick();
+  await new Promise(r => setTimeout(r, 30));
+  mockExecOverride = { conversationId: 'conv-goal-ui', status: 1, turnStartStepIndex: 3, lastStepIndex: 210, terminationReason: 2, notFullyIdle: true, backgroundTaskCount: 2 };
+  findByTestId(evalTree(renderedByMount.get(goalMount)), 'agy-goal-pause-btn').props.onClick();
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(resumedInvocations.length, 2);
+  assert.equal(statusPayloads.at(-1).currentStepIndex, 210);
+
+  // Daemon-only idle/errored turn (backgroundTaskCount=1, notFullyIdle omitted) is NOT active:
+  // clicking ▶ 继续 dispatches resumeGoalInvocation and sets currentStepIndex=20
+  findByTestId(evalTree(renderedByMount.get(goalMount)), 'agy-goal-pause-btn').props.onClick();
+  await new Promise(r => setTimeout(r, 30));
+  mockExecOverride = { conversationId: 'conv-goal-ui', status: 1, turnStartStepIndex: 3, lastStepIndex: 20, terminationReason: 1, backgroundTaskCount: 1 };
+  findByTestId(evalTree(renderedByMount.get(goalMount)), 'agy-goal-pause-btn').props.onClick();
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(resumedInvocations.length, 3);
+  assert.equal(statusPayloads.at(-1).currentStepIndex, 20);
+
+  // An optimistic active goal must NOT auto-pause on transient terminationReason=1 while a background task is active
+  const beforeBgCount = statusPayloads.length;
+  mockExecOverride = { conversationId: 'conv-goal-ui', status: 1, turnStartStepIndex: 3, lastStepIndex: 212, terminationReason: 1, notFullyIdle: true, backgroundTaskCount: 1 };
+  goalDetectCb?.('conv-goal-ui', { text: '乐观目标', status: 'active', startedAtMs: Date.now(), activeAfterStepIndex: 2, optimistic: true });
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(statusPayloads.length, beforeBgCount);
+
+  // An optimistic active goal auto-pausing on daemon fatal error must NOT call cancelInvocation
+  const cancelsBefore = cancelInvocations.length;
+  mockExecOverride = { conversationId: 'conv-goal-ui', status: 1, turnStartStepIndex: 3, lastStepIndex: 213, terminationReason: 1, backgroundTaskCount: 1 };
+  goalDetectCb?.('conv-goal-ui', { text: '守护进程出错目标', status: 'active', startedAtMs: Date.now(), activeAfterStepIndex: 2, optimistic: true });
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(statusPayloads.at(-1).status, 'paused');
+  assert.equal(cancelInvocations.length, cancelsBefore);
+
+  // If optimistic auto-pause RPC fails (e.g. sidecar restart), swallow rejection, avoid storm-retry on repaints
+  // (even if another conversation fires onGoalDetected), and recover automatically once backoff expires
+  const unhandled = [];
+  const onUnhandled = err => unhandled.push(err);
+  process.on('unhandledRejection', onUnhandled);
+  const triggerRepaint = () => {
+    const panels = p.context.__agyModuleBus.listConversationPanels();
+    assert.ok(panels.length > 0);
+    for (const panel of panels) panel.sync?.(null, { activeId: 'conv-goal-ui' });
+  };
+  const vmDate = vm.runInContext('Date', p.context);
+  const origDateNow = vmDate.now;
+  let fakeNow = Date.now();
+  vmDate.now = () => fakeNow;
+  try {
+    failNextSetStatus = true;
+    const beforeFailCount = statusPayloads.length;
+    mockExecOverride = { conversationId: 'conv-goal-ui', status: 1, turnStartStepIndex: 3, lastStepIndex: 214, terminationReason: 2 };
+    goalDetectCb?.('conv-goal-ui', { text: '重启中目标', status: 'active', startedAtMs: fakeNow, activeAfterStepIndex: 2, optimistic: true });
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(statusPayloads.length, beforeFailCount + 1);
+    assert.equal(unhandled.length, 0);
+
+    // Immediate repaint within backoff window must NOT fire a duplicate goal.setStatus
+    triggerRepaint();
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(statusPayloads.length, beforeFailCount + 1);
+
+    // Detecting a goal in another conversation must NOT wipe conv-goal-ui's backoff
+    goalDetectCb?.('conv-other', { text: '另一会话目标', status: 'active', startedAtMs: fakeNow, activeAfterStepIndex: 0, optimistic: true });
+    triggerRepaint();
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(statusPayloads.length, beforeFailCount + 1);
+
+    // Once backoff expires and sidecar is back, the next repaint retries once and succeeds
+    fakeNow += 5001;
+    triggerRepaint();
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(statusPayloads.length, beforeFailCount + 2);
+    assert.equal(statusPayloads.at(-1).status, 'paused');
+    assert.equal(goalState.status, 'paused');
+    assert.equal(unhandled.length, 0);
+
+    // Optimistic failed-send paused notification must mount immediately, skip cancelInvocation, and swallow RPC failure
+    failNextSetStatus = true;
+    const cancelsBeforeFailSend = cancelInvocations.length;
+    const beforeFailSendCount = statusPayloads.length;
+    mockExecOverride = { conversationId: 'conv-goal-ui', status: 1, turnStartStepIndex: 3, lastStepIndex: 215, terminationReason: 4, notFullyIdle: true, backgroundTaskCount: 1 };
+    goalDetectCb?.('conv-goal-ui', { text: '发送失败目标', status: 'paused', startedAtMs: fakeNow, activeAfterStepIndex: 2, optimistic: true });
+    stateSlots = [];
+    const failedSendPill = evalTree(renderedByMount.get(goalMount));
+    assert.equal(failedSendPill.props['data-paused'], 'true');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(statusPayloads.length, beforeFailSendCount + 1);
+    assert.equal(statusPayloads.at(-1).status, 'paused');
+    assert.equal(cancelInvocations.length, cancelsBeforeFailSend);
+    assert.equal(unhandled.length, 0);
+  } finally {
+    vmDate.now = origDateNow;
+    process.off('unhandledRejection', onUnhandled);
+  }
 
   p.context.__agyPowertools.dispose();
 });
