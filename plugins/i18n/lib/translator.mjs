@@ -164,10 +164,10 @@ async function readBodyHead(res, maxBytes = 2048) {
       while (total < maxBytes) {
         const { done, value } = await reader.read();
         if (done || !value) break;
-        const buf = Buffer.from(value);
         const remaining = maxBytes - total;
-        chunks.push(buf.length > remaining ? buf.subarray(0, remaining) : buf);
-        total += Math.min(buf.length, remaining);
+        const buf = Buffer.from(value.subarray(0, remaining));
+        chunks.push(buf);
+        total += buf.length;
       }
     } finally {
       try { await reader.cancel(); } catch {}
@@ -180,23 +180,29 @@ async function readBodyHead(res, maxBytes = 2048) {
   return '';
 }
 
+export async function isBlockedTranslationResponse(res) {
+  try {
+    if (Number(res?.status) !== 403) return false;
+    const contentType = getHeaderCaseInsensitive(res.headers, 'content-type');
+    if (/\b(?:text\/html|application\/xhtml\+xml)\b/i.test(contentType)) return true;
+    if (/\bjson\b/i.test(contentType)) return false;
+    return HTML_DOC_RE.test(await readBodyHead(res));
+  } catch {
+    return false;
+  } finally {
+    if (!res?.body?.locked) {
+      try { await res?.body?.cancel?.(); } catch {}
+    }
+  }
+}
+
 async function buildHttpFailureError(res, serviceLabel) {
   const status = Number(res?.status) || 0;
-  if (status === 403) {
-    const contentType = getHeaderCaseInsensitive(res?.headers, 'content-type');
-    let isHtmlWaf = /\b(?:text\/html|application\/xhtml\+xml)\b/i.test(contentType);
-    if (!isHtmlWaf && !/\bjson\b/i.test(contentType)) {
-      try {
-        const snippet = await readBodyHead(res, 2048);
-        isHtmlWaf = HTML_DOC_RE.test(snippet);
-      } catch {}
-    }
-    if (isHtmlWaf) {
-      const err = new Error(`${serviceLabel} blocked by HTML WAF/challenge page (HTTP 403)`);
-      err.code = 'WAF_BLOCKED';
-      err.status = 403;
-      return err;
-    }
+  if (await isBlockedTranslationResponse(res)) {
+    const err = new Error(`${serviceLabel} blocked by HTML WAF/challenge page (HTTP 403)`);
+    err.code = 'WAF_BLOCKED';
+    err.status = 403;
+    return err;
   }
   const err = new Error(`${serviceLabel} failed with HTTP ${status}`);
   err.status = status;

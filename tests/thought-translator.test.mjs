@@ -466,6 +466,19 @@ test('shared translation helpers preserve code, paths and URLs, and map Cantones
   assert.equal(restored.text, sample.replace('Check', '检查'));
 });
 
+test('default marketplace provider stops on a challenge without retrying the same text elsewhere', async t => {
+  const dir = makeTempDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const hosts = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    hosts.push(new URL(url).hostname);
+    return new Response('<html>blocked</html>', { status: 403 });
+  });
+  const translator = createThoughtTranslator(dir, { getSettings: () => ({ proxyEnabled: true, proxyUrl: 'http://127.0.0.1:1', proxyBypass: '*' }) });
+  await assert.rejects(translator.translateBatch({ texts: ['First item', 'Second item'] }), { code: 'WAF_BLOCKED' });
+  assert.deepEqual(hosts, ['translate-pa.googleapis.com']);
+});
+
 test('HTTP 403 HTML WAF/challenge pages are classified distinctly across translator layers', async () => {
   const html403 = {
     ok: false,
@@ -493,6 +506,13 @@ test('HTTP 403 HTML WAF/challenge pages are classified distinctly across transla
   };
 
   for (const fn of [translateGoogleHtml, translateGoogleGtx, translateMicrosoftEdge]) {
+    let cancelled = false;
+    const stream = new ReadableStream({ cancel() { cancelled = true; } });
+    await assert.rejects(
+      () => fn('Test', 'zh-CN', { fetcher: async () => new Response(stream, { status: 403, headers: { 'content-type': 'text/html' } }) }),
+      { code: 'WAF_BLOCKED' }
+    );
+    assert.equal(cancelled, true, 'release the error response even if its headers are sufficient');
     await assert.rejects(
       () => fn('Hello world', 'zh-CN', { fetcher: async () => html403 }),
       err => err?.code === 'WAF_BLOCKED' && err?.status === 403 && /HTML WAF\/challenge/i.test(err.message)

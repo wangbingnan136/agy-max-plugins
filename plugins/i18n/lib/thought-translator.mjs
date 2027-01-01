@@ -7,6 +7,7 @@ import tls from 'node:tls';
 import { pluginDataDir } from '@agy-max/core/paths.mjs';
 import { DEFAULT_PROXY_BYPASS, normalizeProxyBypass, openProxyTunnel, parseProxyUrl } from '@agy-max/core/proxy.mjs';
 import {
+  isBlockedTranslationResponse,
   maskTechnicalMarkdown,
   translateGoogleGtx,
   translateGoogleHtml,
@@ -453,7 +454,7 @@ export function createThoughtTranslator(
     else queue.push(start);
   });
 
-  const doFetch = async (urlStr, init = {}) => {
+  const fetchJson = async (urlStr, init = {}) => {
     const checked = validateUpstreamUrl(urlStr);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error('请求超时')), reqTimeoutMs);
@@ -464,10 +465,19 @@ export function createThoughtTranslator(
     };
     try {
       const proxy = resolveActiveProxy(getSettings);
-      if (fetchImpl === globalThis.fetch && proxy.active && !shouldBypassProxy(checked.hostname, proxy.bypass)) {
-        return await fetchViaProxy(urlStr, mergedInit, proxy.url, reqTimeoutMs);
+      const response = fetchImpl === globalThis.fetch && proxy.active && !shouldBypassProxy(checked.hostname, proxy.bypass)
+        ? await fetchViaProxy(urlStr, mergedInit, proxy.url, reqTimeoutMs)
+        : await fetchImpl(urlStr, mergedInit);
+      if (!response?.ok) {
+        if (await isBlockedTranslationResponse(response)) {
+          const err = new Error('机器翻译接口被防火墙或人机验证拦截（HTTP 403 HTML）');
+          err.code = 'WAF_BLOCKED';
+          err.status = 403;
+          throw err;
+        }
+        throw new Error(`机器翻译接口返回 HTTP ${response?.status || 'unknown'}`);
       }
-      return await fetchImpl(urlStr, mergedInit);
+      return await response.json();
     } finally {
       clearTimeout(timer);
     }
@@ -489,6 +499,7 @@ export function createThoughtTranslator(
           const restored = unmaskTechnicalMarkdown(out, tokens);
           if (restored.ok) return restored.text;
         } catch (err) {
+          if (err?.code === 'WAF_BLOCKED') throw err;
           lastErr = err;
         }
       }
@@ -504,12 +515,12 @@ export function createThoughtTranslator(
     let response;
     if (chunk.length <= MACHINE_GET_LIMIT) {
       baseParams.set('q', chunk);
-      response = await doFetch(`${endpoint}?${baseParams.toString()}`, {
+      response = await fetchJson(`${endpoint}?${baseParams.toString()}`, {
         method: 'GET',
         headers: { Accept: 'application/json' }
       });
     } else {
-      response = await doFetch(`${endpoint}?${baseParams.toString()}`, {
+      response = await fetchJson(`${endpoint}?${baseParams.toString()}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
@@ -518,58 +529,7 @@ export function createThoughtTranslator(
         body: new URLSearchParams({ q: chunk }).toString()
       });
     }
-    if (!response?.ok) {
-      const status = Number(response?.status) || 0;
-      if (status === 403) {
-        let contentType = '';
-        if (typeof response?.headers?.get === 'function') {
-          contentType = String(response.headers.get('content-type') || '');
-        } else if (response?.headers && typeof response.headers === 'object') {
-          for (const [k, v] of Object.entries(response.headers)) {
-            if (k.toLowerCase() === 'content-type') {
-              contentType = Array.isArray(v) ? v.join(', ') : String(v ?? '');
-              break;
-            }
-          }
-        }
-        let isHtmlWaf = /\b(?:text\/html|application\/xhtml\+xml)\b/i.test(contentType);
-        if (!isHtmlWaf && !/\bjson\b/i.test(contentType)) {
-          try {
-            let snippet = '';
-            if (response?.body && typeof response.body.getReader === 'function') {
-              const reader = response.body.getReader();
-              const chunks = [];
-              let total = 0;
-              try {
-                while (total < 2048) {
-                  const { done, value } = await reader.read();
-                  if (done || !value) break;
-                  const buf = Buffer.from(value);
-                  const rem = 2048 - total;
-                  chunks.push(buf.length > rem ? buf.subarray(0, rem) : buf);
-                  total += Math.min(buf.length, rem);
-                }
-              } finally {
-                try { await reader.cancel(); } catch {}
-              }
-              snippet = Buffer.concat(chunks, total).toString('utf8');
-            } else if (typeof response?.text === 'function') {
-              snippet = String(await response.text()).slice(0, 2048);
-            }
-            isHtmlWaf = /^\s*(?:<!doctype\s+html|<html\b)/i.test(snippet);
-          } catch {}
-        }
-        if (isHtmlWaf) {
-          const err = new Error('机器翻译接口被防火墙或人机验证拦截（HTTP 403 HTML）');
-          err.code = 'WAF_BLOCKED';
-          err.status = 403;
-          throw err;
-        }
-      }
-      throw new Error(`机器翻译接口返回 HTTP ${response?.status || 'unknown'}`);
-    }
-    const data = await response.json();
-    return parseGoogleTranslatePayload(data);
+    return parseGoogleTranslatePayload(response);
   };
 
   const runMachineTranslate = async (text, targetLang) => {
