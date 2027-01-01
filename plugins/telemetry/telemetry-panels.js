@@ -300,7 +300,7 @@ function ProjectSpend({summary,isPendingEmpty=false,isUnavailableEmpty=false}){
       h('td',{className:'numeric'},money(row.cost),h('div',{className:'pt-muted',style:{fontSize:11}},total>0?`${Math.round(row.cost/total*100)}%`:'-')))))))
     :h('div',{className:'p-6 text-center pt-muted'},isPendingEmpty?text('正在加载用量数据…','Loading usage telemetry…'):isUnavailableEmpty?text('统计数据暂不可用','Telemetry unavailable'):text('此时间范围内暂无请求','No requests in this time range')));
 }
-function Status({value}){return h('span',{className:'pt-status','data-state':value},h('span',{className:'pt-status-dot','aria-hidden':true}),t(value==='success'?'成功':value==='error'?'错误':'已记录'));}
+function Status({value}){return h('span',{className:'pt-status','data-state':value},h('span',{className:'pt-status-dot','aria-hidden':true}),h('span',{className:'pt-status-label'},t(value==='success'?'成功':value==='error'?'错误':'已记录')));}
 const cacheTone=(pct,anomaly)=>anomaly?'drop':pct==null?'neutral':pct>=75?'high':pct>0&&pct<40?'low':'neutral';
 const overviewRangeItems=(includeCustom=true)=>[['weeklyQuota',text('本轮周限额内用量','Current weekly quota')],['today',text('今天','Today')],['24h',text('最近 24 小时','Last 24 hours')],['yesterday',text('昨天','Yesterday')],['week',text('本周','This week')],['month',text('本月','This month')],['30d',text('最近 30 天','Last 30 days')],['all',text('全部时间','All time')],...(includeCustom?[['custom',text('自定义','Custom')]]:[])];
 const accountMetaMap=()=>{const map=new Map();for(const acct of env.accounts?.()?.accounts||[]){const key=String(acct?.email||'').trim().toLowerCase();if(key)map.set(key,acct);}return map;};
@@ -435,7 +435,10 @@ function OverviewQuotaBanner({jumpSeq=0}){
   const estimatesList=env.estimates?.()||[];
   const cap=env.capabilities?.()||{};
   const [refreshing,setRefreshing]=R.useState(()=>false);
+  const [refreshError,setRefreshError]=R.useState(()=>'');
   const rootRef=R.useRef?R.useRef(null):{current:null};
+  const inFlightRef=R.useRef?R.useRef(false):{current:false};
+  const reqSeqRef=R.useRef?R.useRef(0):{current:0};
   R.useEffect(()=>{
     if(!jumpSeq)return;
     rootRef.current?.scrollIntoView?.({behavior:'smooth',block:'start'});
@@ -444,13 +447,34 @@ function OverviewQuotaBanner({jumpSeq=0}){
   const emailText=hide(cap.email||'');
   const nameText=hide(cap.name||'');
   const weeklyUsd=summarizeWeeklyUsdEstimates(groups,estimatesList);
+  const formatQuotaRefreshError=err=>{
+    const candidate=typeof err==='string'?err:(typeof err?.message==='string'?err.message:(typeof err?.error==='string'?err.error:(typeof err?.code==='string'?err.code:'')));
+    const raw=candidate.replace(/\s+/g,' ').trim();
+    if(/timeout|timed out|\babort(?:ed)?\b/i.test(raw))return text('刷新失败：请求超时，请检查网络或代理','Refresh failed: request timed out');
+    if(/\b401\b|unauthenticated|not signed in|sign[\s-]?in|logged out|token.*expired/i.test(raw))return text('刷新失败：账号未登录或登录态已失效','Refresh failed: not signed in or session expired');
+    if(/\b403\b|forbidden|blocked|cloudflare|captcha|\bwaf\b/i.test(raw))return text('刷新失败：请求被服务端拦截（403）','Refresh failed: request blocked (403)');
+    if(raw)return text(`刷新失败：${raw.slice(0,120)}`,`Refresh failed: ${raw.slice(0,120)}`);
+    return text('刷新额度失败，请重试','Quota refresh failed, please retry');
+  };
   const doRefresh=async()=>{
-    if(refreshing||typeof env.refreshAccountQuotas!=='function')return;
+    if(inFlightRef.current||refreshing||typeof env.refreshAccountQuotas!=='function')return;
+    inFlightRef.current=true;
+    const seq=++reqSeqRef.current;
     setRefreshing(true);
-    try{await env.refreshAccountQuotas('');}catch{}finally{setRefreshing(false);}
+    setRefreshError('');
+    try{
+      await env.refreshAccountQuotas('');
+    }catch(err){
+      if(reqSeqRef.current===seq)setRefreshError(formatQuotaRefreshError(err));
+    }finally{
+      if(reqSeqRef.current===seq){
+        inFlightRef.current=false;
+        setRefreshing(false);
+      }
+    }
   };
   return h('section',{ref:rootRef,className:'pt-card','data-testid':'agy-overview-quota-hub',style:{scrollMarginTop:16}},
-    h('div',{className:'pt-card-head',style:groups.length?{borderBottom:'1px solid var(--border)'}:undefined},
+    h('div',{className:'pt-card-head',style:groups.length||refreshError?{borderBottom:'1px solid var(--border)'}:undefined},
       h('div',{style:{display:'flex',alignItems:'center',gap:10,flexWrap:'wrap',minWidth:0}},
         h(PlanBadge),
         nameText&&h('strong',{style:{fontSize:13.5,fontWeight:600}},nameText),
@@ -461,6 +485,9 @@ function OverviewQuotaBanner({jumpSeq=0}){
             ...weeklyUsd.calibratedPools.map(p=>h('span',{key:p.shortName,className:'pt-acct-pill tabular-nums',style:{height:28,padding:'0 10px',fontSize:12}},
               text(`${p.shortName} 周剩 ${money(p.remUsd)} / 满 ${money(p.fullUsd)}${p.isPrior?'（上轮参考）':''}`,`${p.shortName} wk ${money(p.remUsd)} left / ${money(p.fullUsd)}${p.isPrior?' (prior ref)':''}`))))),
         typeof env.refreshAccountQuotas==='function'&&h(Uy,{variant:'ghost',size:'icon',type:'button',className:'h-7 w-7 rounded-full',disabled:refreshing,tooltip:text('刷新当前账号额度','Refresh current account quota'),'aria-label':text('刷新当前账号额度','Refresh current account quota'),'data-testid':'agy-overview-refresh-quota',onClick:()=>{void doRefresh();}},icon('refresh',15,{className:refreshing?'animate-spin':''})))),
+    refreshError&&h('div',{role:'alert','data-testid':'agy-overview-quota-error',style:{display:'flex',alignItems:'center',justifyContent:'space-between',gap:10,padding:'10px 20px',fontSize:12.5,color:'var(--muted-foreground)',borderBottom:groups.length?'1px solid var(--border)':undefined}},
+      h('span',{style:{minWidth:0,overflowWrap:'anywhere'}},refreshError),
+      typeof env.refreshAccountQuotas==='function'&&h(Uy,{variant:'secondary',size:'sm',type:'button',disabled:refreshing,'data-testid':'agy-overview-quota-retry',onClick:()=>{void doRefresh();}},text(refreshing?'正在重试…':'重试',refreshing?'Retrying…':'Retry'))),
     groups.length>0&&h('div',{className:'pt-quota-hub-grid'},
       ...groups.map((group,gIdx)=>{
         const buckets=group.buckets||[];
@@ -780,6 +807,9 @@ function EventTable({dashboard,loading=false,errors=false,unified=false,controll
     if(c==='missed'){
       return text(`短间隔连续未命中：距上一轮请求（总输入 ${n(a.prevTotalIn)}）仅 ${gapStr}，缓存读取仍为 0，疑似顶部提示词持续变动或节点未建缓存。`,`Repeated cache miss ${gapStr} after previous turn (${n(a.prevTotalIn)} input): 0 cache read.`)+extraSuffix;
     }
+    if(a.detail==='post_fold_merge'){
+      return text(`折叠后合并同角色导致前缀改写：距上一轮仅 ${gapStr}，折叠区间后强行拼接相邻同角色消息改变了前导字节，导致命中率由 ${a.prevHit.toFixed(1)}% 降至 ${a.curHit.toFixed(1)}%。`,`Prefix rewritten by post-fold same-role merge ${gapStr} after previous turn: coalescing newly adjacent messages altered leading prefix bytes (${a.prevHit.toFixed(1)}% -> ${a.curHit.toFixed(1)}%).`)+extraSuffix;
+    }
     return text(`同模型短间隔掉缓存：距上一轮仅 ${gapStr}，命中率由 ${a.prevHit.toFixed(1)}% (${n(a.prevCache)}) 降至 ${a.curHit.toFixed(1)}% (${n(a.curCache)})，疑似头部提示词/工具定义变动、侧路辅助请求或工具续写重建前缀，或云端负载均衡切节点。`,`Unexpected cache drop ${gapStr} after previous same-model turn: ${a.prevHit.toFixed(1)}% (${n(a.prevCache)}) -> ${a.curHit.toFixed(1)}% (${n(a.curCache)}), likely prompt/tool mutation, side-request/tool-turn prefix rebuild, or server reroute.`)+extraSuffix;
   };
   return h('div',{className:'pt-stack'},
@@ -801,7 +831,8 @@ function EventTable({dashboard,loading=false,errors=false,unified=false,controll
     copyError&&h('div',{role:'alert'},copyError),
     h('div',{className:'pt-card pt-table-wrap'},
       h('table',{key:errors?'errors':'requests',className:`pt-table ${errors?'pt-errors':'pt-requests'}`,'data-testid':errors?'agy-errors-table':'agy-requests-table'},
-        h('colgroup',null,...(errors?[164,190,null,48]:[148,null,74,98,78,86,96,76,78]).map((width,index)=>h('col',{key:index,style:width?{width}:undefined}))),
+        // Widen colgroup widths for non-CJK locales (agy-powertools #940, MIT).
+        h('colgroup',null,...(errors?[164,190,null,48]:[164,null,112,124,84,92,112,84,82]).map((width,index)=>h('col',{key:index,style:width?{width}:undefined}))),
         h('thead',null,h('tr',null,...columns.map((label,index)=>h('th',{key:index,className:!errors&&index>=3?'numeric':''},t(label))))),
         h('tbody',null,...rows.slice(0,limit).flatMap((r,index)=>{
           const anomaly=!errors?anomalies.get(r.id):null;
@@ -1142,7 +1173,7 @@ function Quotas({active=true,accountsOnly=false}={}){
 function Pricing({dashboard}){const [busy,setBusy]=R.useState(false),[error,setError]=R.useState(''),catalog=env.capabilities()?.models||[],models=new Map(),rates=dashboard?.pricing?.rates||[],rowId=label=>{const {id,effort}=D.modelIdentity(label),tier=/extra[\s-]*low/i.test(String(label||''))?'extra-low':effort;return tier&&rates.some(r=>r.model===`${id}-${tier}`)?{id:`${id}-${tier}`,effort:''}:{id,effort};};/* Tiers billed at their own price (Flash Low) get their own row. */for(const config of catalog){const {id,effort}=rowId(config.modelId||config.label);if(!models.has(id))models.set(id,new Set());if(effort)models.get(id).add(effort);}const usedIds=new Set((dashboard?.requests||[]).map(r=>rowId(r?.model).id).filter(Boolean));const defaultAntigravityIds=['gemini-4-carbon','gemini-4-neon','gemini-4-hydrogen','claude-opus-5-5','claude-sonnet-5-5'],all=(models.size||usedIds.size)?[...new Set([...models.keys(),...usedIds])]:rates.map(r=>r.model).filter(id=>defaultAntigravityIds.includes(id)),checkedAt=dashboard?.pricing?.checkedAt,isLive=dashboard?.pricing?.status==='live',syncNote=checkedAt?(isLive?`${text('官方同步于 ','Synced from Google ')}${Number.isFinite(Date.parse(checkedAt))?time(Date.parse(checkedAt)):checkedAt}`:text(`内置基准 (${checkedAt})`,`Built-in snapshot (${checkedAt})`)):'' ,refresh=async()=>{setBusy(true);setError('');try{await env.request('pricing.refresh');await env.loadDashboard(true);}catch(e){setError(e.message);}finally{setBusy(false);}};return h('div',{className:'pt-stack'},h('div',{className:'pt-row pt-muted'},h('span',null,t('每百万 Token 单价 (USD)'),syncNote&&h('span',{style:{marginLeft:8,fontSize:11,opacity:.8}},`(${syncNote})`)),h(Uy,{variant:'secondary',size:'sm',onClick:()=>{void refresh();},disabled:busy,'data-testid':'agy-price-refresh'},text(busy?'正在拉取…':'重新拉取价格',busy?'Fetching…':'Fetch prices again'))),error&&h('div',{role:'alert'},error),h('div',{className:'pt-card pt-table-wrap'},h('table',{className:'pt-table','data-testid':'agy-price-table'},h('thead',null,h('tr',null,...['模型','输入','输出','缓存读取',text('缓存写入','Cache write'),''].map((label,index)=>h('th',{key:index,className:index?'numeric':''},t(label))))),h('tbody',null,...all.map(id=>{const rate=findTelemetryRate({model:id},rates),active=rate?.until&&new Date().toISOString().slice(0,10)>=rate.until?rate.next:rate,efforts=[...(models.get(id)||[])].sort((a,b)=>['minimal','low','medium','high','xhigh','max'].indexOf(a)-['minimal','low','medium','high','xhigh','max'].indexOf(b)),isOrchestrator=!active&&/orchestrator/i.test(id);return h('tr',{key:id},h('td',null,h('div',{className:'pt-price-model'},id),h('div',{className:'pt-efforts'},...efforts.map(effort=>h('span',{key:effort,className:'pt-effort',title:text('思考深度','Reasoning effort')},({low:'Low',medium:'Medium',high:'High',xhigh:'XHigh',max:'Max',minimal:'Minimal',thinking:'Thinking'})[effort]||effort)))),isOrchestrator?h('td',{colSpan:5,className:'numeric pt-muted'},text('按实际规划 / 执行模型计价','Priced by underlying planner / execution model')):h(R.Fragment,null,...[active?.input,active?.output,active?.cache,active?.cacheWrite].map((value,index)=>h('td',{key:index,className:'numeric',title:index===3&&active?.cacheWriteTtl?text('5 分钟缓存写入','5-minute cache write'):undefined},value==null?'-':`$${value}`)),h('td',{className:'numeric'},rate?.estimated?text('估算','Estimated'):rate?.source&&h('a',{href:rate.source,target:'_blank',rel:'noreferrer','aria-label':t('官方价格'),className:'text-muted-foreground hover:text-foreground'},icon('open_in_new')))));})))));}
 
     return {
-      Progress, OverviewQuota, Quotas, Pricing, AddAccountModal,
+      Progress, OverviewQuota, OverviewQuotaBanner, Quotas, Pricing, AddAccountModal,
       Overview, EventTable, Heatmap, ModelsAndPricingSection,
       summarizeWeeklyUsdEstimates, overviewRangeItems
     };

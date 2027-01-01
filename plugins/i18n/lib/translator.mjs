@@ -143,6 +143,66 @@ async function readJsonSafe(res) {
   throw new Error('Translation response cannot be read as JSON');
 }
 
+const HTML_DOC_RE = /^\s*(?:<!doctype\s+html|<html\b)/i;
+
+function getHeaderCaseInsensitive(headers, name) {
+  if (!headers) return '';
+  if (typeof headers.get === 'function') return String(headers.get(name) || '');
+  const target = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === target) return Array.isArray(v) ? v.join(', ') : String(v ?? '');
+  }
+  return '';
+}
+
+async function readBodyHead(res, maxBytes = 2048) {
+  if (res?.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (total < maxBytes) {
+        const { done, value } = await reader.read();
+        if (done || !value) break;
+        const buf = Buffer.from(value);
+        const remaining = maxBytes - total;
+        chunks.push(buf.length > remaining ? buf.subarray(0, remaining) : buf);
+        total += Math.min(buf.length, remaining);
+      }
+    } finally {
+      try { await reader.cancel(); } catch {}
+    }
+    return Buffer.concat(chunks, total).toString('utf8');
+  }
+  if (typeof res?.text === 'function') {
+    return String(await res.text()).slice(0, maxBytes);
+  }
+  return '';
+}
+
+async function buildHttpFailureError(res, serviceLabel) {
+  const status = Number(res?.status) || 0;
+  if (status === 403) {
+    const contentType = getHeaderCaseInsensitive(res?.headers, 'content-type');
+    let isHtmlWaf = /\b(?:text\/html|application\/xhtml\+xml)\b/i.test(contentType);
+    if (!isHtmlWaf && !/\bjson\b/i.test(contentType)) {
+      try {
+        const snippet = await readBodyHead(res, 2048);
+        isHtmlWaf = HTML_DOC_RE.test(snippet);
+      } catch {}
+    }
+    if (isHtmlWaf) {
+      const err = new Error(`${serviceLabel} blocked by HTML WAF/challenge page (HTTP 403)`);
+      err.code = 'WAF_BLOCKED';
+      err.status = 403;
+      return err;
+    }
+  }
+  const err = new Error(`${serviceLabel} failed with HTTP ${status}`);
+  err.status = status;
+  return err;
+}
+
 const HR_LINE_RE = /^[ \t]*(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})[ \t]*$/;
 const FENCE_OPEN_RE = /^([ \t]*)(`{3,}|~{3,})([^\n]*)$/;
 const INLINE_CODE_RE = /(`+)([^\n]*?)\1/g;
@@ -319,7 +379,7 @@ export async function translateGoogleHtml(text, targetLang, {
       timeoutMs
     });
     if (!res?.ok) {
-      throw new Error(`Google translateHtml failed with HTTP ${Number(res?.status) || 0}`);
+      throw await buildHttpFailureError(res, 'Google translateHtml');
     }
     const data = await readJsonSafe(res);
     const rawTranslated = Array.isArray(data?.[0])
@@ -369,7 +429,7 @@ export async function translateGoogleGtx(text, targetLang, {
       timeoutMs
     });
     if (!res?.ok) {
-      throw new Error(`Google GTX translate failed with HTTP ${Number(res?.status) || 0}`);
+      throw await buildHttpFailureError(res, 'Google GTX translate');
     }
     const data = await readJsonSafe(res);
     if (!Array.isArray(data?.[0])) {
@@ -422,7 +482,7 @@ export async function translateMicrosoftEdge(text, targetLang, {
       timeoutMs
     });
     if (!res?.ok) {
-      throw new Error(`Microsoft Edge translate failed with HTTP ${Number(res?.status) || 0}`);
+      throw await buildHttpFailureError(res, 'Microsoft Edge translate');
     }
     const data = await readJsonSafe(res);
     let rawTranslated = null;

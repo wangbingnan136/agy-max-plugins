@@ -519,6 +519,53 @@ export function createThoughtTranslator(
       });
     }
     if (!response?.ok) {
+      const status = Number(response?.status) || 0;
+      if (status === 403) {
+        let contentType = '';
+        if (typeof response?.headers?.get === 'function') {
+          contentType = String(response.headers.get('content-type') || '');
+        } else if (response?.headers && typeof response.headers === 'object') {
+          for (const [k, v] of Object.entries(response.headers)) {
+            if (k.toLowerCase() === 'content-type') {
+              contentType = Array.isArray(v) ? v.join(', ') : String(v ?? '');
+              break;
+            }
+          }
+        }
+        let isHtmlWaf = /\b(?:text\/html|application\/xhtml\+xml)\b/i.test(contentType);
+        if (!isHtmlWaf && !/\bjson\b/i.test(contentType)) {
+          try {
+            let snippet = '';
+            if (response?.body && typeof response.body.getReader === 'function') {
+              const reader = response.body.getReader();
+              const chunks = [];
+              let total = 0;
+              try {
+                while (total < 2048) {
+                  const { done, value } = await reader.read();
+                  if (done || !value) break;
+                  const buf = Buffer.from(value);
+                  const rem = 2048 - total;
+                  chunks.push(buf.length > rem ? buf.subarray(0, rem) : buf);
+                  total += Math.min(buf.length, rem);
+                }
+              } finally {
+                try { await reader.cancel(); } catch {}
+              }
+              snippet = Buffer.concat(chunks, total).toString('utf8');
+            } else if (typeof response?.text === 'function') {
+              snippet = String(await response.text()).slice(0, 2048);
+            }
+            isHtmlWaf = /^\s*(?:<!doctype\s+html|<html\b)/i.test(snippet);
+          } catch {}
+        }
+        if (isHtmlWaf) {
+          const err = new Error('机器翻译接口被防火墙或人机验证拦截（HTTP 403 HTML）');
+          err.code = 'WAF_BLOCKED';
+          err.status = 403;
+          throw err;
+        }
+      }
       throw new Error(`机器翻译接口返回 HTTP ${response?.status || 'unknown'}`);
     }
     const data = await response.json();
@@ -670,6 +717,7 @@ export function createThoughtTranslator(
       });
     }));
 
+    let wafBlocked = false;
     for (let i = 0; i < groupOutcomes.length; i++) {
       const outcome = groupOutcomes[i];
       const group = groups[i];
@@ -687,11 +735,15 @@ export function createThoughtTranslator(
         }
       } else {
         if (!firstError) firstError = outcome.reason;
-        if (group.length > 1) fallbackItems.push(...group);
+        if (outcome.reason?.code === 'WAF_BLOCKED') {
+          wafBlocked = true;
+        } else if (group.length > 1) {
+          fallbackItems.push(...group);
+        }
       }
     }
 
-    if (fallbackItems.length > 0) {
+    if (!wafBlocked && fallbackItems.length > 0) {
       const settled = await Promise.allSettled(fallbackItems.map(async item => {
         const translated = await translate(item.text, normalizedLang);
         return { text: item.text, translated: translated.trim() };

@@ -10,6 +10,7 @@ import {
   attributeCacheDrop,
   annotateCacheDrops,
   normalizeCacheModelKey,
+  estimateCjkAwareTokens,
   evaluateCacheKeepAliveState,
   evaluateTurnAlignedCompaction,
   selectActiveCacheSessionPools,
@@ -1043,6 +1044,103 @@ test('turn-aligned compaction blocks mid-turn or queued-steer compaction, flags 
   });
   assert.equal(wideEnough.canCompactAtTurnBoundary, true);
   assert.equal(wideEnough.foldableTokens, 89_800);
+
+  // Clean-room compaction strategy: CJK-aware token estimation, first+latest user anchoring,
+  // non-Gemini no-coalesce preservation, covered-range hole splitting, and one-shot passthrough exemption.
+  assert.equal(estimateCjkAwareTokens('E'.repeat(16_000)), 4_000);
+  assert.equal(estimateCjkAwareTokens('中'.repeat(9_000)), 9_000);
+  assert.equal(
+    evaluateTurnAlignedCompaction({ turnSettled: true, contextTokens: 40_000, largestUserMessageText: 'E'.repeat(16_000) }).oversizedUserLog,
+    false,
+    '16k ASCII chars (~4k tokens) must not trip the 8k token threshold prematurely'
+  );
+  assert.equal(
+    evaluateTurnAlignedCompaction({ turnSettled: true, contextTokens: 40_000, largestUserMessageText: '中'.repeat(9_000) }).oversizedUserLog,
+    true,
+    '9k CJK chars (~9k tokens) must trip the 8k token threshold'
+  );
+
+  const claudePlan = evaluateTurnAlignedCompaction({
+    turnSettled: true,
+    contextTokens: 320_000,
+    model: 'Claude Opus 4.6',
+    turnCount: 8,
+    coveredRanges: [[2, 3]]
+  });
+  assert.equal(claudePlan.anchorPolicy, 'first-and-latest');
+  assert.equal(claudePlan.pinFirstUserTurn, true);
+  assert.equal(claudePlan.pinLatestUserTurn, true);
+  assert.equal(claudePlan.foldIntermediateUserTurns, true);
+  assert.equal(claudePlan.coalesceAdjacentSameRole, false);
+  assert.equal(claudePlan.hasFoldedHoles, true);
+  assert.deepEqual(claudePlan.foldableSegments, [{ start: 1, end: 1 }, { start: 4, end: 6 }]);
+
+  const geminiPlan = evaluateTurnAlignedCompaction({
+    turnSettled: true,
+    contextTokens: 320_000,
+    model: 'Gemini 4 Neon',
+    turns: [{ covered: false }, { covered: false }, { covered: true }, { covered: false }, { covered: false }]
+  });
+  assert.equal(geminiPlan.coalesceAdjacentSameRole, true);
+  assert.deepEqual(geminiPlan.foldableSegments, [{ start: 1, end: 1 }, { start: 3, end: 3 }]);
+  assert.equal(evaluateTurnAlignedCompaction({ model: 'Neon', turnCount: 5 }).coalesceAdjacentSameRole, true);
+  assert.equal(evaluateTurnAlignedCompaction({ model: 'Carbon', turnCount: 5 }).coalesceAdjacentSameRole, true);
+  assert.equal(evaluateTurnAlignedCompaction({ model: 'Hydrogen', turnCount: 5 }).coalesceAdjacentSameRole, true);
+
+  // Edge cases: null/NaN/out-of-range coveredRanges must not punch bogus holes or fake hasFoldedHoles,
+  // and zero foldable segments must block compaction (while O(K log K) handles huge turnCount instantly).
+  const nullRange = evaluateTurnAlignedCompaction({ turnSettled: true, contextTokens: 320_000, turnCount: 8, coveredRanges: [[null, 3], [NaN, NaN], [0, 0]] });
+  assert.equal(nullRange.hasFoldedHoles, false);
+  assert.deepEqual(nullRange.foldableSegments, [{ start: 1, end: 6 }]);
+
+  const twoTurns = evaluateTurnAlignedCompaction({ turnSettled: true, contextTokens: 320_000, turnCount: 2 });
+  assert.deepEqual(twoTurns.foldableSegments, []);
+  assert.equal(twoTurns.canCompactAtTurnBoundary, false);
+
+  const allCovered = evaluateTurnAlignedCompaction({
+    turnSettled: true,
+    contextTokens: 320_000,
+    turns: [{ covered: false }, { covered: true }, { covered: true }, { covered: false }]
+  });
+  assert.deepEqual(allCovered.foldableSegments, []);
+  assert.equal(allCovered.hasFoldedHoles, true);
+  assert.equal(allCovered.canCompactAtTurnBoundary, false);
+
+  const hugeTurns = evaluateTurnAlignedCompaction({ turnSettled: true, contextTokens: 320_000, turnCount: 5_000_000, coveredRanges: [[10, 20]] });
+  assert.deepEqual(hugeTurns.foldableSegments, [{ start: 1, end: 9 }, { start: 21, end: 4_999_998 }]);
+
+  // inspectTranscriptTurnBoundary uses CJK-aware token estimation
+  const cjkDir = mkdtempSync(join(tmpdir(), 'agy-cjk-turn-'));
+  try {
+    const cjkTx = join(cjkDir, 'transcript.jsonl');
+    writeFileSync(cjkTx, [
+      JSON.stringify({ step_index: 1, type: 'USER_INPUT', content: '中'.repeat(9_000) }),
+      JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', input_tokens: 10_000, tool_calls: [] })
+    ].join('\n') + '\n');
+    const cjkInsp = inspectTranscriptTurnBoundary(cjkTx);
+    assert.equal(cjkInsp.oversizedUserLog, true);
+    assert.equal(cjkInsp.maxUserTokens, 9_000);
+  } finally {
+    rmSync(cjkDir, { recursive: true, force: true });
+  }
+
+  // One-shot utility/passthrough requests do not distort cache drop attribution
+  const withOneShot = [
+    { id: 'os1', conversationId: 'c-os', model: 'Claude Opus 4.6', timestampMs: 2_000_000, inputTokens: 1000, cacheReadTokens: 40_000, outputTokens: 200, status: 'success' },
+    { id: 'os-search', conversationId: 'c-os', model: 'Claude Opus 4.6', kind: 'web_search', timestampMs: 2_005_000, inputTokens: 9000, cacheReadTokens: 0, outputTokens: 100, status: 'success' },
+    { id: 'os-fetch', conversationId: 'c-os', model: 'Claude Opus 4.6', oneShot: true, timestampMs: 2_007_000, inputTokens: 7000, cacheReadTokens: 0, outputTokens: 50, status: 'success' },
+    { id: 'os2', conversationId: 'c-os', model: 'Claude Opus 4.6', timestampMs: 2_010_000, inputTokens: 1200, cacheReadTokens: 41_000, outputTokens: 200, status: 'success' }
+  ];
+  assert.equal(attributeCacheDrop(withOneShot, { conversationId: 'c-os' }), null);
+  assert.equal(annotateCacheDrops(withOneShot).size, 0);
+
+  // Post-fold merge prefix rewrite carries a specific detail tag on prefix_changed
+  const mergeDrop = attributeCacheDrop([
+    { id: 'm1', conversationId: 'c-merge', model: 'Claude Opus 4.6', timestampMs: 3_000_000, inputTokens: 2000, cacheReadTokens: 50_000, outputTokens: 200, status: 'success' },
+    { id: 'm2', conversationId: 'c-merge', model: 'Claude Opus 4.6', timestampMs: 3_020_000, inputTokens: 46_000, cacheReadTokens: 0, outputTokens: 200, status: 'success', foldedWithMerge: true }
+  ], { conversationId: 'c-merge' });
+  assert.equal(mergeDrop?.cause, 'prefix_changed');
+  assert.equal(mergeDrop?.detail, 'post_fold_merge');
 });
 
 test('attributeCacheDrop, annotateCacheDrops, and cacheObservation estimate missedTokens and extraCostUsd while skipping compacted rebuilds', () => {

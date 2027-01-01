@@ -19,7 +19,7 @@ import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { readDatabase } from '@agy-max/core-src/lib/database.mjs';
 import { createWorkspaceExplorer } from '../plugins/workspace-nav/lib/workspace-explorer.mjs';
-import { createOmniGateway, resolveSafeDiffPath, resolveSafePreviewPath } from '../plugins/chat-flow/lib/omni-gateway.mjs';
+import { createOmniGateway, hasWindowsAdsColon, resolveSafeDiffPath, resolveSafePreviewPath } from '../plugins/chat-flow/lib/omni-gateway.mjs';
 
 import { coreUrl } from '../scripts/core-path.mjs';
 function makeTempDir(prefix = 'agy-omni-test-') {
@@ -288,6 +288,38 @@ test('path security blocks UNC, Windows device paths, traversal, sensitive crede
     for (const bad of rejected) {
       assert.throws(() => resolveSafePreviewPath(bad, opts), `Expected rejection for: ${bad}`);
     }
+
+    // Windows NTFS Alternate Data Streams (non-drive colons) must be blocked, while normal drive paths and POSIX timestamps remain valid.
+    assert.equal(hasWindowsAdsColon('C:\\work\\notes.txt', 'win32'), false);
+    assert.equal(hasWindowsAdsColon('C:\\work\\notes.txt:Zone.Identifier', 'win32'), true);
+    assert.equal(hasWindowsAdsColon('\\\\?\\C:\\work\\notes.txt:secret', 'win32'), true);
+    assert.equal(hasWindowsAdsColon('notes.txt:secret', 'win32'), true);
+    assert.equal(hasWindowsAdsColon('/a:Zone.Identifier', 'win32'), true);
+    assert.equal(hasWindowsAdsColon('a:Zone.Identifier', 'win32'), true);
+    assert.equal(hasWindowsAdsColon('/tmp/2026-12-31T12:00:00.log', 'darwin'), false);
+    assert.equal(hasWindowsAdsColon('/a:12:30.log', 'darwin'), false);
+    assert.equal(hasWindowsAdsColon('C:\\work\\notes.txt:secret', 'darwin'), true);
+
+    for (const adsBad of [
+      'C:\\work\\notes.txt:secret',
+      'C:/work/notes.txt:Zone.Identifier',
+      'file:///C:/work/notes.txt:hidden',
+      'file:///C:/work/notes.txt%3ahidden'
+    ]) {
+      assert.throws(() => resolveSafePreviewPath(adsBad, opts), /NTFS 备用数据流/, `Expected ADS rejection for: ${adsBad}`);
+    }
+    for (const winAdsBad of ['/a:Zone.Identifier', 'file:///a:Zone.Identifier', `${safeFile}:secret`]) {
+      assert.throws(
+        () => resolveSafePreviewPath(winAdsBad, { ...opts, platform: 'win32' }),
+        /NTFS 备用数据流/,
+        `Expected win32 ADS rejection for: ${winAdsBad}`
+      );
+    }
+    if (process.platform !== 'win32') {
+      const colonLog = join(dir, '2026-12-31T12:00:00.log');
+      writeFileSync(colonLog, 'ok');
+      assert.equal(resolveSafePreviewPath(colonLog, opts).name, '2026-12-31T12:00:00.log');
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -466,7 +498,7 @@ test('inlineDiff enforces --no-optional-locks and --literal-pathspecs, handles t
   }
 });
 
-test('resolveSafeDiffPath handles percent-encoded URIs, deleted nested files, and rejects symlinks/.git/sensitive paths', () => {
+test('resolveSafeDiffPath handles percent-encoded URIs, deleted nested files, and rejects symlinks/.git/sensitive paths', async () => {
   const dir = makeTempDir('agy-safe-diff-path-');
   const root = join(dir, 'repo');
   const sub = join(root, 'my app');
@@ -494,6 +526,39 @@ test('resolveSafeDiffPath handles percent-encoded URIs, deleted nested files, an
     assert.throws(() => resolveSafeDiffPath(rootReal, '.git/HEAD', { home: fakeHome }));
     assert.throws(() => resolveSafeDiffPath(rootReal, '.env', { home: fakeHome }));
     assert.throws(() => resolveSafeDiffPath(rootReal, 'sub/.env.local', { home: fakeHome }));
+    // Reject Windows NTFS ADS colons in both relative and drive-qualified diff paths
+    assert.throws(() => resolveSafeDiffPath(rootReal, 'notes.txt:Zone.Identifier', { home: fakeHome, platform: 'win32' }), /NTFS 备用数据流/);
+    assert.throws(() => resolveSafeDiffPath(rootReal, 'C:\\repo\\notes.txt:secret', { home: fakeHome }), /NTFS 备用数据流/);
+    assert.throws(() => resolveSafeDiffPath(rootReal, 'file:///C:/repo/notes.txt:secret', { home: fakeHome }), /NTFS 备用数据流/);
+
+    // inlineDiff must enforce NTFS ADS colon blocking too
+    spawnSync('git', ['init', '-q'], { cwd: root });
+    spawnSync('git', ['config', 'user.email', 'a@b.c'], { cwd: root });
+    spawnSync('git', ['config', 'user.name', 'a'], { cwd: root });
+    writeFileSync(join(root, 'notes.txt'), 'hello\n');
+    spawnSync('git', ['add', '.'], { cwd: root });
+    spawnSync('git', ['commit', '-qm', 'init'], { cwd: root });
+    const winGateway = createOmniGateway(join(dir, 'gw-data'), { home: fakeHome, platform: 'win32' });
+    try {
+      await assert.rejects(
+        () => winGateway.inlineDiff({ workspaceUri: root, path: 'notes.txt:Zone.Identifier' }),
+        /NTFS 备用数据流/
+      );
+      await assert.rejects(
+        () => winGateway.inlineDiff({ workspaceUri: root, path: 'C:\\repo\\notes.txt:secret' }),
+        /NTFS 备用数据流/
+      );
+      await assert.rejects(
+        () => winGateway.open({ uriOrPath: '/a:Zone.Identifier' }),
+        /NTFS 备用数据流/
+      );
+      await assert.rejects(
+        () => winGateway.tableSlice({ uriOrPath: '/a:Zone.Identifier' }),
+        /NTFS 备用数据流/
+      );
+    } finally {
+      await winGateway.close();
+    }
 
     if (process.platform !== 'win32') {
       symlinkSync(dir, join(root, 'escape-dir'));

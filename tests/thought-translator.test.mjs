@@ -13,7 +13,7 @@ import {
   MAX_PROXY_RESPONSE_BYTES,
   validateUpstreamUrl
 } from '../plugins/i18n/lib/thought-translator.mjs';
-import { mapTargetLang, maskTechnicalMarkdown, unmaskTechnicalMarkdown } from '../plugins/i18n/lib/translator.mjs';
+import { mapTargetLang, maskTechnicalMarkdown, translateGoogleGtx, translateGoogleHtml, translateMicrosoftEdge, unmaskTechnicalMarkdown } from '../plugins/i18n/lib/translator.mjs';
 import { createHookBus } from '@agy-max/core-src/packages/core/hook-bus.mjs';
 import { registerModule as registerI18n } from '../plugins/i18n/service.mjs';
 
@@ -464,4 +464,84 @@ test('shared translation helpers preserve code, paths and URLs, and map Cantones
   const restored = unmaskTechnicalMarkdown(masked.replace('Check', '检查'), tokens);
   assert.equal(restored.ok, true);
   assert.equal(restored.text, sample.replace('Check', '检查'));
+});
+
+test('HTTP 403 HTML WAF/challenge pages are classified distinctly across translator layers', async () => {
+  const html403 = {
+    ok: false,
+    status: 403,
+    headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
+    async text() { return '<!doctype html><html><title>Attention Required! | Cloudflare</title></html>'; }
+  };
+  const bodyOnlyHtml403 = {
+    ok: false,
+    status: 403,
+    headers: new Headers({ 'content-type': 'text/plain' }),
+    async text() { return '<html><body>Our systems have detected unusual traffic</body></html>'; }
+  };
+  const plain403 = {
+    ok: false,
+    status: 403,
+    headers: new Headers({ 'content-type': 'application/json' }),
+    async text() { return '{"error":{"code":403,"message":"Access denied: invalid API key"}}'; }
+  };
+  const plainObjHeader403 = {
+    ok: false,
+    status: 403,
+    headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    async text() { return 'Forbidden'; }
+  };
+
+  for (const fn of [translateGoogleHtml, translateGoogleGtx, translateMicrosoftEdge]) {
+    await assert.rejects(
+      () => fn('Hello world', 'zh-CN', { fetcher: async () => html403 }),
+      err => err?.code === 'WAF_BLOCKED' && err?.status === 403 && /HTML WAF\/challenge/i.test(err.message)
+    );
+    await assert.rejects(
+      () => fn('Hello world', 'zh-CN', { fetcher: async () => bodyOnlyHtml403 }),
+      err => err?.code === 'WAF_BLOCKED'
+    );
+    await assert.rejects(
+      () => fn('Hello world', 'zh-CN', { fetcher: async () => plainObjHeader403 }),
+      err => err?.code === 'WAF_BLOCKED'
+    );
+    await assert.rejects(
+      () => fn('Hello world', 'zh-CN', { fetcher: async () => plain403 }),
+      err => err?.code !== 'WAF_BLOCKED' && /HTTP 403/.test(err.message)
+    );
+  }
+
+  const dir = makeTempDir();
+  try {
+    let wafCalls = 0;
+    const wafTranslator = createThoughtTranslator(dir, {
+      fetchImpl: async () => { wafCalls++; return html403; },
+      machineEndpoint: 'https://translate.example.test/translate_a/single'
+    });
+    await assert.rejects(
+      () => wafTranslator.translateBatch({ texts: ['WAF phrase 1', 'WAF phrase 2', 'WAF phrase 3', 'WAF phrase 4'] }),
+      err => err?.code === 'WAF_BLOCKED' && /防火墙|人机验证/.test(err.message)
+    );
+    assert.equal(wafCalls, 1, 'batch translation must fast-fail on WAF_BLOCKED instead of retrying item-by-item');
+
+    const objHdrTranslator = createThoughtTranslator(dir, {
+      fetchImpl: async () => plainObjHeader403,
+      machineEndpoint: 'https://translate.example.test/translate_a/single'
+    });
+    await assert.rejects(
+      () => objHdrTranslator.translateBatch({ texts: ['Header case phrase'] }),
+      err => err?.code === 'WAF_BLOCKED'
+    );
+
+    const plainTranslator = createThoughtTranslator(dir, {
+      fetchImpl: async () => plain403,
+      machineEndpoint: 'https://translate.example.test/translate_a/single'
+    });
+    await assert.rejects(
+      () => plainTranslator.translateBatch({ texts: ['Plain 403 phrase'] }),
+      err => err?.code !== 'WAF_BLOCKED' && /HTTP 403/.test(err.message)
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

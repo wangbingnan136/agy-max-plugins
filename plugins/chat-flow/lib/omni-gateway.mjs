@@ -223,7 +223,23 @@ function isSensitivePath(filePath, homePrefixes) {
   return false;
 }
 
-function parseInputToLocalPath(uriOrPath) {
+export function hasWindowsAdsColon(rawPath, platform = process.platform) {
+  const value = String(rawPath || '');
+  if (!value.includes(':')) return false;
+  // Only strip a real Windows drive root (requiring a trailing path separator); never treat /a:stream or a:stream as a drive prefix.
+  const winDriveRe = /^(?:\\\\\?\\|\/\/\?\/)?[A-Za-z]:[\\/]/;
+  const urlDriveRe = /^\/[A-Za-z]:[\\/]/;
+  if (winDriveRe.test(value)) {
+    return value.replace(winDriveRe, '').includes(':');
+  }
+  if (urlDriveRe.test(value)) {
+    return value.replace(urlDriveRe, '').includes(':');
+  }
+  // On Windows any remaining colon targets an NTFS Alternate Data Stream; POSIX allows colons in filenames.
+  return platform === 'win32';
+}
+
+function parseInputToLocalPath(uriOrPath, { platform = process.platform } = {}) {
   const raw = String(uriOrPath || '').trim();
   if (!raw || raw.includes('\0')) {
     throw new Error('无效的文件路径');
@@ -264,22 +280,33 @@ function parseInputToLocalPath(uriOrPath) {
     if (/^\/[.?]\//.test(decodedPath)) {
       throw new Error('禁止访问设备路径');
     }
+    if (hasWindowsAdsColon(decodedPath, platform)) {
+      throw new Error('禁止访问包含冒号的 NTFS 备用数据流路径');
+    }
     parsed.search = '';
     parsed.hash = '';
     try {
-      return fileURLToPath(parsed);
-    } catch {
+      const converted = fileURLToPath(parsed);
+      if (hasWindowsAdsColon(converted, platform)) {
+        throw new Error('禁止访问包含冒号的 NTFS 备用数据流路径');
+      }
+      return converted;
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('NTFS')) throw err;
       throw new Error('无法转换本地文件 URI');
     }
   }
 
+  if (hasWindowsAdsColon(raw, platform)) {
+    throw new Error('禁止访问包含冒号的 NTFS 备用数据流路径');
+  }
   if (!isAbsolute(raw)) {
     throw new Error('仅允许绝对路径或 file:// URI');
   }
   return raw;
 }
 
-export function resolveSafeDiffPath(rootReal, uriOrPath, { home = homedir() } = {}) {
+export function resolveSafeDiffPath(rootReal, uriOrPath, { home = homedir(), platform = process.platform } = {}) {
   const raw = String(uriOrPath || '').trim();
   if (!raw || raw.includes('\0')) {
     throw new Error('无效的文件路径');
@@ -288,13 +315,16 @@ export function resolveSafeDiffPath(rootReal, uriOrPath, { home = homedir() } = 
   const isUriOrAbs = /^file:/i.test(raw) || /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(raw) || isAbsolute(raw);
   let localPath;
   if (isUriOrAbs) {
-    localPath = parseInputToLocalPath(raw);
+    localPath = parseInputToLocalPath(raw, { platform });
   } else {
     if (/^\\\\[.?]\\/.test(raw) || /^\/\/[.?]\//.test(raw)) {
       throw new Error('禁止访问设备路径');
     }
     if (raw.startsWith('\\\\') || raw.startsWith('//')) {
       throw new Error('禁止访问 UNC 网络共享路径');
+    }
+    if (hasWindowsAdsColon(raw, platform)) {
+      throw new Error('禁止访问包含冒号的 NTFS 备用数据流路径');
     }
     if (/^[A-Za-z]:/.test(raw)) {
       throw new Error('无效的文件路径');
@@ -314,7 +344,7 @@ export function resolveSafeDiffPath(rootReal, uriOrPath, { home = homedir() } = 
     if (targetLstat.isSymbolicLink()) {
       throw new Error('文件路径越出工作区');
     }
-    const resolved = resolveSafePreviewPath(localPath, { home });
+    const resolved = resolveSafePreviewPath(localPath, { home, platform });
     const rel = relative(rootReal, resolved.realPath);
     if (!rel || rel === '..' || isAbsolute(rel) || rel.split(/[\\/]/).some(part => /^\.\.?$|^\.git$/i.test(part))) {
       throw new Error('文件路径越出工作区');
@@ -375,8 +405,8 @@ export function resolveSafeDiffPath(rootReal, uriOrPath, { home = homedir() } = 
   return { realPath: reconstructed, relPath: rel.replace(/\\/g, '/'), exists: false };
 }
 
-export function resolveSafePreviewPath(uriOrPath, { home = homedir() } = {}) {
-  const localPath = parseInputToLocalPath(uriOrPath);
+export function resolveSafePreviewPath(uriOrPath, { home = homedir(), platform = process.platform } = {}) {
+  const localPath = parseInputToLocalPath(uriOrPath, { platform });
   const homePrefixes = collectHomePrefixes(home);
 
   if (isSensitivePath(localPath, homePrefixes)) {
@@ -782,15 +812,29 @@ function resolveWorkspaceDir(workspaceUri) {
   return realpathCanonical(dir);
 }
 
-function resolveRepoFilePath(repoRootReal, workspaceDirReal, relOrAbsPath) {
+function resolveRepoFilePath(repoRootReal, workspaceDirReal, relOrAbsPath, { platform = process.platform } = {}) {
   const raw = String(relOrAbsPath || '').trim();
   if (!raw || raw.includes('\0')) throw new Error('目标文件路径无效');
   let candidate = raw;
   if (/^file:\/\//i.test(raw)) {
     const parsed = new URL(raw);
+    let decodedPath;
+    try {
+      decodedPath = decodeURIComponent(parsed.pathname);
+    } catch {
+      throw new Error('文件 URI 解码失败');
+    }
+    if (hasWindowsAdsColon(decodedPath, platform)) {
+      throw new Error('禁止访问包含冒号的 NTFS 备用数据流路径');
+    }
     parsed.search = '';
     parsed.hash = '';
     candidate = fileURLToPath(parsed);
+    if (hasWindowsAdsColon(candidate, platform)) {
+      throw new Error('禁止访问包含冒号的 NTFS 备用数据流路径');
+    }
+  } else if (hasWindowsAdsColon(raw, platform)) {
+    throw new Error('禁止访问包含冒号的 NTFS 备用数据流路径');
   }
   const full = isAbsolute(candidate) ? resolve(candidate) : resolve(workspaceDirReal, candidate);
 
@@ -1015,7 +1059,8 @@ export function createOmniGateway(
     brainDir,
     home = homedir(),
     execGit = execFile,
-    maxTableScanBytes = DEFAULT_MAX_TABLE_SCAN_BYTES
+    maxTableScanBytes = DEFAULT_MAX_TABLE_SCAN_BYTES,
+    platform = process.platform
   } = {}
 ) {
   const resolvedDataDir = String(dataDir || pluginDataDir());
@@ -1145,7 +1190,7 @@ export function createOmniGateway(
 
     let verified;
     try {
-      verified = resolveSafePreviewPath(entry.realPath, { home });
+      verified = resolveSafePreviewPath(entry.realPath, { home, platform });
     } catch {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('File Unavailable');
@@ -1247,7 +1292,7 @@ export function createOmniGateway(
   );
 
   async function open({ uriOrPath } = {}) {
-    const resolved = resolveSafePreviewPath(uriOrPath, { home });
+    const resolved = resolveSafePreviewPath(uriOrPath, { home, platform });
     await ensureServer();
     const entry = registerFile(resolved);
     return {
@@ -1262,7 +1307,7 @@ export function createOmniGateway(
   }
 
   async function tableSlice({ uriOrPath, offset = 0, limit = 100, query = '' } = {}) {
-    const resolved = resolveSafePreviewPath(uriOrPath, { home });
+    const resolved = resolveSafePreviewPath(uriOrPath, { home, platform });
     const ext = extname(resolved.realPath).toLowerCase();
     let format;
     if (ext === '.csv') format = 'csv';
@@ -1295,7 +1340,7 @@ export function createOmniGateway(
       throw new Error('当前工作区不是有效的 Git 仓库');
     }
     const repoRootReal = realpathCanonical(topRes.stdout.trim());
-    const { fullPath, relPath } = resolveRepoFilePath(repoRootReal, workspaceDirReal, relOrAbsPath);
+    const { fullPath, relPath } = resolveRepoFilePath(repoRootReal, workspaceDirReal, relOrAbsPath, { platform });
     if (safeRead) {
       if (repoRootReal !== workspaceDirReal) throw new Error('Git 仓库与工作区不一致');
       const filters = await runGitSafe(repoRootReal, ['config', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process)$'], { execGit });

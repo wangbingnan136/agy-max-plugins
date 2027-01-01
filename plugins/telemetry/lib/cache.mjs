@@ -52,14 +52,29 @@ function isCacheCompactionEvent(r) {
   return Boolean(r && (r.kind === 'compaction' || r.role === 'compaction'));
 }
 
-const CACHE_AUXILIARY_KINDS = new Set(['checkpoint', 'title', 'summary', 'side', 'keepalive', 'auxiliary']);
+const CACHE_AUXILIARY_KINDS = new Set([
+  'checkpoint', 'title', 'summary', 'side', 'keepalive', 'auxiliary',
+  'web_search', 'web_fetch', 'passthrough', 'one_shot', 'oneshot', 'tool_helper'
+]);
 
 function isCacheAuxiliaryEvent(r) {
   if (!r || typeof r !== 'object') return false;
-  if (r.auxiliary === true || r.sideDispatch === true) return true;
+  if (r.auxiliary === true || r.sideDispatch === true || r.oneShot === true || r.passthrough === true) return true;
   const kind = typeof r.kind === 'string' ? r.kind.trim().toLowerCase() : '';
   const role = typeof r.role === 'string' ? r.role.trim().toLowerCase() : '';
   return CACHE_AUXILIARY_KINDS.has(kind) || CACHE_AUXILIARY_KINDS.has(role);
+}
+
+const CJK_CHAR_RE = /[\u3000-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/g;
+
+// Compare token budgets token-vs-token instead of raw chars so ASCII/code is not cut prematurely.
+export function estimateCjkAwareTokens(text = '') {
+  const str = typeof text === 'string' ? text : String(text ?? '');
+  if (!str) return 0;
+  const cjkMatches = str.match(CJK_CHAR_RE);
+  const cjkChars = cjkMatches ? cjkMatches.length : 0;
+  const nonCjkChars = Math.max(0, str.length - cjkChars);
+  return Math.ceil(cjkChars + nonCjkChars / 4);
 }
 
 function isUsableCacheRequest(r) {
@@ -525,6 +540,7 @@ function compareCachePair(prev, cur, sawCompaction, windowMs, rates, cachedModel
   return {
     cause,
     kind: cause,
+    ...(cause === 'prefix_changed' && cur.foldedWithMerge === true ? { detail: 'post_fold_merge' } : {}),
     effWindowMs: effWindow,
     gapMs,
     prevHit,
@@ -716,12 +732,68 @@ export function selectActiveCacheSessionPools(candidates = [], {
   return { keepAlivePool, compactPool, keepAliveLimit, compactLimit };
 }
 
+function parseFiniteIndex(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? Math.floor(value) : null;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const n = Number(value);
+    return Number.isFinite(n) ? Math.floor(n) : null;
+  }
+  return null;
+}
+
+function computeFoldableSegments(totalTurns, coveredRanges = [], recentProtectedTurns = 1) {
+  const count = Math.max(0, Math.floor(Number(totalTurns) || 0));
+  const tailProtected = Math.max(1, Math.floor(Number(recentProtectedTurns) || 1));
+  const firstFoldable = 1; // Pin turn 0 (first user message) as the prefix-cache anchor.
+  const lastFoldable = count - 1 - tailProtected;
+  if (lastFoldable < firstFoldable) return { segments: [], hasFoldedHoles: false };
+
+  // O(K log K) interval subtraction so arbitrarily large turnCounts never allocate O(N) memory.
+  const clampedHoles = [];
+  if (Array.isArray(coveredRanges)) {
+    for (const span of coveredRanges) {
+      const start = parseFiniteIndex(Array.isArray(span) ? span[0] : span?.start);
+      const end = parseFiniteIndex(Array.isArray(span) ? span[1] : span?.end);
+      if (start === null || end === null) continue;
+      const lo = Math.max(firstFoldable, Math.min(start, end));
+      const hi = Math.min(lastFoldable, Math.max(start, end));
+      if (lo <= hi) clampedHoles.push([lo, hi]);
+    }
+  }
+  if (!clampedHoles.length) {
+    return { segments: [{ start: firstFoldable, end: lastFoldable }], hasFoldedHoles: false };
+  }
+
+  clampedHoles.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged = [];
+  for (const [lo, hi] of clampedHoles) {
+    const prev = merged[merged.length - 1];
+    if (prev && lo <= prev[1] + 1) prev[1] = Math.max(prev[1], hi);
+    else merged.push([lo, hi]);
+  }
+
+  const segments = [];
+  let cursor = firstFoldable;
+  for (const [lo, hi] of merged) {
+    if (cursor < lo) segments.push({ start: cursor, end: lo - 1 });
+    cursor = Math.max(cursor, hi + 1);
+  }
+  if (cursor <= lastFoldable) segments.push({ start: cursor, end: lastFoldable });
+  return { segments, hasFoldedHoles: true };
+}
+
 export function evaluateTurnAlignedCompaction({
   turnSettled = true,
   hasPendingUserSteer = false,
   contextTokens = 0,
   payloadBytes = 0,
   largestUserMessageTokens = 0,
+  largestUserMessageText = '',
+  model = '',
+  turnCount = 0,
+  turns = null,
+  coveredRanges = null,
+  recentProtectedTurns = 1,
   hotCompactMinTokens = HOT_COMPACT_MIN_CONTEXT_TOKENS,
   largeLogTokenThreshold = LARGE_INLINE_LOG_TOKENS,
   recentProtectedTokens = 0,
@@ -735,7 +807,10 @@ export function evaluateTurnAlignedCompaction({
     ? Math.round(Number(hotCompactMinTokens))
     : HOT_COMPACT_MIN_CONTEXT_TOKENS;
   const turnAligned = Boolean(turnSettled && !hasPendingUserSteer);
-  const maxUserTok = Math.max(0, Math.round(Number(largestUserMessageTokens) || 0));
+  const explicitUserTok = Number(largestUserMessageTokens);
+  const maxUserTok = Number.isFinite(explicitUserTok) && explicitUserTok > 0
+    ? Math.round(explicitUserTok)
+    : (largestUserMessageText ? estimateCjkAwareTokens(largestUserMessageText) : 0);
   const oversizedUserLog = maxUserTok > threshold;
   const bytes = Math.max(0, Number(payloadBytes) || 0);
   const hardPayloadLimit = bytes >= 6 * 1024 * 1024;
@@ -746,6 +821,22 @@ export function evaluateTurnAlignedCompaction({
   const foldableTokens = Math.max(0, Math.round((Number(contextTokens) || 0) - protectedTokens - overheadTokens));
   const foldSpanSufficient = minFoldFloor <= 0 || foldableTokens >= minFoldFloor || hardPayloadLimit;
   const overContextTarget = (compactMin > 0 && Number(contextTokens) >= compactMin) || hardPayloadLimit;
+
+  const normalizedTurns = Array.isArray(turns) ? turns : null;
+  const resolvedTurnCount = normalizedTurns ? normalizedTurns.length : Math.max(0, Math.floor(Number(turnCount) || 0));
+  const resolvedCovered = Array.isArray(coveredRanges) ? coveredRanges.slice() : [];
+  if (normalizedTurns) {
+    normalizedTurns.forEach((turn, idx) => {
+      if (turn && turn.covered === true) resolvedCovered.push([idx, idx]);
+    });
+  }
+  const { segments: foldableSegments, hasFoldedHoles } = resolvedTurnCount > 0
+    ? computeFoldableSegments(resolvedTurnCount, resolvedCovered, recentProtectedTurns)
+    : { segments: [], hasFoldedHoles: false };
+  const hasFoldableTurns = resolvedTurnCount <= 0 || foldableSegments.length > 0 || hardPayloadLimit;
+  const modelKey = normalizeCacheModelKey(model);
+  const requiresAlternatingRoles = /(?:gemini|\bneon\b|\bcarbon\b|\bhydrogen\b|\bhelium\b)/i.test(modelKey);
+
   return {
     turnAligned,
     oversizedUserLog,
@@ -753,8 +844,15 @@ export function evaluateTurnAlignedCompaction({
     largeLogTokenThreshold: threshold,
     foldableTokens,
     recommendFileReference,
-    canCompactAtTurnBoundary: Boolean(turnAligned && foldSpanSufficient && (overContextTarget || oversizedUserLog)),
+    canCompactAtTurnBoundary: Boolean(turnAligned && foldSpanSufficient && hasFoldableTurns && (overContextTarget || oversizedUserLog)),
     preserveUserAnchor: true,
+    anchorPolicy: 'first-and-latest',
+    pinFirstUserTurn: true,
+    pinLatestUserTurn: true,
+    foldIntermediateUserTurns: true,
+    coalesceAdjacentSameRole: requiresAlternatingRoles,
+    hasFoldedHoles,
+    foldableSegments,
     preserveRecentWindow: true,
     preserveStaticPrefix: true
   };

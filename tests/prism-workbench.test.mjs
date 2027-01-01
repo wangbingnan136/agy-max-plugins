@@ -599,10 +599,35 @@ test('Effort Slider mounts star ticks, auto-yields to .ces-slider, renders Orche
     'claude-sonnet-4': 'low'
   });
 
+  // Concurrent write from another tab/window to a different model must be preserved when updating effortMemory
+  const origGetItem = localStorage.getItem.bind(localStorage);
+  let injectedConcurrent = false;
+  localStorage.getItem = key => {
+    const val = origGetItem(key);
+    if (key === 'agy.effortMemory.v1' && !injectedConcurrent) {
+      injectedConcurrent = true;
+      // Simulate another tab saving claude-opus-4 after the initial read inside recordEffortChoice
+      const next = { ...(val ? JSON.parse(val) : {}), 'claude-opus-4': 'high' };
+      localStorage.setItem(key, JSON.stringify(next));
+      return val;
+    }
+    return val;
+  };
+  try {
+    slider.querySelector('[data-testid="agy-effort-tick-high"]').click();
+  } finally {
+    localStorage.getItem = origGetItem;
+  }
+  assert.deepEqual(JSON.parse(localStorage.getItem('agy.effortMemory.v1')), {
+    'gemini-4-carbon': 'xhigh',
+    'claude-sonnet-4': 'high',
+    'claude-opus-4': 'high'
+  });
+
   // Switch back to Model A (native resets to Medium) -> memory auto-restores XHigh!
   modelB.setAttribute('aria-selected', 'false');
   modelA.setAttribute('aria-selected', 'true');
-  effortBtns.low.setAttribute('aria-selected', 'false');
+  effortBtns.high.setAttribute('aria-selected', 'false');
   effortBtns.medium.setAttribute('aria-selected', 'true');
   const prevClicks = effortBtns.xhigh.clickedCount;
   wb.sync();
