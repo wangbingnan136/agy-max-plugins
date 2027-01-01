@@ -322,7 +322,7 @@
       adapter.setConversationGoal?.(conversationId, goal || null);
     }
 
-    async function saveConversationGoal(conversationId, text, { checklist, guardrails, sourceStepIndex = -1, startedAtMs = null } = {}) {
+    async function saveConversationGoal(conversationId, text, { checklist, guardrails, sourceStepIndex = -1, sourceStartedAtMs = null, startedAtMs = null, replace = false } = {}) {
       if (!conversationId) return null;
       const currentData = stateForConversation(conversationId);
       const execution = adapter.executionState?.(conversationId);
@@ -333,8 +333,10 @@
         ...(checklist !== undefined ? { checklist } : {}),
         ...(guardrails !== undefined ? { guardrails } : {}),
         sourceStepIndex,
+        ...(Number.isFinite(sourceStartedAtMs) && sourceStartedAtMs > 0 ? { sourceStartedAtMs } : {}),
         currentStepIndex: lastStepIdx,
-        startedAtMs
+        startedAtMs,
+        ...(replace ? { replace: true } : {})
       });
       if (res?.goal) {
         goalOverrides.set(conversationId, res.goal);
@@ -356,7 +358,8 @@
       const wasPaused = current?.status === 'paused';
       const currentData = stateForConversation(conversationId);
       const exec = adapter.executionState?.(conversationId);
-      const hadNative = Boolean(currentData?.transcriptGoal?.status === 'active');
+      const txGoal = currentData?.transcriptGoal;
+      const hadNative = Boolean(txGoal && !txGoal.markerOnly && txGoal.status === 'active');
       if (!skipCancel && (nextStatus === 'paused' || nextStatus === 'cleared') && conversationId === currentId() && isExecActive(exec)) {
         await adapter.cancelInvocation?.(conversationId);
       }
@@ -369,11 +372,18 @@
       const currentStepIndex = turnActive && generatingNow
         ? Math.max(activeTurnStart >= 0 ? activeTurnStart - 1 : -1, tipStep > 0 ? tipStep - 1 : -1)
         : Math.max(tipStep, current?.stepIndex ?? -1);
+      const sourceStepIndex = current?.stepIndex ?? (!txGoal?.markerOnly ? txGoal?.stepIndex : -1) ?? -1;
+      const sourceStartedAtMs = Number.isFinite(current?.sourceStartedAtMs)
+        ? current.sourceStartedAtMs
+        : (!txGoal?.markerOnly && Number.isFinite(txGoal?.startedAtMs) ? txGoal.startedAtMs : null);
+      const fromNative = current ? (!current.custom && hadNative) : hadNative;
       const res = await request('goal.setStatus', {
         conversationId,
         status: nextStatus,
         text: current?.text || '',
-        sourceStepIndex: current?.stepIndex ?? currentData?.transcriptGoal?.stepIndex ?? -1,
+        sourceStepIndex,
+        ...(Number.isFinite(sourceStartedAtMs) && sourceStartedAtMs > 0 ? { sourceStartedAtMs } : {}),
+        fromNative,
         currentStepIndex,
         startedAtMs: current?.startedAtMs || Date.now(),
         hadNativeGoal: hadNative
@@ -392,13 +402,18 @@
       if (nextStatus === 'active' && wasPaused && conversationId === currentId() && !turnActive && typeof adapter.resumeGoalInvocation === 'function') {
         goalResuming.add(conversationId);
         try {
-          await adapter.resumeGoalInvocation(conversationId, uiText('继续推进当前目标', 'Continue working on the active goal'));
+          const sent = await adapter.resumeGoalInvocation(conversationId, uiText('继续推进当前目标', 'Continue working on the active goal'));
+          if (sent === false) {
+            throw new Error(uiText('未能发送续跑消息，请手动发送消息继续', 'Could not dispatch continuation message'));
+          }
         } catch (error) {
           const pausedBack = await request('goal.setStatus', {
             conversationId,
             status: 'paused',
             text: res?.goal?.text || current?.text || '',
-            sourceStepIndex: current?.stepIndex ?? currentData?.transcriptGoal?.stepIndex ?? -1,
+            sourceStepIndex,
+            ...(Number.isFinite(sourceStartedAtMs) && sourceStartedAtMs > 0 ? { sourceStartedAtMs } : {}),
+            fromNative,
             currentStepIndex,
             startedAtMs: res?.goal?.startedAtMs || current?.startedAtMs || Date.now(),
             hadNativeGoal: hadNative
@@ -477,6 +492,7 @@
             checklist: [],
             guardrails: [],
             sourceStepIndex: goal.stepIndex ?? -1,
+            sourceStartedAtMs: goal.sourceStartedAtMs ?? null,
             startedAtMs: goal.startedAtMs
           });
           notify?.({ title: uiText('目标已更新', 'Goal updated'), message: draft.trim().slice(0, 80), tag: 'agy-goal-saved' });
@@ -684,7 +700,11 @@
             event.stopPropagation();
             try {
               const stepIdx = typeof HU === 'function' ? HU(message.metadata) : -1;
-              await saveConversationGoal(message.cascadeId, msgText, { sourceStepIndex: stepIdx, startedAtMs: Date.now() });
+              const curTx = stateForConversation(message.cascadeId)?.transcriptGoal;
+              const nativeFloor = curTx && !curTx.markerOnly && Number.isInteger(curTx.stepIndex) ? curTx.stepIndex : -1;
+              const effectiveSourceStep = Math.max(stepIdx, nativeFloor);
+              const sourceStartedAtMs = effectiveSourceStep === nativeFloor && Number.isFinite(curTx?.startedAtMs) ? curTx.startedAtMs : null;
+              await saveConversationGoal(message.cascadeId, msgText, { sourceStepIndex: effectiveSourceStep, sourceStartedAtMs, startedAtMs: Date.now(), replace: true });
               notify?.({ title: uiText('已设为当前目标', 'Goal set'), message: goalDisplayText(msgText).slice(0, 80), tag: 'agy-goal-set' });
             } catch (failure) {
               notify?.({ title: uiText('设置目标失败', 'Failed to set goal'), message: failure.message, tag: 'agy-goal-error' });
@@ -764,7 +784,23 @@
       const cid = data?.conversationId;
       if (!cid || !('goal' in data)) return;
       const prev = goalOverrides.get(cid);
-      if (!data.goal && prev?.optimistic && prev.status === 'active' && Date.now() - (prev.startedAtMs || 0) < 5000 && isExecActive(adapter.executionState?.(cid))) return;
+      if (prev?.optimistic && prev.status === 'active') {
+        const ageMs = Date.now() - (prev.startedAtMs || 0);
+        const execActive = isExecActive(adapter.executionState?.(cid));
+        const maxDataStep = Math.max(
+          ...(Array.isArray(data.turns) ? data.turns.map(t => t?.stepIndexEnd ?? t?.stepIndexStart ?? -1) : []),
+          data.transcriptGoal && !data.transcriptGoal.markerOnly ? (data.transcriptGoal.stepIndex ?? -1) : -1
+        );
+        const awaitingNewStep = Number.isInteger(prev.activeAfterStepIndex) && maxDataStep <= prev.activeAfterStepIndex;
+        const awaitingEditFlush = Number.isInteger(prev.editedStepIndex) && prev.editedStepIndex >= 0
+          && ageMs < 5000
+          && (!data.goal || (Number.isFinite(data.goal.startedAtMs) && data.goal.startedAtMs < prev.startedAtMs - 1000));
+        if ((awaitingNewStep && ageMs < 30000 && (data._degraded || execActive))
+          || (awaitingEditFlush && execActive)
+          || (!data.goal && ageMs < 5000 && execActive)) {
+          return;
+        }
+      }
       if (data.goal) {
         goalOverrides.set(cid, data.goal);
         if (!data.goal.optimistic) optimisticPauseBackoff.delete(cid);
@@ -780,12 +816,33 @@
     offHooks.push(bus.onHook('menu.conversation', 'chat-flow', (items, ctx) => extendConversationMenu(items, ctx)));
 
     const stopGoalDetect = adapter.onGoalDetected?.((cid, detected) => {
-      if (!cid || !detected) return;
+      if (!cid) return;
       optimisticPauseBackoff.delete(cid);
+      if (!detected) {
+        if (goalOverrides.get(cid)?.optimistic) goalOverrides.delete(cid);
+        mount(); emit();
+        return;
+      }
       goalOverrides.set(cid, detected);
       mount(); emit();
       if (detected.status === 'paused' && detected.optimistic) {
         void updateConversationGoalStatus(cid, 'paused', { skipCancel: true }).catch(() => {});
+      }
+    });
+
+    const stopEditRevert = adapter.onEditReverted?.((cid, stepIndex, hasNewGoal) => {
+      if (!cid || !Number.isInteger(stepIndex) || stepIndex < 0) return;
+      void request('goal.dropFromStep', { conversationId: cid, stepIndex }).catch(() => {});
+      if (!hasNewGoal) {
+        const cur = effectiveGoalFor(cid);
+        const curStep = Number.isInteger(cur?.stepIndex) ? cur.stepIndex : -1;
+        if (!cur || curStep >= stepIndex || (curStep < 0 && (cur.activeAfterStepIndex ?? -1) >= stepIndex)) {
+          // Use a cleared tombstone so effectiveGoalFor doesn't fall back to stale cached state.goal before the next poll.
+          goalOverrides.set(cid, { status: 'cleared', text: '' });
+          syncGoalToAdapter(cid, null);
+          if (editingGoalConversationId === cid) editingGoalConversationId = '';
+          mount(); emit();
+        }
       }
     });
 
@@ -1268,7 +1325,7 @@
       for (const content of document.querySelectorAll('[data-testid="user-message-content"]')) {
         renderRoot(content, content.parentElement, null, content, h(UserMessageFold, { content }), 'user-fold', o.language);
       }
-      if (o.goalBar && activeId && !goalAutoPausing.has(activeId)) {
+      if (o.goalBar && activeId && !goalAutoPausing.has(activeId) && !adapter.isEditSubmitting?.(activeId)) {
         const curGoal = effectiveGoalFor(activeId);
         if (curGoal?.status === 'active') {
           const liveExec = adapter.executionState?.(activeId);
@@ -1332,6 +1389,7 @@
       try { stopOverviewNavigation?.(); } catch {}
       for (const off of offHooks) { try { off(); } catch {} }
       try { stopGoalDetect?.(); } catch {}
+      try { stopEditRevert?.(); } catch {}
       optimisticPauseBackoff.clear();
       clearResumeEditTimer();
       clearTimeout(pendingAuxCarryTimer);

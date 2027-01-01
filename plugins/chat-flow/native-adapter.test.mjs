@@ -82,7 +82,108 @@ test('/goal with compacted document appendix strips index card body and detects 
   assert.deepEqual(detected,['这个项目之前做过了 [Document #1: 第5章.docx] 跑第一轮实验']);
   const goalPrompt=sent.cascadeConfig.plannerConfig.promptSectionCustomizationConfig.appendPromptSections.find(p=>p.title==='powertools_active_goal')?.content||'';
   assert.ok(goalPrompt.includes('<GOAL>\n这个项目之前做过了 [Document #1: 第5章.docx] 跑第一轮实验'));
-  assert.ok(goalPrompt.includes('compacted document index')&&!goalPrompt.includes('Lossless local index'));
+  assert.ok(goalPrompt.includes('compacted document attached')&&!goalPrompt.includes('Lossless local index'));
+  adapter.dispose();
+});
+
+test('/goal with compacted document strips [Document:] appendix, skips Turn-1 prefixLock duplication, and handles no-space CJK',async()=>{
+  const service={forkConversation(){},sendUserCascadeMessage:payload=>payload};
+  const element={'__reactFiber$fixture':{tag:10,type:{},memoizedProps:{value:service},return:null}};
+  const docBuilt='/goal这个项目之前做过了 [Document #1: 第5章.docx] 快速跑完\n\n---\n[Document: 第5章.docx | DOCX | 182.7 KiB -> Lossless local index]\n- Full extracted Markdown: `/tmp/doc.md`';
+  let useDocBuild=true;
+  const context=vm.createContext({document:{querySelector:()=>element,querySelectorAll:()=>[]},I:{},tc:(_,value)=>structuredClone(value),Wb:(_,value)=>value,
+    __agyLongPaste:{prepareOutgoingPayload:payload=>useDocBuild?({build:async()=>({...payload,items:[{chunk:{case:'text',value:docBuilt}}]}),commit(){},recover(){}}):null}});
+  boot(context);
+  const adapter=context.__agyNativeAdapter;
+  const detected=[];adapter.onGoalDetected((_,goal)=>detected.push(goal?.text ?? null));
+  adapter.setGoalBar(true);
+  adapter.setPrefixLock(true);
+
+  // Turn 1: detects clean goal without [Document:] index card, and does NOT duplicate <GOAL> in __agy_tail_ctx__
+  const turn1=await service.sendUserCascadeMessage({cascadeId:'conv-doc',items:[{chunk:{case:'text',value:'/goal doc-id'}}]});
+  assert.deepEqual(detected,['这个项目之前做过了 [Document #1: 第5章.docx] 快速跑完']);
+  const turn1Tail=turn1.items.find(it=>it?.chunk?.value?.scopeItem?.value?.providerLabel==='__agy_tail_ctx__')?.chunk?.value?.scopeItem?.value?.itemValue||'';
+  assert.equal(turn1Tail.includes('<GOAL>'),false,'Turn 1 must not duplicate <GOAL> into __agy_tail_ctx__ under prefixLock');
+
+  // Turn 2: follow-up turn injects concise <GOAL> plus the [Document #N: ...] reference note, without the index card body
+  useDocBuild=false;
+  const turn2=await service.sendUserCascadeMessage({cascadeId:'conv-doc',items:[{chunk:{case:'text',value:'只用本地机器跑'}}]});
+  const turn2Tail=turn2.items.find(it=>it?.chunk?.value?.scopeItem?.value?.providerLabel==='__agy_tail_ctx__')?.chunk?.value?.scopeItem?.value?.itemValue||'';
+  assert.ok(turn2Tail.includes('<GOAL>\n这个项目之前做过了 [Document #1: 第5章.docx] 快速跑完'));
+  assert.ok(turn2Tail.includes('compacted document attached'));
+  assert.equal(turn2Tail.includes('Lossless local index'),false);
+
+  // /goals and /goal-check must not trigger goal detection
+  await service.sendUserCascadeMessage({cascadeId:'conv-other',items:[{chunk:{case:'text',value:'/goals show all'}}]});
+  await service.sendUserCascadeMessage({cascadeId:'conv-other',items:[{chunk:{case:'text',value:'/goal-check now'}}]});
+  assert.equal(detected.length,1);
+  adapter.dispose();
+});
+
+test('in-place edit removing /goal clears superseded goal before prompt build, emits onEditReverted, and restores on failed send',async()=>{
+  const makeNode=tag=>({tag,dataset:{},style:{},children:[],isConnected:true,
+    setAttribute(){},removeAttribute(){},addEventListener(){},removeEventListener(){},
+    appendChild(c){c.parentElement=this;this.children.push(c);return c;},
+    insertBefore(c){c.parentElement=this;this.children.push(c);return c;},
+    remove(){this.isConnected=false;},querySelector:()=>null,closest:()=>null,scrollIntoView(){}});
+  let failSend=true;
+  const sentPayloads=[];
+  const revertedEvents=[];
+  const detectedEvents=[];
+  const service={
+    forkConversation(){},
+    cancelCascadeInvocation:async()=>{},
+    sendUserCascadeMessage:async payload=>{
+      sentPayloads.push(payload);
+      if(failSend)throw new Error('network down');
+      return {ok:true};
+    }
+  };
+  const box={lexicalRef:{current:{getEditorState:()=>({toJSON:()=>({root:{children:[]}})}),parseEditorState:v=>v,setEditorState(){},focus(){}}},getMediaAttachments:()=>[],setMediaAttachments(){},getInputCardElement:()=>null};
+  const chat={sendMessage:payload=>service.sendUserCascadeMessage(payload),stepHandler:{revertToIndex:async()=>{},isViewOnlyMode:()=>false},inputBoxRef:{current:box}};
+  const inputBox=makeNode('div');
+  const view=makeNode('div');
+  view.querySelector=sel=>sel.includes('agent-input-box')?inputBox:null;
+  const userEl=makeNode('div');
+  userEl.closest=sel=>sel.includes('conversation-view')?view:null;
+  userEl['__reactFiber$edit']={
+    tag:0,memoizedProps:{cascadeId:'conv-edit',metadata:{index:3},step:{items:[{chunk:{case:'text',value:'/goal 旧目标'}}],media:[]}},
+    return:{
+      tag:10,memoizedProps:{value:service},
+      return:{
+        tag:10,memoizedProps:{value:chat},
+        return:{tag:10,memoizedProps:{value:{inputBoxRef:{current:box},getLexicalEditor:()=>box.lexicalRef.current}},return:null}
+      }
+    }
+  };
+  const context=vm.createContext({
+    document:{querySelector:()=>userEl,querySelectorAll:()=>[],createElement:makeNode},
+    HU:m=>m.index,LN:items=>JSON.stringify(items),IJ:(_,v)=>v,
+    I:{CascadeConfigSchema:{}},tc:(_,v)=>structuredClone(v),Wb:(_,v)=>v
+  });
+  boot(context);
+  const adapter=context.__agyNativeAdapter;
+  adapter.setGoalBar(true);
+  adapter.setPrefixLock(true);
+  adapter.setConversationGoal('conv-edit',{text:'旧目标',status:'active',stepIndex:3,activeAfterStepIndex:2});
+  adapter.onEditReverted((cid,step,hasNew)=>revertedEvents.push([cid,step,hasNew]));
+  adapter.onGoalDetected((cid,g)=>detectedEvents.push([cid,g?.status??null,g?.text??null]));
+
+  // Failed edit restores old goal instead of persisting an unsent paused goal
+  await adapter.beginEdit(userEl);
+  await assert.rejects(()=>service.sendUserCascadeMessage({cascadeId:'conv-edit',items:[{chunk:{case:'text',value:'算了直接聊架构'}}]}),/network down/);
+  assert.equal(revertedEvents.length,0);
+  assert.deepEqual(detectedEvents.at(-1),['conv-edit','active','旧目标']);
+  assert.equal(adapter.isEditSubmitting('conv-edit'),false);
+
+  // Successful edit without /goal does NOT inject old <GOAL> and notifies onEditReverted(cid, 3, false)
+  failSend=false;
+  await adapter.beginEdit(userEl);
+  await service.sendUserCascadeMessage({cascadeId:'conv-edit',items:[{chunk:{case:'text',value:'算了直接聊架构'}}]});
+  const tail=sentPayloads.at(-1).items.find(it=>it?.chunk?.value?.scopeItem?.value?.providerLabel==='__agy_tail_ctx__')?.chunk?.value?.scopeItem?.value?.itemValue||'';
+  assert.equal(tail.includes('<GOAL>'),false,'edited non-goal message must not inherit old <GOAL>');
+  assert.deepEqual(revertedEvents,[['conv-edit',3,false]]);
+  assert.equal(adapter.isEditSubmitting('conv-edit'),false);
   adapter.dispose();
 });
 
