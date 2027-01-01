@@ -261,11 +261,14 @@ test('large CSV uses fast lossless tabular path and text/scanned PDFs route with
     // Large CSV (>2500 rows)
     const csvRows = ['id,amount,note'];
     for (let i = 1; i <= 2500; i++) csvRows.push(`${i},${i * 2},row-${i}`);
+    csvRows[1] = '1,2,15" monitor';
     const csvBuf = Buffer.from(csvRows.join('\n') + '\n', 'utf8');
     const csvRes = await compactDocumentBytes({ bytes: csvBuf, fileName: 'orders.csv', conversationId: CID, home });
     assert.equal(csvRes.delivery, 'index_card');
     assert.equal(csvRes.totalRows, 2501);
-    assert.equal(readFileSync(csvRes.sheets[0].csvPath, 'utf8').trim().split('\n').length, 2501);
+    const exported = readFileSync(csvRes.sheets[0].csvPath, 'utf8').trim().split('\n');
+    assert.equal(exported.length, 2501);
+    assert.equal(exported[1], '1,2,"15"" monitor"');
     assert.match(csvRes.text, /amount\(int 2\.\.5000, n=2500\)/);
 
     // Valid text PDF -> inline full text when concise

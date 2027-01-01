@@ -339,7 +339,7 @@ test('tableSlice streams CSV (RFC 4180 quotes/BOM/CJK), TSV, JSONL, filters, pag
       'Alice,"hello, ""world""",95',
       'Bob,"line1\nline2",88',
       '陈明,"中文测试, 逗号",99',
-      'David,plain,72'
+      'David,15" monitor,72'
     ].join('\r\n'));
 
     const csvAll = await gateway.tableSlice({ uriOrPath: csvPath, offset: 0, limit: 10 });
@@ -351,6 +351,7 @@ test('tableSlice streams CSV (RFC 4180 quotes/BOM/CJK), TSV, JSONL, filters, pag
     assert.deepEqual(csvAll.rows[0], ['Alice', 'hello, "world"', '95']);
     assert.deepEqual(csvAll.rows[1], ['Bob', 'line1\nline2', '88']);
     assert.deepEqual(csvAll.rows[2], ['陈明', '中文测试, 逗号', '99']);
+    assert.deepEqual(csvAll.rows[3], ['David', '15" monitor', '72']);
 
     const csvFiltered = await gateway.tableSlice({ uriOrPath: csvPath, offset: 0, limit: 1, query: '中文' });
     assert.equal(csvFiltered.totalMatched, 1);

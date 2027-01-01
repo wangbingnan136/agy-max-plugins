@@ -853,11 +853,12 @@ test('resumeGoalInvocation dispatches continuation via matching ChatContext.send
 
 
 test('inline edit submits directly on the configured send key when the composer kept a pre-hook send closure', async () => {
-  const run = async ({ shortcut, keys, click = false, failRevert = false, failSend = false, upload, cancel = false, holdRevert = false }) => {
+  const run = async ({ text = 'edited text', shortcut, keys, click = false, failRevert = false, failSend = false, upload, cancel = false, holdRevert = false }) => {
     const events = [];
+    const goalEdits = [], detected = [];
     let resolveUpload, resolveRevert, recoveredEditor, recoveredMedia;
     const listeners = [];
-    const editor = { getEditorState: () => ({ toJSON: () => ({ root: { type: 'root', children: [{ type: 'paragraph', children: [{ text: 'edited text' }] }] } }) }), setEditorState(value) { recoveredEditor = value; }, focus() {} };
+    const editor = { getEditorState: () => ({ toJSON: () => ({ root: { type: 'root', children: [{ type: 'paragraph', children: [{ text }] }] } }) }), setEditorState(value) { recoveredEditor = value; }, focus() {} };
     const box = { lexicalRef: { current: editor }, getMediaAttachments: () => [], setMediaAttachments(value) { recoveredMedia = value; }, floatingContentRef: { current: {} } };
     const inputBox = { parentNode: null, nextSibling: null };
     const bottomDock = { isConnected: true, children: [inputBox], insertBefore(node) { node.parentNode = this; node.parentElement = this; } };
@@ -885,6 +886,10 @@ test('inline edit submits directly on the configured send key when the composer 
     });
     boot(context);
     const adapter = context.__agyNativeAdapter;
+    adapter.setGoalBar(true);
+    adapter.setConversationGoal('conv-cold', { text: 'prior goal', status: 'active', stepIndex: 4 });
+    adapter.onEditReverted((...args) => goalEdits.push(args));
+    adapter.onGoalDetected((cid, goal) => detected.push(goal?.text));
     await adapter.beginEdit(element);
     await new Promise(r => setImmediate(r));
     const fire = (type, event) => { for (const l of listeners) if (l.type === type && l.capture) l.fn(event); return event; };
@@ -900,6 +905,7 @@ test('inline edit submits directly on the configured send key when the composer 
         resolveUpload();
         if (holdRevert) {
           while (!resolveRevert) await new Promise(r => setImmediate(r));
+          assert.equal(adapter.isEditSubmitting('conv-cold'), true);
           assert.equal(adapter.cancelEdit(), false);
           resolveRevert();
         }
@@ -907,7 +913,8 @@ test('inline edit submits directly on the configured send key when the composer 
       await new Promise(r => setImmediate(r));
     }
     await new Promise(r => setImmediate(r));
-    return { events: JSON.parse(JSON.stringify(events)), results, adapter, inputBox, bottomDock, recoveredEditor, recoveredMedia };
+    assert.equal(adapter.isEditSubmitting('conv-cold'), false);
+    return { goalEdits, detected, events: JSON.parse(JSON.stringify(events)), results, adapter, inputBox, bottomDock, recoveredEditor, recoveredMedia };
   };
 
   // Default "Enter" setting: Shift+Enter stays a newline, Enter reverts then resends through the chat context.
@@ -917,6 +924,10 @@ test('inline edit submits directly on the configured send key when the composer 
   assert.equal(enter.inputBox.parentNode, enter.bottomDock);
   assert.deepEqual(enter.events.map(e => e[0]), ['revert', 'ctxSend']);
   assert.deepEqual(enter.events[0], ['revert', 'conv-cold', 3, { conversationOnly: true }]);
+  assert.deepEqual(enter.goalEdits, [['conv-cold', 4, false]]);
+  const replacement = await run({ text: '/goal新任务', keys: [{}] });
+  assert.deepEqual(replacement.goalEdits, [['conv-cold', 4, true]]);
+  assert.deepEqual(replacement.detected, ['新任务']);
   const sent = enter.events[1][1];
   assert.equal(sent.resend, 'edit');
   assert.deepEqual(sent.items, [{ chunk: { case: 'text', value: 'edited text' } }, { chunk: { case: 'item', value: 'mention' } }]);
@@ -948,6 +959,8 @@ test('inline edit submits directly on the configured send key when the composer 
   // If native send fails after a successful rewind, edited content is returned to the composer.
   const failedSend = await run({ keys: [{}], failSend: true });
   assert.deepEqual(failedSend.events.map(e => e[0]), ['revert', 'ctxSend']);
+  assert.deepEqual(failedSend.goalEdits, []);
+  assert.deepEqual(failedSend.detected, ['prior goal']);
   assert.ok(JSON.stringify(failedSend.recoveredEditor).includes('edited text'));
 
   // A resolved failure status follows the same recovery path as a rejected send.

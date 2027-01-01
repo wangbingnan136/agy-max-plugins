@@ -38,6 +38,37 @@ try {
   ({ DatabaseSync } = process.getBuiltinModule?.('node:sqlite') || createRequire(import.meta.url)('node:sqlite'));
 } catch {}
 
+test('goal edits retire only superseded saved goals on released and newer cores', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-goal-edit-'));
+  const bus = createHookBus();
+  t.after(async () => { await bus.clear(); rmSync(dataDir, { recursive: true, force: true }); });
+  const settings = { goalBar: true };
+  await registerModule(bus, { dataDir, appDir: dataDir, settings: { get: () => settings } });
+  const conversationId = 'goal-edit';
+  const rpc = async (method, payload) => (await bus.dispatchRpc(method, { conversationId, ...payload })).reply;
+  const read = execution => bus.runSync('state.enrich', {}, { conversationId, parsed: {}, curSettings: settings, execution }).goal;
+  await rpc('goal.save', { text: 'original', sourceStepIndex: 3, currentStepIndex: 4 });
+  assert.equal((await rpc('goal.dropFromStep', { stepIndex: -1 })).dropped, false);
+  assert.equal((await rpc('goal.dropFromStep', { stepIndex: 4 })).dropped, false);
+  assert.equal(read().text, 'original');
+  assert.equal((await rpc('goal.dropFromStep', { stepIndex: 3 })).dropped, true);
+  const removed = read();
+  assert.ok(!removed || removed.status === 'cleared');
+  await rpc('goal.save', { text: 'new', sourceStepIndex: 5, currentStepIndex: 6 });
+  const waiting = { status: 1, lastStepIndex: 7, terminationReason: 1, notFullyIdle: true };
+  assert.equal(read(waiting).status, 'active');
+  assert.equal(read({ ...waiting, conversationId: 'another-chat', terminationReason: 2 }).status, 'active');
+  assert.equal(read({ ...waiting, terminationReason: 2 }).status, 'paused');
+  await rpc('goal.dropFromStep', { stepIndex: 5, replacement: 'edited' });
+  const next = read();
+  if (next && next.status !== 'cleared') {
+    assert.equal(next.text, 'edited');
+    assert.equal(next.status, 'active');
+  }
+  settings.goalBar = false;
+  await assert.rejects(rpc('goal.dropFromStep', { stepIndex: 0 }), /已关闭/);
+});
+
 test('chat-flow drops saved keys of the removed AI providers once, keeping the index if a delete fails', async t => {
   const dataDir = mkdtempSync(join(tmpdir(), 'agy-legacy-providers-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));

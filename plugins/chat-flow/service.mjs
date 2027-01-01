@@ -82,13 +82,20 @@ export async function registerModule(bus, ctx) {
   });
 
   bus.on('state.enrich', 'chat-flow', (acc, { parsed, conversationId, execution, curSettings }) => {
-    const goal = curSettings.goalBar
-      ? syncConversationGoal(conversationId, parsed.transcriptGoal, goals, {
-          turns: parsed.turns,
-          executions: parsed.executions,
-          execution
-        })
-      : null;
+    if (!curSettings.goalBar) return { ...acc, goal: null };
+    // Released cores can treat a transient error as final while a background task is still running.
+    if (execution?.conversationId && execution.conversationId !== conversationId) execution = null;
+    if (execution
+      && !(execution.status === 1 && execution.terminationReason === 2)
+      && (execution.notFullyIdle || execution.hasRunningSubagents || execution.activeSubagents?.length ||
+        execution.waitingStepsCount > 0 || execution.live?.waiting)) {
+      return { ...acc, goal: resolveConversationGoal(parsed.transcriptGoal, goals.get(conversationId)) };
+    }
+    const goal = syncConversationGoal(conversationId, parsed.transcriptGoal, goals, {
+      turns: parsed.turns,
+      executions: parsed.executions,
+      execution
+    });
     return { ...acc, goal };
   });
 
@@ -102,7 +109,7 @@ export async function registerModule(bus, ctx) {
       sourceStartedAtMs: request.sourceStartedAtMs,
       currentStepIndex: request.currentStepIndex,
       startedAtMs: request.startedAtMs,
-      replace: Boolean(request.replace)
+      replace: request.replace === true
     });
     return { ok: true, goal: resolveConversationGoal(null, saved) };
   });
@@ -131,8 +138,19 @@ export async function registerModule(bus, ctx) {
   });
 
   bus.registerRpc('chat-flow', 'goal.dropFromStep', request => {
-    const dropped = goals.dropFromStep?.(request.conversationId, request.stepIndex) || false;
-    return { ok: true, dropped };
+    if (!ctx.settings.get().goalBar) throw new Error('目标栏功能已关闭');
+    const { conversationId, stepIndex, replacement } = request;
+    if (!Number.isInteger(stepIndex) || stepIndex < 0) return { ok: true, dropped: false };
+    if (goals.dropFromStep) return { ok: true, dropped: goals.dropFromStep(conversationId, stepIndex) };
+    // API 4 cores through 1.7.2 only expose save/setStatus for persisted goals.
+    const saved = goals.get(conversationId);
+    const source = saved?.sourceStepIndex ?? -1;
+    if (!saved || (source >= 0 ? source : saved.activeAfterStepIndex ?? -1) < stepIndex) return { ok: true, dropped: false };
+    goals.setStatus(conversationId, 'cleared');
+    if (typeof replacement === 'string' && replacement.trim()) {
+      goals.save(conversationId, { text: replacement, sourceStepIndex: stepIndex, currentStepIndex: stepIndex - 1 });
+    }
+    return { ok: true, dropped: true };
   });
 
   // The bus uses the first matching route. Check the dedicated provider at dispatch time:

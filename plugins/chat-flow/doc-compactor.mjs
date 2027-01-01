@@ -235,7 +235,7 @@ function parseDelimitedText(text, delimiter = '\t') {
       } else {
         field += ch;
       }
-    } else if (ch === '"') {
+    } else if (ch === '"' && field.length === 0) {
       inQuotes = true;
     } else if (ch === delimiter) {
       row.push(field);

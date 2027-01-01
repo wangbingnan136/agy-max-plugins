@@ -1751,7 +1751,7 @@ test('refresh does not lock settingsLoaded=true if applyOptions throws before mo
   p.context.__agyPowertools.dispose();
 });
 
-test('ComposerGoalBar renders floating pill with checklist progress and expands GoalInlineDeck in-place without body drawer', async () => {
+test('ComposerGoalBar expands the inline editor and resumes only interrupted goals', async () => {
   const p = page(true);
   p.context.navigator = { platform: 'Win32' };
   p.context.location.pathname = '/c/conv-goal-ui';
@@ -2232,7 +2232,7 @@ test('goal resume works despite stale running turn cache, rolls back when resume
     data: { conversationId: 'conv-goal-edge', goal: null, turns: [{ stepIndexStart: 3, stepIndexEnd: 6, status: 'complete' }] }
   });
   stateSlots = [];
-  assert.equal(findByTestId(evalTree(renderedByMount.get(goalMount)), 'agy-goal-bar-text')?.children?.[0], '慢速落盘目标');
+  assert.equal(findByTestId(evalTree(renderedByMount.get(goalMount)), 'agy-goal-bar-text').children[1].children[0], '慢速落盘目标');
 
   p.context.__agyPowertools.dispose();
 });

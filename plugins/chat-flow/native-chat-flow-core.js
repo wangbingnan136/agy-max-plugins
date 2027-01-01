@@ -13,7 +13,7 @@
   const conversationGoals=new Map(),goalDetectListeners=new Set(),editRevertListeners=new Set();
   let pendingEdit=null;
   const suspendedEdits=new Map();
-  const editSubmittingIds=new Set();
+  const submittingEdits=new Map();
   const editListeners=new Set();
   const notifyEdit=()=>{for(const listener of editListeners)listener(pendingEdit);};
   let busyEditCid='';
@@ -164,6 +164,29 @@
     conversationGoals.delete(cascadeId);
     for(const fn of goalDetectListeners){try{fn(cascadeId,paused);}catch{}}
   }
+  function prepareGoal(payload,edit,state){
+    const cid=payload?.cascadeId;
+    const previous=edit&&cid?conversationGoals.get(cid):null;
+    const source=previous?.stepIndex>=0?previous.stepIndex:(previous?.activeAfterStepIndex??-1);
+    if(previous&&Number.isInteger(edit.stepIndex)&&source>=edit.stepIndex){
+      state.revertedGoal=previous;
+      conversationGoals.delete(cid);
+    }
+    state.detectedGoal=detectOutgoingGoal(payload,edit);
+    if(previous&&state.detectedGoal)state.revertedGoal=previous;
+  }
+  function restoreEditGoal(cid,state){
+    if(!cid||(!state.revertedGoal&&!state.detectedGoal))return;
+    const current=conversationGoals.get(cid);
+    if(current&&current!==state.detectedGoal)return;
+    const previous=state.revertedGoal||null;
+    if(previous)conversationGoals.set(cid,previous);
+    else conversationGoals.delete(cid);
+    for(const fn of goalDetectListeners){try{fn(cid,previous);}catch{}}
+  }
+  function notifyEditReverted(edit,detected){
+    for(const fn of editRevertListeners){try{fn(edit.cascadeId,edit.stepIndex,Boolean(detected));}catch{}}
+  }
   async function onPrepare(ctx){
     if(ctx.type!=='send'||ctx.internal)return;
     const featureOn=kit.isEnabled();
@@ -172,6 +195,7 @@
     if(ctx.chatFlow)return;
     ctx.chatFlow={inlinePrompt:'',longPaste:null,detectedGoal:null,revertedGoal:null,editPath:false};
     const edit=pendingEdit&&ctx.payload?.cascadeId===pendingEdit.cascadeId?pendingEdit:null;
+    const direct=submittingEdits.get(ctx.payload?.cascadeId)?.directGoal;
     let outgoing=ctx.payload;
     const inlinePrepared=featureOn&&inlineImagesEnabled
       ?globalThis.__agyInlineImages?.prepareOutgoingPayload?.(outgoing)
@@ -187,14 +211,9 @@
     });
     ctx.postError.push(()=>{
       const cid=ctx.payload?.cascadeId||'';
+      if(direct)return;
       if(ctx.chatFlow.editPath){
-        if(cid&&ctx.chatFlow.revertedGoal){
-          conversationGoals.set(cid,ctx.chatFlow.revertedGoal);
-          for(const fn of goalDetectListeners){try{fn(cid,ctx.chatFlow.revertedGoal);}catch{}}
-        }else if(cid&&ctx.chatFlow.detectedGoal&&conversationGoals.get(cid)===ctx.chatFlow.detectedGoal){
-          conversationGoals.delete(cid);
-          for(const fn of goalDetectListeners){try{fn(cid,null);}catch{}}
-        }
+        restoreEditGoal(cid,ctx.chatFlow);
         return;
       }
       longPaste?.recover?.();
@@ -212,17 +231,9 @@
     ctx.chatFlow.longPaste=longPaste;
     ctx.payload=outgoing;
     const outCid=outgoing?.cascadeId||'';
-    // When editing a step at or before the current goal's origin, drop the superseded goal before building prompt notes.
-    if(featureOn&&edit&&outCid&&Number.isInteger(edit.stepIndex)){
-      const existingGoal=conversationGoals.get(outCid);
-      const existingStep=Number.isInteger(existingGoal?.stepIndex)?existingGoal.stepIndex:-1;
-      if(existingGoal&&(existingStep>=edit.stepIndex||(existingStep<0&&(existingGoal.activeAfterStepIndex??-1)>=edit.stepIndex))){
-        ctx.chatFlow.revertedGoal=existingGoal;
-        conversationGoals.delete(outCid);
-      }
-    }
-    // Detect after the paste build: before it, paste chips are still bare ids in the text.
-    ctx.chatFlow.detectedGoal=featureOn?detectOutgoingGoal(outgoing,edit):null;
+    // Direct edits may re-enter the native request pipeline after the composer has been restored.
+    if(direct)ctx.chatFlow.detectedGoal=direct.detectedGoal;
+    else if(featureOn)prepareGoal(outgoing,edit,ctx.chatFlow);
     ctx.captureTemplate();
     if(featureOn&&prefixLockEnabled&&outCid&&!frozenPlannerSnapshots.has(outCid)){
       frozenPlannerSnapshots.set(outCid,{stageUpdates:stageUpdatesEnabled});
@@ -266,7 +277,7 @@
     if(!edit)return;
     if(edit.submitting){ctx.abort(new Error('Agy Max: edit already submitting'));return;}
     edit.submitting=true;
-    editSubmittingIds.add(edit.cascadeId);
+    submittingEdits.set(edit.cascadeId,edit);
     ctx.chatFlow=ctx.chatFlow||{inlinePrompt:'',longPaste:null,detectedGoal:null,revertedGoal:null,editPath:false};
     ctx.chatFlow.editPath=true;
     const outCid=ctx.payload?.cascadeId||'';
@@ -290,14 +301,14 @@
         const res=await ctx.callNative(nextPayload);
         checkEditResult(res);
         ctx.markSent();
-        for(const fn of editRevertListeners){try{fn(edit.cascadeId,edit.stepIndex,Boolean(ctx.chatFlow.detectedGoal));}catch{}}
+        notifyEditReverted(edit,ctx.chatFlow.detectedGoal);
         return {handled:res};
       }catch(error){
         restoreFailedEditDraft(edit,ctx.payload?.items||[],ctx.payload?.media||[]);
         ctx.markFailed(error);
         throw error;
       }finally{optimisticRevert?.dispose?.();}
-    }finally{edit.submitting=false;edit.rewinding=false;editSubmittingIds.delete(edit.cascadeId);syncEditBusy();}
+    }finally{edit.submitting=false;edit.rewinding=false;submittingEdits.delete(edit.cascadeId);syncEditBusy();}
   }
   function setGoalBar(enabled){goalBarEnabled=enabled===true;}
   function setPrefixLock(enabled){prefixLockEnabled=enabled===true;if(!prefixLockEnabled)frozenPlannerSnapshots.clear();syncScopePill();}
@@ -547,6 +558,7 @@
         if(pendingEdit!==edit||snapshotEditorState(edit.editor).json!==snapshot.json)return false;
         ({items,media}=built);
       }
+      submittingEdits.set(edit.cascadeId,edit);
       await adapter.cancelInvocation?.(edit.cascadeId);
       if(pendingEdit!==edit)return false;
       edit.rewinding=true;
@@ -554,17 +566,23 @@
       reverted=true;
       if(pendingEdit===edit)finishEdit(edit,true);
       else if(getSuspendedEdit(edit.cascadeId)?.source===edit)clearSuspendedEdits(edit.cascadeId);
-      const result=await edit.sendMessage({type:1,cascadeId:edit.cascadeId,items,media,resend:'edit',commentOverrides:edit.comments});
+      const payload={type:1,cascadeId:edit.cascadeId,items,media,resend:'edit',commentOverrides:edit.comments};
+      edit.directGoal={};
+      if(kit.isEnabled())prepareGoal(payload,edit,edit.directGoal);
+      const result=await edit.sendMessage(payload);
       checkEditResult(result);
+      notifyEditReverted(edit,edit.directGoal.detectedGoal);
+      delete edit.directGoal;
       globalThis.__agyInlineImages?.onMessageSent?.(edit.cascadeId);
       longPaste?.commit?.();
       return true;
     }catch(error){
+      if(edit.directGoal)restoreEditGoal(edit.cascadeId,edit.directGoal);
       if(reverted)restoreFailedEditDraft(edit,items,media);
       if(longPaste)longPaste.recover();
       else if(text)globalThis.__agyLongPaste?.recoverSendFailure?.(text);
       throw error;
-    }finally{edit.submitting=false;edit.rewinding=false;}
+    }finally{edit.submitting=false;edit.rewinding=false;submittingEdits.delete(edit.cascadeId);}
   }
   function mountInlineEdit({element,cascadeId,stepIndex,messageItems,chatCtx,optCtx,box,editor,inputBox,homeParent,homeNext,savedSnapshot,savedMedia,comments,label,cancelLabel}){
     refreshSendShortcut();
@@ -1467,7 +1485,7 @@
     if(busyEditCid)kit.setConversationBusy(busyEditCid,false);
     busyEditCid='';
     globalThis.__agyInlineImages?.dispose?.();
-    pendingEdit=null;suspendedEdits.clear();editSubmittingIds.clear();editListeners.clear();
+    pendingEdit=null;suspendedEdits.clear();submittingEdits.clear();editListeners.clear();
     conversationGoals.clear();goalDetectListeners.clear();editRevertListeners.clear();
     frozenPlannerSnapshots.clear();
     if(originalSegmentRender&&kit.hookNames?.segment&&globalThis[kit.hookNames.segment]===stageSegmentRender)globalThis[kit.hookNames.segment]=originalSegmentRender;
@@ -1486,7 +1504,7 @@
   adapter.extend('chat-flow',{
     get pendingEdit(){return pendingEdit;},
     get stageUpdates(){return kit.isEnabled()&&stageUpdatesEnabled;},
-    onEditChange,onGoalDetected,onEditReverted,isEditSubmitting:cid=>Boolean(cid&&editSubmittingIds.has(cid)),beginEdit,suspendEdit,resumeEdit,getSuspendedEdit,clearSuspendedEdits,editDraftSnapshots,cancelEdit,
+    onEditChange,onGoalDetected,onEditReverted,isEditSubmitting:cid=>Boolean(cid&&submittingEdits.has(cid)),beginEdit,suspendEdit,resumeEdit,getSuspendedEdit,clearSuspendedEdits,editDraftSnapshots,cancelEdit,
     resumeGoalInvocation:(cascadeId,text='继续推进当前目标')=>kit.sendPlainUserMessage(cascadeId,String(text||'').trim()||'继续推进当前目标',{allowComposerFallback:true}),
     setConversationGoal,setStageUpdates,setGoalBar,setPrefixLock,getFrozenPlannerSnapshot,
     setInlineImages,setInlineImagesLanguage,setDocCompact,

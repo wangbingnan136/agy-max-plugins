@@ -49,7 +49,12 @@
     const useRevision = env.useRevision;
     const currentId = env.currentId;
     const stateForConversation = env.stateForConversation;
-    const isExecActive = env.isExecActive;
+    function isExecActive(exec) {
+      // Older cores count surviving daemons even after a turn has been cancelled or failed.
+      if (exec?.status !== 1 || ![1, 2, 3, 4, 6, 8, 9, 10, 11].includes(exec.terminationReason)) return env.isExecActive(exec);
+      return exec.terminationReason !== 2 && Boolean(exec.notFullyIdle || exec.hasRunningSubagents ||
+        exec.activeSubagents?.length || exec.waitingStepsCount > 0 || exec.live?.waiting);
+    }
     const changeSettings = env.change;
     const branchAndNavigate = env.branchAndNavigate;
     const copyConversationMarkdown = env.copyConversationMarkdown;
@@ -832,7 +837,8 @@
 
     const stopEditRevert = adapter.onEditReverted?.((cid, stepIndex, hasNewGoal) => {
       if (!cid || !Number.isInteger(stepIndex) || stepIndex < 0) return;
-      void request('goal.dropFromStep', { conversationId: cid, stepIndex }).catch(() => {});
+      const replacement = hasNewGoal ? goalOverrides.get(cid)?.text : undefined;
+      void request('goal.dropFromStep', { conversationId: cid, stepIndex, replacement }).catch(() => {});
       if (!hasNewGoal) {
         const cur = effectiveGoalFor(cid);
         const curStep = Number.isInteger(cur?.stepIndex) ? cur.stepIndex : -1;
@@ -1329,16 +1335,7 @@
         const curGoal = effectiveGoalFor(activeId);
         if (curGoal?.status === 'active') {
           const liveExec = adapter.executionState?.(activeId);
-          const hasActiveBackground = Boolean(
-            liveExec && (
-              liveExec.notFullyIdle === true ||
-              liveExec.hasRunningSubagents === true ||
-              (Array.isArray(liveExec.activeSubagents) && liveExec.activeSubagents.length > 0) ||
-              (liveExec.waitingStepsCount || 0) > 0 ||
-              liveExec.live?.waiting === true
-            )
-          );
-          if (liveExec?.status === 1 && [1, 2, 3, 6, 11].includes(liveExec.terminationReason) && (liveExec.terminationReason === 2 || !hasActiveBackground)) {
+          if (liveExec?.status === 1 && [1, 2, 3, 6, 11].includes(liveExec.terminationReason) && !isExecActive(liveExec)) {
             const threshold = Number.isInteger(curGoal.activeAfterStepIndex)
               ? curGoal.activeAfterStepIndex
               : (Number.isInteger(curGoal.stepIndex) ? curGoal.stepIndex - 1 : -1);
