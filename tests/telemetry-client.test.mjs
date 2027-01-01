@@ -1137,6 +1137,18 @@ test('sidebar/secondary composer stall tracking stays in sync, prunes hidden cha
   assert.ok(stalledBtn, 'genuine sidebar stall surfaces after threshold');
   assert.match(stalledBtn.props['aria-label'], /6 min/);
 
+  const running = execByCid.get('side-1');
+  execByCid.set('side-1', { ...running, waitingStepsCount: 1 });
+  refresh();
+  now += 6 * 60e3;
+  refresh();
+  assert.equal(find(renderFor('side-1'), 'agy-stall-trigger'), null, 'waiting for approval is not a stall');
+  execByCid.set('side-1', running);
+  refresh();
+  now += 6 * 60e3;
+  refresh();
+  assert.ok(find(renderFor('side-1'), 'agy-stall-trigger'));
+
   // 4. Unmounting side-1 from visible composers prunes its stall entry so revisiting later does not show stale time.
   mountedModels = [mainComposer.model];
   refresh();
@@ -1151,6 +1163,9 @@ test('sidebar/secondary composer stall tracking stays in sync, prunes hidden cha
   assert.ok(find(renderFor('side-1'), 'agy-stall-trigger'));
   enabled = false;
   bus.runHookSync('options.applied', null, { kit });
+  refresh();
+  now += 6 * 60e3;
+  refresh();
   enabled = true;
   assert.equal(find(renderFor('side-1'), 'agy-stall-trigger'), null, 'disabling clears stall state');
 

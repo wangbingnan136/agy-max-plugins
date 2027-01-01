@@ -2250,12 +2250,11 @@
       categories.push({ key: 'free', label: '剩余空间', tokens: free, percent: pct(free), tone: 'free' });
       return { ...data, contextWindow: { ...cw, serverMaxTokens: cw.maxTokens, maxTokens: cap, usedPercent: pct(used), freePercent: pct(free), categories } };
     }
-    function updateStall(cid, ex, { emitChange = true } = {}) {
+    function updateStall(cid, ex) {
       const track = globalThis.__agyDashboard?.trackStall;
       if (!cid || !track) return false;
-      const { next, changed } = track(stallTrack.get(cid) || null, ex, isExecActive(ex));
+      const { next, changed } = track(stallTrack.get(cid) || null, ex, !(ex?.waitingStepsCount > 0) && isExecActive(ex));
       if (next) stallTrack.set(cid, next); else stallTrack.delete(cid);
-      if (changed && emitChange) emit();
       return Boolean(changed);
     }
     function announceError(cid, ex, now = Date.now()) {
@@ -2727,11 +2726,11 @@
     function onConversationRefreshed(id, execution) {
       if (disposed) return;
       if (shouldPassiveSyncQuota(Date.now())) void refreshAccount(false).catch(() => {});
-      const observedIds = visibleComposerConversationIds(id);
+      const observedIds = options.enabled ? visibleComposerConversationIds(id) : new Set();
       let stallChanged = false;
       for (const cid of observedIds) {
         const ex = (cid === id && execution !== undefined) ? execution : (adapter.executionState?.(cid) ?? null);
-        if (updateStall(cid, ex, { emitChange: false })) stallChanged = true;
+        if (updateStall(cid, ex)) stallChanged = true;
       }
       for (const trackedCid of [...stallTrack.keys()]) {
         if (!observedIds.has(trackedCid)) {

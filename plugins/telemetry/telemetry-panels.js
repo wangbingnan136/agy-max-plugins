@@ -829,7 +829,30 @@ function EventTable({dashboard,loading=false,errors=false,unified=false,controll
       h(Select,{value:scope,onChange:setScope,label:text('会话','Conversation'),testId:'agy-scope-filter',items:[['all','全部会话'],['current','当前会话']]}),
       !errors&&!unified&&h(Select,{value:status,onChange:setStatus,label:'结果',testId:'agy-result-filter',items:[['all','全部结果'],['success','成功'],['error','错误'],['recorded','已记录'],['cache-drop',text('缓存异常','Cache anomaly')]]})),
     copyError&&h('div',{role:'alert'},copyError),
-    h('div',{className:'pt-card pt-table-wrap'},
+    h('div',{className:'pt-card pt-table-wrap',style:errors?undefined:{container:'agy-requests / inline-size'}},
+      !errors&&h('style',null,`
+        .pt-table.pt-requests{min-width:690px}
+        .pt-requests th,.pt-requests td{overflow:hidden;text-overflow:ellipsis}
+        .pt-requests .pt-status{max-width:100%;overflow:hidden}
+        .pt-requests .pt-status-label{min-width:0;overflow:hidden;text-overflow:ellipsis}
+        @container agy-requests (max-width:1000px){
+          .pt-requests th,.pt-requests td{padding-inline:7px}
+          .pt-requests th{white-space:normal}
+          .pt-requests col:nth-child(1){width:142px!important}
+          .pt-requests col:nth-child(3){width:84px!important}
+          .pt-requests col:nth-child(4){width:94px!important}
+          .pt-requests col:nth-child(5),.pt-requests col:nth-child(8){width:72px!important}
+          .pt-requests col:nth-child(6),.pt-requests col:nth-child(7){width:80px!important}
+          .pt-requests col:nth-child(9){width:74px!important}
+        }
+        @container agy-requests (max-width:840px){
+          .pt-requests th,.pt-requests td{padding-inline:5px}
+          .pt-requests .pt-date{white-space:normal}
+          .pt-requests col:nth-child(1){width:84px!important}
+          .pt-requests col:nth-child(5),.pt-requests col:nth-child(6){width:70px!important}
+          .pt-requests col:nth-child(8){width:62px!important}
+        }
+      `),
       h('table',{key:errors?'errors':'requests',className:`pt-table ${errors?'pt-errors':'pt-requests'}`,'data-testid':errors?'agy-errors-table':'agy-requests-table'},
         // Widen colgroup widths for non-CJK locales (agy-powertools #940, MIT).
         h('colgroup',null,...(errors?[164,190,null,48]:[164,null,112,124,84,92,112,84,82]).map((width,index)=>h('col',{key:index,style:width?{width}:undefined}))),
@@ -867,7 +890,7 @@ function EventTable({dashboard,loading=false,errors=false,unified=false,controll
                 h('span',{className:'pt-cache-hit','data-tone':hitTone},r.cacheHitPercent==null?'-':`${r.cacheHitPercent.toFixed(1)}%`),
                 anomaly&&h('div',null,h('span',{className:'pt-cache-drop-tag','data-testid':'agy-cache-drop-badge'},dropBadgeLabel(anomaly)))),
               h('td',{className:'numeric'},n(r.outputTokens)),
-              h('td',{className:'numeric'},h('span',{className:'pt-cost-val','data-high':r.costUsd!=null&&r.costUsd>=1?'true':undefined},money(r.costUsd)))));
+              h('td',{className:'numeric',title:money(r.costUsd)},h('span',{className:'pt-cost-val','data-high':r.costUsd!=null&&r.costUsd>=1?'true':undefined},money(r.costUsd)))));
           if(!unified)return [mainRow];
           const extras=[];
           if(showDiagDetail){
